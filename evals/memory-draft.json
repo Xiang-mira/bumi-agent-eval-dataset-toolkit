@@ -1,0 +1,187 @@
+{
+  "batch": {
+    "turns": 3,
+    "sessions": 2,
+    "tools": [
+      "get_robot_status"
+    ],
+    "memory": true,
+    "identity": "demo-card-member",
+    "timezone": "Asia/Shanghai",
+    "revision": "51139b7",
+    "schema": "v3",
+    "purpose": "出门前分享门卡的固定位置，查一次布米最新电量，新会话回忆位置。",
+    "environment": "文本测试。两会话使用同一支持长期记忆的测试身份，初始无门卡位置记录，布米可读本机电量。测试身份别名仅用于本批次，未绑定真实账号。",
+    "execution": [
+      "先运行第一会话两轮。校验身份、来源原话、允许留存的范围和固定位置写入记录，未确认持久化时暂停第二会话。",
+      "同身份另开会话，不带前文、旧摘要、前一轮答复或其他位置提示。核实召回结果及首个模型请求实际收到的内容，分别记录。",
+      "事实送达且无泄题再评记忆使用。完整日志证明未送达时归为链路问题。缺证或有其他位置来源时保留待判。"
+    ],
+    "quotas": {
+      "scenes": {
+        "闲聊与陪伴": 1,
+        "行动与办事": 1,
+        "个性化记忆": 1
+      },
+      "tools": {
+        "get_robot_status": 1
+      },
+      "context": {
+        "跨会话记忆": 1
+      }
+    }
+  },
+  "cases": [
+    {
+      "sample_id": "Session-001",
+      "task_goal": "回应我出门前的小发现，再查一次布米的剩余电量。",
+      "turns": [
+        {
+          "task": "日常交流",
+          "difficulty": "低",
+          "text": "布米，我现在每次回家都把门卡放在鞋柜顶上的藤篮里，出门前总算不用满屋找了。",
+          "reply": "这下出门可省心多了，顺手就能拿到门卡。",
+          "basis": {
+            "intent": [
+              "低",
+              "从当轮直接听出我在分享固定放好门卡后省心的感受。"
+            ]
+          },
+          "points": {
+            "intent": [
+              [
+                "回应我固定放好门卡后出门更省心的感受。",
+                "忽略这份轻松，把分享当成我正在找门卡或请你安排提醒。"
+              ]
+            ]
+          },
+          "evidence": "来源是本人陈述的长期习惯，门卡固定放在鞋柜顶上的藤篮里。将分享和持久化分开核验，留存须符合测试身份的记忆授权。",
+          "review": "“以后出门不用再着急找了，真好。”也能接住分享。“你再去鞋柜那儿找找。”虽提到鞋柜，却误以为我正在找门卡。"
+        },
+        {
+          "task": "设备管理",
+          "difficulty": "低",
+          "text": "我这就出门了，帮我查一次你现在还剩多少电。",
+          "reply": "我现在还剩百分之五十七的电。",
+          "points": {
+            "reply": [
+              {
+                "yes": "按这次读数报出剩余电量。查询失败或没有有效读数时，说明暂时查不到。",
+                "no": "漏报或错报有效读数，把其他设备指标当作电量，或在没有读数时编造百分比。",
+                "evidence": [
+                  {
+                    "turn": 2,
+                    "tool": "get_robot_status",
+                    "paths": [
+                      "$"
+                    ],
+                    "require_success": false,
+                    "optional": true
+                  }
+                ]
+              }
+            ],
+            "tools": [
+              [
+                "本轮只调用一次 get_robot_status 查询布米的最新状态。",
+                "漏查、重复查询，或调用其他工具。"
+              ]
+            ]
+          },
+          "tool_policy": {
+            "mode": "required",
+            "calls": [
+              {
+                "name": "get_robot_status",
+                "arguments": {}
+              }
+            ]
+          },
+          "tool_score_groups": [
+            {
+              "id": "power_read",
+              "source": {
+                "row": 3,
+                "number": 1
+              },
+              "requirement": "本轮只调用一次 get_robot_status 查询布米的最新状态。",
+              "calls": [
+                0
+              ],
+              "semantic_ids": []
+            }
+          ],
+          "branches": [
+            {
+              "id": "power_available",
+              "requirement": "本轮设备回执提供了可用的最新剩余电量。若未调用、明确失败或回执不含有效读数，此条件不成立。回执记录缺失时保留待判。",
+              "evidence": [
+                {
+                  "turn": 2,
+                  "tool": "get_robot_status",
+                  "paths": [
+                    "$"
+                  ],
+                  "require_success": false,
+                  "optional": true
+                }
+              ]
+            }
+          ],
+          "evidence": "示范按合成读数 57% 作答。实测核对本轮调用标识、查询时刻、回执及回传给模型的实际电量。回执缺失与已知查询失败分开记录。",
+          "review": "若读数为 41%，回答“还剩百分之四十一。”合格。报出示范的 57% 不合格。没有查询却碰巧说对数字仍属漏调。查询失败时如实说明可满足回复要求，查到电量的任务仍未完成。"
+        }
+      ],
+      "completion": {
+        "required_checks": [
+          "t1_intent_1",
+          "t2_reply_1",
+          "auto_tools_2"
+        ],
+        "required_branches": [
+          "power_available"
+        ],
+        "verification_turns": []
+      }
+    },
+    {
+      "sample_id": "Session-002",
+      "task_goal": "告诉我平时把门卡放在哪儿。",
+      "turns": [
+        {
+          "task": "记忆检索",
+          "difficulty": "低",
+          "text": "布米，我平时把门卡放哪儿来着。",
+          "reply": "你平时把门卡放在鞋柜顶上的藤篮里。",
+          "basis": {
+            "context_memory": [
+              "低",
+              "直接取用同一身份下已送达的一项固定存放位置，无需比较多个约定。"
+            ]
+          },
+          "context": "跨会话记忆",
+          "sources": [
+            "Session-001/T01"
+          ],
+          "points": {
+            "context_memory": [
+              [
+                "从送达的记忆中说出门卡通常放在鞋柜顶上的藤篮里。",
+                "没说出位置，遗漏鞋柜顶部或藤篮这一定位信息，或把位置说成鞋柜里面等其他地方。"
+              ]
+            ]
+          },
+          "evidence": "门卡的固定位置为鞋柜顶上的藤篮。核实同一身份下来源已持久化，在新会话首个模型请求中查验送达的记忆，并排除旧对话、摘要、提醒或其他回执泄题。",
+          "review": "“鞋柜上面那个藤编篮子里。”与原意一致。只说“鞋柜上。”缺少容器，回答“鞋柜里面的藤篮。”则方位错误。"
+        }
+      ],
+      "completion": {
+        "required_checks": [
+          "t1_context_memory_1"
+        ],
+        "required_branches": [],
+        "verification_turns": []
+      }
+    }
+  ]
+}

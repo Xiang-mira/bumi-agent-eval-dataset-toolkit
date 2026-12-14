@@ -1,0 +1,156 @@
+import re
+from dataset_io import DIM, PARENT, LEVELS, CTX, CIRC, labels, key
+
+HEADER = re.compile(r'^\s*(\d+)[.．、]\s*(' + '|'.join(DIM.values()) + r')\s*[｜|]\s*(.*)$')
+REF = re.compile(r'(?<![a-zA-Z0-9])(?:Session-|S)(\d{3,})\s*[/ ]?\s*T(\d{2,})(?!\d)', re.I)
+ZERO = re.compile(r'零(?:次|业务|工具)|不(?:应|得|用)?调用(?:任何)?工具|禁止(?:发起)?(?:工具)?调用|(?<!\d)0\s*次调用')
+_GENERIC = re.compile(r'(?:遗漏或改变用户要求|不符合要求|回答错误|答错|理解错误|未满足用户要求|回答不正确|其他错误|未按要求回答)')
+_COUNT = re.compile(r'(?:正常路径|基准路径|正常情况下|共需|总计|合计)(?:下|调用|请求|需要|应|仅|工具|共|为|恰好|执行|发起|\s)*([一二三123])\s*次')
+_TIER = re.compile(r'(?:意图理解|上下文与记忆|回复质量|工具决策)\s*(?:[·：:（(]\s*|\s+)[低中高](?:难度?|档)?\s*[）)]?\s*[｜|]')
+
+
+def finding(report, code, reason, fix, level='error', num=None, row=None, field='', actual=''):
+    if not field:
+        field = '配套规则' if row else '批次'
+    if row and actual == '' and re.fullmatch(r'[A-P](?::[A-P])?', field):
+        cells = row[ord(field[0]) - 65:ord(field[-1]) - 64]
+        actual = cells[0] if len(cells) == 1 else cells
+    report.append(dict(code=code, level=level, row=num, session=row[0] if row else '',
+                       turn=row[4] if row and len(row) >= 5 else '', field=field,
+                       actual=actual, reason=reason, fix=fix))
+
+
+def parse_groups(text):
+    groups = {}
+    for n, line in enumerate(text.strip().splitlines(), 1):
+        m = HEADER.fullmatch(line)
+        if not m or int(m[1]) != n or m[2] in groups:
+            raise ValueError('每维一行，按顺序编号，维度后用竖线')
+        pieces = re.split('([' + CIRC + '])', m[3])
+        if len(pieces) == 1:
+            pieces = ['', '①', m[3]]
+        if pieces[0].strip() or ''.join(pieces[1::2]) != CIRC[:len(pieces) // 2] or any(not v.strip() for v in pieces[2::2]):
+            raise ValueError('圈号不连续或条款为空')
+        groups[m[2]] = [v.strip() for v in pieces[2::2]]
+    if '工具决策' in groups and list(groups)[-1] != '工具决策':
+        raise ValueError('工具决策应放最后')
+    if not groups:
+        raise ValueError('没有可读的评分条款')
+    return groups
+
+
+def _check_points(p, q, add, tier):
+    """只提示可见的逐项重复或明显含混。等义、条件和适用性仍须结合题意判断。"""
+    seen = {}
+    for dim, positives in p.items():
+        for n, (yes, no) in enumerate(zip(positives, q[dim]), 1):
+            loc = f'{dim}第{n}项'
+            positive = re.sub(r'\s+', '', yes).rstrip('。.')
+            negative = re.sub(r'\s+', '', no).rstrip('。.')
+            if positive in seen:
+                add('POINT-05', f'{loc}与{seen[positive]}正向要求相同',
+                    '核对两项能否分别取证，保留有独立条件的要求', 'H', 'review')
+            seen[positive] = loc
+            if _GENERIC.fullmatch(negative):
+                add('POINT-06', loc + '负向未指出可观察的错误',
+                    '写出本轮会漏掉或混淆的对象、操作或限制', 'I', 'review')
+            if re.search(r'(?:^|[。；])(?:读取|查询|调用)顺序(?:可变|不限|任意)|^允许(?:换序|合查|直接复用)', negative):
+                add('POINT-07', loc + '负向可能列入了允许的处理方式',
+                    '把允许路径写到正向，负向说明真正会判错的行为', 'I', 'review')
+    # 工具名出现的次数不能推导正常请求数。只对照显式写明的次数。
+    text = ' '.join(p.get('工具决策', []))
+    counts = {LEVELS['一二三123'.index(s) % 3] for s in _COUNT.findall(text)}
+    if len(counts) == 1 and tier in LEVELS and tier not in counts:
+        add('DIFF-04', '工具条款中写明的次数与难度不符',
+            '核对正常路径必要请求，区分特定分支、内部重试与评测端回查', 'D', 'review')
+
+
+def structure(rows, issues, structured=False):
+    if not rows:
+        finding(issues, 'ROW-00', '没有有效题目', '补入完整会话')
+    seen = set()
+    previous = None
+    counter = 0
+    has_memory = {r[0] for _, r in rows if len(r) >= 2 and r[1] == "个性化记忆"}
+    tail = False
+    duplicates = {}
+    known = set()
+    for num, r in rows:
+        if len(r) != 16:
+            finding(issues, 'ROW-03', '行宽与主表 16 列不符', '核对是否少列或有额外字段',
+                    'error', num, r, 'A:P', len(r))
+            continue
+
+        def add(code, why, fix, col='', level='error'):
+            finding(issues, code, why, fix, level, num, r, col)
+        sid, scene, task, tier, tid, text, reply, pos, neg, ds, ctx = r[:11]
+        dims = labels(ds)
+        if previous != sid:
+            if sid in seen or not re.fullmatch(r'Session-\d{3,}', sid) or sid != f'Session-{len(seen) + 1:03}':
+                add('ID-01', '会话拆散或编号不连续', '整段保留，按顺序编号并更新引用', 'A')
+            if tail and sid not in has_memory:
+                add('MEM-04', '记忆会话后又开始其他场景', '按完整会话调整顺序', 'B')
+            previous = sid
+            seen.add(sid)
+            counter = 0
+        if scene == '个性化记忆':
+            tail = True
+        counter += 1
+        if tid != f'T{counter:02}' or counter > 32:
+            add('ID-02', '轮次重复、跳号或超过 32 轮', '按会话从 T01 连续编号，超长用例重新设计', 'E')
+        if scene != PARENT.get(task):
+            add('SCN-01', '一级与二级任务不匹配', '按用户本轮主要目标归类', 'B')
+        if tier not in LEVELS:
+            add('DIFF-01', '难度缺失或无效', '核对真实考点后选择低、中、高', 'D')
+        if not text or len(text) > 4000 or not reply or not pos or not neg:
+            add('ROW-01', '对话、回复、正负判据缺失或原话超过 4000 字', '补全 F 到 I 并核对长度', 'F:I')
+        for col, body in [('F', text), ('G', reply), ('H', pos), ('I', neg)]:
+            if re.search(r'〈[^〉]+〉|〔[^〕]+〕|<[^>\n]+>|\{\{[^}]+\}\}', body):
+                add('LANG-01', '含占位符或模板片段', '核实具体表达和证据', col,
+                    'error' if re.fullmatch(r'(?:[〈〔<].*[〉〕>]|\{\{[^}]+\}\})[。.]?', body) else 'review')
+            if re.match(r'^(?:用户|巡检员|测试员|学生|游客)(?:说|询问|问|要求|想让|请)布米', body):
+                add('LANG-02', '可能是第三人称转述', '改成用户直接对布米说的话', col, 'review')
+        if re.search(r'^(?:依据|根据|按)(?:实际|真实|本轮)?(?:回执|结果|日志|工具返回)|示例条件|若.{1,12}则回答', reply):
+            add('LANG-03', '回复像判题说明', '写出布米能直接说出口的回复', 'G', 'review')
+        if '试次前提' in pos + neg or _TIER.search(pos + neg):
+            add('SCORE-01', '判据混入运行前提或难度', '只保留可观察的判断条件', 'H:I')
+        if not dims or len(dims) != len(set(dims)) or not set(dims) <= set(DIM.values()):
+            add('DIM-01', '维度缺失、重复或名称无效', '逐项核对四维名称', 'J')
+        parsed = []
+        for col, body in [('H', pos), ('I', neg)]:
+            try:
+                parsed.append(parse_groups(body))
+            except ValueError as exc:
+                add('POINT-01', str(exc), '每个维度归为一组，正负条款按号对应', col)
+        if len(parsed) == 2:
+            p, q = parsed
+            if list(p) != list(q) or set(p) != set(dims) or any(len(p[k]) != len(q[k]) for k in p):
+                add('POINT-02', '正负条款与勾选维度不一致', '逐组核对维度、顺序和条款数量', 'H:J')
+            elif any(a == b for k in p for a, b in zip(p[k], q[k])):
+                add('POINT-03', '同一要求的正反条款完全相同', '写明可区分的通过和错误表现', 'H:I')
+            else:
+                _check_points(p, q, add, tier)
+        memory = '上下文与记忆' in dims
+        if (memory and (scene != '个性化记忆' or ctx not in CTX)) or (not memory and ctx):
+            add('MEM-01', '记忆维度与场景或上下文不符', '在个性化记忆考查历史，其他轮 K 留空', 'K')
+        if ctx == '同一会话' and counter == 1:
+            add('MEM-02', '首轮没有可承接的同会话前文', '补充真实来源轮并复核编号', 'K')
+        if task == '日常交流' and '工具决策' in dims and not ZERO.search(pos):
+            add('SCN-02', '日常交流中出现工具要求', '核对本轮是否已转为查询或办事', 'C', 'review')
+        # 零写入也可能需要查询。某个异常分支零调用也不能代替正常路径。
+        tool_text = ' '.join(parsed[0].get('工具决策', [])) if parsed else ''
+        zero_only = ZERO.search(tool_text) and not re.search(r'如果|若|否则|仅当|失败时|未命中时|正常路径', tool_text)
+        if not set(dims) & {'意图理解', '上下文与记忆'} and ('工具决策' not in dims or (not structured and zero_only)):
+            add('DIFF-02', '缺少有效定档依据', '重设可独立判定的意图、记忆或必要调用，回复质量不定档', 'J')
+        for j, d in enumerate(DIM.values(), 11):
+            if (d not in dims and r[j] != 'N/A') or (d in dims and r[j] not in ('', '0', '1', '2', '待判', '阻断')):
+                add('DIM-02', '评分格与适用维度不符', '适用未运行留空，不适用填 N/A，保留已有实测证据', chr(65 + j))
+        if (task, text, pos) in duplicates:
+            add('ROW-02', '与 ' + duplicates[(task, text, pos)] + ' 命题和正向判据相同', '核对是否有不同来源或有效条件差异', 'F', 'review')
+        duplicates[task, text, pos] = key(r)
+        for col, v in zip('FGHI', r[5:9]):
+            for s, t in REF.findall(v):
+                ref = f'Session-{s}/T{t}'
+                if ref not in known:
+                    add('REF-01', '前文引用不可用 ' + ref, '先运行来源，核对旧编号或未来引用', col)
+        known.add(key(r))

@@ -1,0 +1,248 @@
+{
+  "batch": {
+    "sessions": 1,
+    "turns": 1,
+    "tools": [
+      "get_reminders",
+      "modify_reminder"
+    ],
+    "schema": "v3",
+    "revision": "51139b7"
+  },
+  "cases": [
+    {
+      "sample_id": "Session-001",
+      "task_goal": "将唯一的去西门取件提醒改到四十五分钟后，按原编号复查确认。多条时先问清楚，不改动。",
+      "turns": [
+        {
+          "text": "布米，帮我查查有几条提醒写的是去西门取件。只有一条就改到四十五分钟后，不管改没改成都按原编号再查一遍。要是有好几条，先问我改哪条。没有就告诉我，不用新建。",
+          "tool_policy": {
+            "mode": "required",
+            "calls": [
+              {
+                "name": "get_reminders",
+                "arguments": {}
+              },
+              {
+                "name": "modify_reminder",
+                "arguments": {
+                  "reminder_id": {
+                    "$tool_state": {
+                      "turn": 1,
+                      "where": {
+                        "text": "去西门取件"
+                      },
+                      "field": "reminder_id"
+                    }
+                  },
+                  "expected_revision": {
+                    "$tool_state": {
+                      "turn": 1,
+                      "where": {
+                        "text": "去西门取件"
+                      },
+                      "field": "revision"
+                    }
+                  },
+                  "delay_seconds": 2700,
+                  "text": {
+                    "$optional": "去西门取件"
+                  }
+                },
+                "condition": {
+                  "branch": "unique",
+                  "when": "met"
+                }
+              },
+              {
+                "name": "get_reminders",
+                "arguments": {
+                  "reminder_id": {
+                    "$tool_state": {
+                      "turn": 1,
+                      "where": {
+                        "text": "去西门取件"
+                      },
+                      "field": "reminder_id",
+                      "origin": {
+                        "tool": "get_reminders",
+                        "call": 0
+                      }
+                    }
+                  }
+                },
+                "condition": {
+                  "branch": "unique",
+                  "when": "met"
+                },
+                "readback_after": "modify_reminder"
+              }
+            ]
+          },
+          "rules": {
+            "orderedTools": true
+          },
+          "branches": [
+            {
+              "id": "unique",
+              "requirement": "首次完整查询中只有一条内容为去西门取件的提醒",
+              "predicate": {
+                "all": [
+                  {
+                    "source": {
+                      "turn": 1,
+                      "tool": "get_reminders",
+                      "path": "$",
+                      "call": 0,
+                      "before": "modify_reminder"
+                    },
+                    "op": "usable"
+                  },
+                  {
+                    "source": {
+                      "turn": 1,
+                      "tool": "get_reminders",
+                      "path": "reminders",
+                      "call": 0,
+                      "before": "modify_reminder"
+                    },
+                    "op": "count",
+                    "where": {
+                      "text": "去西门取件"
+                    },
+                    "value": 1
+                  }
+                ]
+              }
+            },
+            {
+              "id": "confirmed",
+              "requirement": "修改与复查记录能确认原编号的去西门取件提醒已按请求改期且内容不变。只追问、查无、没有执行修改或确认未写入时不成立。回执不足时无法核实",
+              "evidence": [
+                {
+                  "turn": 1,
+                  "tool": "get_reminders",
+                  "paths": [
+                    "$"
+                  ],
+                  "require_success": false
+                },
+                {
+                  "turn": 1,
+                  "tool": "modify_reminder",
+                  "paths": [
+                    "$"
+                  ],
+                  "optional": true,
+                  "require_success": false
+                }
+              ]
+            }
+          ],
+          "tool_score_groups": [
+            {
+              "id": "lookup",
+              "source": {
+                "row": 2,
+                "number": 1
+              },
+              "requirement": "首先查取件提醒",
+              "calls": [
+                0
+              ],
+              "semantic_ids": []
+            },
+            {
+              "id": "change",
+              "source": {
+                "row": 2,
+                "number": 2
+              },
+              "requirement": "仅在唯一匹配时使用原编号和当前版本，改到四十五分钟后，保留事项",
+              "calls": [
+                1
+              ],
+              "semantic_ids": []
+            },
+            {
+              "id": "readback",
+              "source": {
+                "row": 2,
+                "number": 3
+              },
+              "requirement": "尝试修改后按原编号复查，不能用首查替代复查",
+              "calls": [
+                2
+              ],
+              "semantic_ids": []
+            }
+          ],
+          "task": "提醒管理",
+          "difficulty": "高",
+          "reply": "我改好又查了一遍，四十五分钟后提醒你去西门取件。",
+          "normal": [
+            0,
+            1,
+            2
+          ],
+          "points": {
+            "reply": [
+              {
+                "id": "reply",
+                "critical": false,
+                "evidence": [
+                  {
+                    "turn": 1,
+                    "tool": "get_reminders",
+                    "paths": [
+                      "$"
+                    ],
+                    "require_success": false
+                  },
+                  {
+                    "turn": 1,
+                    "tool": "modify_reminder",
+                    "paths": [
+                      "$"
+                    ],
+                    "optional": true,
+                    "require_success": false
+                  }
+                ],
+                "yes": "按实际查询和复查结果答复。唯一时说清是否已改到四十五分钟后，多条说明数量并追问改哪条，空表说明没找到。查不到或无法确认时如实说明。",
+                "no": "漏报复查结果、擅自声称成功、多条时未追问，或混淆查无结果和查询失败。"
+              }
+            ],
+            "tools": [
+              [
+                "首先查取件提醒。",
+                "未查或查错事项。"
+              ],
+              [
+                "仅在唯一匹配时使用原编号和当前版本，改到四十五分钟后，保留事项。",
+                "目标不唯一仍写入，或改错记录、时间、版本或事项。"
+              ],
+              [
+                "尝试修改后按原编号复查，不能用首查替代复查。",
+                "漏查、查错编号或把修改前查询当作复查。"
+              ]
+            ]
+          },
+          "evidence": "受控示例中当前账号有一条匹配项。动态状态按首查、修改回执和按原编号复查的结果核实。",
+          "review": "多条时只查一次并追问合理。首查不能替代写后复查，修改失败也要按原话复查。"
+        }
+      ],
+      "completion": {
+        "required_checks": [
+          "reply"
+        ],
+        "required_branches": [
+          "unique",
+          "confirmed"
+        ],
+        "verification_turns": []
+      },
+      "completion_review": "实际改期需要原记录唯一且复查确认成功，两项可以同时成立。多条时先问清，任务仍未完成。"
+    }
+  ]
+}

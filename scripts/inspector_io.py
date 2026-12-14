@@ -1,0 +1,343 @@
+"""检测器的本地导入和显式对账。文件只在内存中读取，不把上传名称当作磁盘路径。"""
+from copy import deepcopy
+from io import BytesIO
+import json
+import math
+from pathlib import PurePosixPath
+import stat
+import unicodedata
+import zlib
+from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
+
+from openpyxl import load_workbook
+
+import bumi
+from check_structure import structure
+from dataset_io import HEAD, clean, iter_turns, key, labels, make_grid, pairs, point
+
+
+MAX_INPUT = 64 * 1024 * 1024
+MAX_EXPANDED = 2 * MAX_INPUT
+MAX_ROWS = 100_000
+MAX_FILES = 1024
+
+
+def _path(name):
+    if not isinstance(name, str):
+        raise ValueError('文件名必须是文本')
+    name = name.replace('\\', '/')
+    if (not name or ':' in name
+            or any(ord(c) < 32 for c in name)
+            or any(p in ('', '.', '..') or p.endswith((' ', '.')) for p in name.split('/'))):
+        raise ValueError('文件名必须是安全的相对路径，不能含盘符、空段或上级目录')
+    return PurePosixPath(unicodedata.normalize('NFC', name).casefold())
+
+
+class _Archives:
+    """合计外层压缩包和内层工作簿的展开量，避免每个表格重新获得一份额度。"""
+
+    def __init__(self):
+        self.remaining = MAX_EXPANDED
+        self.count = MAX_FILES
+
+    def unpack(self, raw):
+        try:
+            with ZipFile(BytesIO(raw)) as archive:
+                self.count -= len(archive.infolist())
+                if self.count < 0:
+                    raise ValueError(f'压缩包和工作簿内的文件合计不能超过 {MAX_FILES} 项')
+                seen = set()
+                for item in archive.infolist():
+                    path = _path(item.orig_filename.removesuffix('/'))
+                    if path in seen:
+                        raise ValueError(f'压缩包内有重复路径 {path}')
+                    seen.add(path)
+                    if item.flag_bits & 1 or stat.S_ISLNK(item.external_attr >> 16):
+                        raise ValueError('不支持加密文件或符号链接')
+                    if item.is_dir():
+                        continue
+                    if item.compress_type not in (ZIP_STORED, ZIP_DEFLATED):
+                        raise ValueError('请使用标准 ZIP 存储或 Deflate 压缩')
+                    self.remaining -= item.file_size
+                    if self.remaining < 0:
+                        raise ValueError('ZIP 和工作簿合计展开后超过 128 MiB')
+                    yield path, archive.read(item)
+        except (BadZipFile, RuntimeError, OSError, EOFError, zlib.error) as exc:
+            raise ValueError('压缩包或工作簿已损坏，无法完整读取') from exc
+
+
+def _files(files, archives):
+    if not isinstance(files, dict) or not files or len(files) > MAX_FILES:
+        raise ValueError(f'请选择 1 至 {MAX_FILES} 个本地文件')
+    if not all(isinstance(raw, bytes) for raw in files.values()):
+        raise ValueError('请提供文件的原始字节')
+    if sum(map(len, files.values())) > MAX_INPUT:
+        raise ValueError('上传文件合计超过 64 MiB')
+    seen = set()
+    for name, raw in files.items():
+        path = _path(name)
+        items = archives.unpack(raw) if path.suffix == '.zip' else [(path, raw)]
+        for entry, content in items:
+            if entry in seen:
+                raise ValueError(f'输入中有重复路径 {entry}')
+            seen.add(entry)
+            if entry.suffix == '.zip':
+                raise ValueError('不支持嵌套 ZIP，请只选择一批交付文件')
+            yield entry, content
+
+
+def _finite(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError('JSON 不支持非有限数值')
+    return number
+
+
+def _json(raw):
+    try:
+        return json.loads(raw.decode('utf-8-sig'), object_pairs_hook=pairs,
+                          parse_constant=_finite, parse_float=_finite)
+    except UnicodeError as exc:
+        raise ValueError('JSON 须使用 UTF-8 编码') from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f'JSON 第 {exc.lineno} 行第 {exc.colno} 列格式错误') from exc
+    except RecursionError as exc:
+        raise ValueError('JSON 嵌套层数过多') from exc
+
+
+def _grid(data):
+    """遵循 dataset_io.read_grid 的清洗和行号规则，保留隐藏行，拒绝截断。"""
+    rows = []
+    for num, row in enumerate(data, 1):
+        if num > MAX_ROWS + 1:
+            raise ValueError(f'工作表超过 {MAX_ROWS} 行，请分批检查')
+        if not isinstance(row, (list, tuple)) or any(isinstance(v, (dict, list)) for v in row):
+            raise ValueError(f'第 {num} 行不是二维表格数据')
+        if any(clean(v) for v in row[16:]):
+            raise ValueError(f'第 {num} 行 P 列后有非空字段，请先核对表头')
+        values = [clean(v) for v in row[:16]]
+        if num == 1:
+            if [v.replace(' ', '') for v in values] != [v.replace(' ', '') for v in HEAD]:
+                raise ValueError('请使用 16 列标准题头，顺序为 ' + '、'.join(HEAD))
+        elif any(values):
+            rows.append((num, values + [''] * (16 - len(values))))
+    return rows
+
+
+def _excel(raw, sheet, archives):
+    # 即使上传方把扩展名改为 xlsx，也必须先通过压缩包安全检查。
+    for path, content in archives.unpack(raw):
+        if path.suffix in ('.xml', '.rels'):
+            xml = content.replace(b'\0', b'')
+            if b'<!DOCTYPE' in xml or b'<!ENTITY' in xml:
+                raise ValueError('工作簿不能含 XML 实体或外部文档声明')
+    try:
+        book = load_workbook(BytesIO(raw), read_only=True, data_only=False, keep_links=False)
+        try:
+            if sheet:
+                options = [tab for tab in book.worksheets if tab.title == sheet]
+            else:
+                options = [tab for tab in book.worksheets
+                           if clean(tab.cell(1, 1).value).replace(' ', '') == '用例ID']
+            if len(options) != 1:
+                raise ValueError('请指定唯一的题库分页，可选分页有 ' + '、'.join(book.sheetnames))
+            tab = options[0]
+            # 一些生成器没有更新 dimension，不能因此漏掉末尾内容。
+            tab.reset_dimensions()
+            return _grid(tab.iter_rows(values_only=True))
+        finally:
+            book.close()
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError('工作簿解析失败，请检查文件格式、分页和单元格内容') from exc
+
+
+def _json_kind(value):
+    if isinstance(value, list):
+        if not value:
+            raise ValueError('二维 JSON 至少要有一行标准题头')
+        return 'sheet'
+    if not isinstance(value, dict):
+        raise ValueError('需要建集稿、二维主表、平台 JSON 或检测报告')
+    keys = {'batch', 'schemaVersion', 'issues'} & value.keys()
+    if keys == {'issues'} and 'cases' not in value:
+        issues = value['issues']
+        if not isinstance(issues, list) or not all(isinstance(i, dict) for i in issues):
+            raise ValueError('报告中的 issues 应是问题对象列表')
+        return 'report'
+    if (keys not in ({'batch'}, {'schemaVersion'}) or not isinstance(value.get('cases'), list)
+            or not all(isinstance(c, dict) and isinstance(c.get('turns'), list)
+                       and all(isinstance(t, dict) for t in c['turns']) for c in value['cases'])):
+        raise ValueError('无法唯一识别建集稿、平台包或报告，请检查顶层字段和 cases、turns')
+    if sum(len(case['turns']) for case in value['cases']) > MAX_ROWS:
+        raise ValueError(f'单个文件超过 {MAX_ROWS} 轮，请分批检查')
+    if 'batch' in keys:
+        if not isinstance(value['batch'], dict):
+            raise ValueError('建集稿的 batch 必须是对象')
+        return 'draft'
+    if value['schemaVersion'] not in ('bumi-agent-dataset-v2', 'bumi-agent-dataset-v3'):
+        raise ValueError('只支持读取统一平台 v2 或 v3 JSON')
+    return 'platform'
+
+
+def _extract(rows):
+    # 复用命令行的提取器。它会重排轮次并清空评分模板，因此先确认无信息损失。
+    issues = []
+    structure(rows, issues)
+    for issue in issues:
+        if issue['level'] == 'error' and issue['code'].startswith(
+                ('ID-', 'DIM-', 'POINT-', 'ROW-00', 'SCN-01')):
+            loc = f"第 {issue['row']} 行" if issue['row'] else ''
+            raise ValueError(loc + issue['reason'])
+    for num, row in rows:
+        if row[15] or any(s not in ('', 'N/A') for s in row[11:15]):
+            raise ValueError(f'第 {num} 行含评分或问题备注，请保留运行证据并另备空白评分模板')
+    return bumi.extract(rows)
+
+
+def load_inputs(files: dict[str, bytes], sheet=None, *, capture=None) -> dict:
+    """读取一次上传。配套主表与建集稿保留各自的原始值，绝不隐式对账。"""
+    notes, parts, platforms, paths = [], {}, [], {}
+    extras = []
+    archives = _Archives()
+    for path, raw in _files(files, archives):
+        if capture is not None:
+            capture.setdefault('raw',{})[str(path)]=raw
+        try:
+            if path.suffix in ('.md', '.txt') or 'history' in path.parts[:-1]:
+                extras.append(str(path))
+                continue
+            if path.suffix in ('.xlsx', '.xlsm'):
+                kind, value = 'sheet', _excel(raw, sheet, archives)
+            elif path.suffix == '.json':
+                value = _json(raw)
+                if path.name in ('manifest.json', 'history.json', 'mapping.json'):
+                    extras.append(str(path))
+                    continue
+                kind = _json_kind(value)
+                if kind == 'sheet':
+                    value = _grid(value)
+            else:
+                raise ValueError('不支持此文件格式，请使用 XLSX、XLSM、JSON 或 ZIP')
+            if kind == 'platform':
+                if capture is not None:
+                    capture.setdefault('platforms',[]).append((str(path),value,raw))
+                platforms.append((path, value))
+                continue
+            if kind in parts:
+                label = {'sheet': '主表', 'draft': '建集稿', 'report': '报告'}[kind]
+                raise ValueError(f'发现多份{label}，请只保留一个版本')
+            if kind == 'report' and capture is not None:
+                capture['report']=raw
+            parts[kind] = value
+            paths[kind] = path
+        except ValueError as exc:
+            raise ValueError(f'{path}，{exc}') from exc
+
+    doc, report = parts.get('draft'), parts.get('report')
+    rows = parts.get('sheet', [])
+    platform = None
+    if extras:
+        notes.append('以下附件未用作题库或检查依据。' + '、'.join(extras[:6]) +
+                     (f'等 {len(extras)} 项' if len(extras) > 6 else ''))
+    if platforms:
+        if doc is not None and 'sheet' in parts and all('platform' in p.parts[:-1] for p, _ in platforms):
+            notes.append(f'交付包内有 {len(platforms)} 份平台文件。本次按主表与建集稿检查，未验证原平台包。')
+        elif len(platforms) == 1 and not parts:
+            platform = platforms[0][1]
+        else:
+            raise ValueError('请单独选择一份平台 JSON，或选择包含主表、底稿和 platform 子目录的交付包')
+    if doc is not None:
+        try:
+            expected = make_grid(doc)
+        except (KeyError, TypeError, IndexError, AttributeError, RecursionError) as exc:
+            raise ValueError('建集稿的轮次或答分点结构无效，请核对 turns 和 points') from exc
+        if 'sheet' in parts:
+            kind = 'paired'
+            if paths['sheet'].parent != paths['draft'].parent:
+                notes.append(f"主表 {paths['sheet']} 和建集稿 {paths['draft']} 来自不同目录，请确认属于同一批次。")
+            diffs = []
+            bumi.compare_rows(rows, expected, diffs)
+            if diffs:
+                notes.append('主表与建集稿不一致。已分别保留，选择同步前请先核对原始差异。')
+        else:
+            kind, rows = 'draft', expected
+    elif 'sheet' in parts:
+        kind = 'sheet'
+        try:
+            doc = _extract(rows)
+            notes.append('已从主表提取不完整的工作稿。定档理由、来源、工具规则和完成条件等需依据原始材料补全。')
+        except ValueError as exc:
+            notes.append(f'主表仅供只读检查，无法无损提取。{exc}')
+    elif platform is not None:
+        kind = 'platform'
+        notes.append('平台包仅供只读查看，无法由此还原主表难度、正负列和定档依据。')
+    elif report is not None:
+        kind = 'report'
+    else:
+        raise ValueError('未找到可检查的主表、建集稿、平台文件或报告')
+    if report is not None:
+        notes.append('导入的报告仅供回看，不代表本次检查结果。')
+    return dict(kind=kind, doc=doc, rows=rows, report=report, platform=platform, notes=notes)
+
+
+def _merge_points(turn, items, num):
+    """按维度和圈号同步正负文本，保留每条的条件、证据、稳定 ID 等。"""
+    points = turn.get('points', {})
+    if {d for d, group in points.items() if group} != set(items):
+        raise ValueError(f'第 {num} 行的维度有增删，需先在建集稿核对考点和完成条件')
+    changed = False
+    for dimension, pairs_in_grid in items.items():
+        group = points[dimension]
+        if len(group) != len(pairs_in_grid):
+            raise ValueError(f'第 {num} 行判据数量变化，无法按原条款编号关联规则')
+        previous = [point(entry).copy() for entry in group]
+        for i, pair in enumerate(pairs_in_grid):
+            for j, side in enumerate(('yes', 'no')):
+                if clean(previous[i].get(side)) == pair[j]:
+                    continue
+                if any(k != i and clean(old.get(side)) == pair[j] for k, old in enumerate(previous)):
+                    raise ValueError(f'第 {num} 行存在跨编号移动的判据，请核对条款与原有规则的对应关系')
+                changed = True
+                if isinstance(group[i], list):
+                    group[i][j] = pair[j]
+                else:
+                    group[i][side] = pair[j]
+    return changed
+
+
+def reconcile_grid(doc, rows) -> dict:
+    """用户选定主表后，仅把可确定的变更合入深副本，不从文字推算工具、来源或分支。"""
+    if not isinstance(doc, dict) or not isinstance(doc.get('cases'), list):
+        raise ValueError('请先选择配套的建集稿')
+    expected = make_grid(doc)
+    if len(expected) != len(rows):
+        raise ValueError('主表与建集稿轮数不同，请先核对会话与轮次编号')
+    for (num, row), (_, before) in zip(rows, expected):
+        if len(row) != 16 or not all(isinstance(v, str) for v in row):
+            raise ValueError(f'第 {num} 行需要 16 列主表文本')
+        if (row[0], row[4]) != (before[0], before[4]):
+            raise ValueError(f'第 {num} 行的会话或轮次编号、顺序与建集稿不符')
+        if row[11:] != before[11:]:
+            raise ValueError(f'第 {num} 行的评分格或问题备注与原模板不符，不能覆盖运行记录')
+        if sorted(labels(row[9])) != sorted(labels(before[9])):
+            raise ValueError(f'第 {num} 行的评分维度有增删，请先核对规则')
+    incoming = _extract(rows)
+    result = deepcopy(doc)
+    protected = set(doc.get('batch', {}).get('protect', []))
+    for (num, row), (_, before), (_, _, turn), (_, _, new) in zip(
+            rows, expected, iter_turns(result), iter_turns(incoming), strict=True):
+        changed = _merge_points(turn, new['points'], num)
+        for col, field in ((2, 'task'), (3, 'difficulty'), (5, 'text'), (6, 'reply'), (10, 'context')):
+            if row[col] != before[col]:
+                changed = True
+                if field in new:
+                    turn[field] = new[field]
+                else:
+                    turn.pop(field, None)
+        if changed:
+            if row[0] in protected or key(row) in protected:
+                raise ValueError(f'第 {num} 行属于受保护范围，不能同步')
+            turn['review'] = ''
+    return result

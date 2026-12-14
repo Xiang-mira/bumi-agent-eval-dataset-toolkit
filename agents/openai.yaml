@@ -1,0 +1,4 @@
+interface:
+  display_name: "布米 Agent 评测建集"
+  short_description: "构建布米 Agent 题库，在可视化检测器中修订并核验整批导出"
+  default_prompt: "请用 $bumi-eval-dataset 打开本地数据集检测器，检查这批题并给出修订建议。"
