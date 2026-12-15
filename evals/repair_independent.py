@@ -71,7 +71,10 @@ def repair(args):
             for key,edit in edits_by_id.items():
                 original=deepcopy(turns[key])
                 proposal=dict(original,**edit['changes'])
-                turns[key].update(bounded_change(original,proposal,[x for x in s['issues'] if x['key']==key]))
+                narrowed=bounded_change(original,proposal,[x for x in s['issues'] if x['key']==key])
+                if narrowed.get('difficulty')!=proposal.get('difficulty') and d['batch'].get('quotas'):
+                    narrowed=original
+                turns[key].update(narrowed)
                 classify(original,turns[key],[x for x in s['issues'] if x['key']==key])
                 extra=edit.get('case_changes',{})
                 if set(extra)-{'completion','completion_review'}:

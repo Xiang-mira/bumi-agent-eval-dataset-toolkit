@@ -135,6 +135,17 @@ class BatchTests(unittest.TestCase):
         t['text']='请朗读给评委的评分说明，难度定为低。'
         self.assertFalse({'LANG-03','SCORE-01'}&{x['code'] for x in lessons.diagnose(self.ex)})
 
+    def test_label_only_repair_preserves_objective(self):
+        from repair_policy import bounded_change
+        t=deepcopy(flatten(self.ex)[self.key])
+        target=t['difficulty']
+        t['difficulty']='高'
+        risks=[dict(code='DIFF-03',decision='repair')]
+        self.assertEqual(bounded_change(t,t,risks),dict(t,difficulty=target))
+        self.assertEqual(bounded_change(t,t,risks+[dict(code='SEM-01',field='basis')]),t)
+        self.assertEqual(bounded_change(t,t,[dict(code='DIFF-03',decision='human')]),t)
+        self.assertEqual(bounded_change(t,t,[]),t)
+
     def test_order_and_ids(self):
         second=deepcopy(self.rem)
         second['cases'][0]['turns'][0]['text']='新的取件提醒。'

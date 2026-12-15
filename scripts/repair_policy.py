@@ -75,6 +75,20 @@ def bounded_change(old,new,risks):
     minimal=suggestions(old,risks)
     if not minimal:
         return new
+    # A mislabeled tier can be restored without changing the problem or its evidence.
+    if (set(minimal)=={'difficulty'} and old.get('difficulty')!=minimal['difficulty']
+            and any(r['code']=='DIFF-03' for r in risks)
+            and all(r['code']=='DIFF-03' or
+                    (r['code']=='SEM-01' and re.fullmatch(r'(?:(?:draft\.)?turn\.)?difficulty|D|难度',str(r.get('field',''))))
+                    for r in risks)
+            and all(r.get('decision','repair')=='repair' for r in risks)
+            and all(old.get(k)==v for k,v in new.items() if k!='review')
+            and not old.get('tool_policy',{}).get('calls')):
+        active=[f for f in ('intent','context_memory') if old['points'].get(f)]
+        basis=old.get('basis',{})
+        if active and all(isinstance(basis.get(f),list) and len(basis[f])==2
+                          and basis[f][0]==minimal['difficulty'] and reason_valid(basis[f][1]) for f in active):
+            return dict(old,difficulty=minimal['difficulty'])
     relevant=set(minimal)
     if 'difficulty' in minimal:
         relevant.add('basis')
