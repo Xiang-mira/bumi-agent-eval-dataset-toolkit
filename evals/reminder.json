@@ -62,11 +62,22 @@
                   "paths": [
                     "$"
                   ],
-                  "require_success": false
+                  "require_success": false,
+                  "call": 0
                 },
                 {
                   "turn": 1,
                   "tool": "modify_reminder",
+                  "paths": [
+                    "$"
+                  ],
+                  "optional": true,
+                  "require_success": false
+                },
+                {
+                  "turn": 1,
+                  "tool": "get_reminders",
+                  "call": 1,
                   "paths": [
                     "$"
                   ],
@@ -145,9 +156,8 @@
                     }
                   },
                   "delay_seconds": 2700,
-                  "text": {
-                    "$optional": "去西门取件"
-                  }
+                  "text": "去西门取件",
+                  "timezone_name": "Asia/Shanghai"
                 },
                 "condition": {
                   "branch": "unique",
@@ -190,11 +200,22 @@
                   "paths": [
                     "$"
                   ],
-                  "require_success": false
+                  "require_success": false,
+                  "call": 0
                 },
                 {
                   "turn": 1,
                   "tool": "modify_reminder",
+                  "paths": [
+                    "$"
+                  ],
+                  "optional": true,
+                  "require_success": false
+                },
+                {
+                  "turn": 1,
+                  "tool": "get_reminders",
+                  "call": 1,
                   "paths": [
                     "$"
                   ],

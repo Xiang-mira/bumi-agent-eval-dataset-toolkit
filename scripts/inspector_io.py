@@ -210,6 +210,13 @@ def load_inputs(files: dict[str, bytes], sheet=None, *, capture=None) -> dict:
                     capture.setdefault('platforms',[]).append((str(path),value,raw))
                 platforms.append((path, value))
                 continue
+            if kind=='sheet' and kind in parts:
+                other=paths[kind]
+                if other.parent==path.parent and {path.name,other.name}=={'dataset.xlsx','dataset.json'}:
+                    if parts[kind]!=value:
+                        raise ValueError('dataset.xlsx 与 dataset.json 内容不一致，请核实原始版本')
+                    notes.append('已逐格核对同目录 Excel 和 JSON 主表，两份内容相同。')
+                    continue
             if kind in parts:
                 label = {'sheet': '主表', 'draft': '建集稿', 'report': '报告'}[kind]
                 raise ValueError(f'发现多份{label}，请只保留一个版本')

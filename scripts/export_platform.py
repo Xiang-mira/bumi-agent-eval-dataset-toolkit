@@ -7,7 +7,7 @@ import hashlib
 import json
 import shutil
 from dataset_io import (read_json, read_grid, make_grid, save, sha, clean, point,
-                        CTX, PARENT, ORDER, iter_turns)
+                        CTX, PARENT, ORDER, iter_turns, HEAD)
 from check_dependencies import policy
 from review_report import coverage
 from review_state import blockers
@@ -262,9 +262,18 @@ def emit(doc, to, repo, verifier=verify_file):
     return packages, mapping
 
 
-def preflight(doc, repo):
+def _verify_parameters(doc,tool_contract):
+    from production import extra_checks
+    problems=[]
+    extra_checks(doc,tool_contract,problems)
+    if problems:
+        raise ValueError(problems[0]['reason'])
+
+
+def preflight(doc, repo, *, tool_contract=None):
     """短暂生成与发布相同的导入包，核对后销毁。此处只验证平台契约。"""
     try:
+        _verify_parameters(doc,tool_contract)
         with tempfile.TemporaryDirectory(prefix='bumi-preflight-') as tmp:
             packages, mapping = emit(doc, Path(tmp), repo)
         return {'packages': packages, 'cases': len(doc['cases']), 'turns': len(mapping)}
@@ -277,6 +286,9 @@ def _check_delivery(doc, stage, manifest):
     if _canonical(read_json(stage/'draft.json')) != _canonical(doc):
         raise ValueError('交付底稿与本批核准内容不一致')
     rows = make_grid(doc)
+    if (read_grid(stage/'dataset.json')!=rows or
+            read_json(stage/'dataset.json')!=[HEAD]+[r for _,r in rows]):
+        raise ValueError('交付 JSON 与建集稿不一致')
     if read_grid(stage/'dataset.xlsx') != rows:
         raise ValueError('交付主表与建集稿不一致')
     report = read_json(stage/'report.json')
@@ -297,7 +309,8 @@ def _check_delivery(doc, stage, manifest):
             raise ValueError(f'发布前 {name} 内容发生变化')
 
 
-def release(doc, folder, repo, pre_publish=None, *, source_rows=None):
+def release(doc, folder, repo, pre_publish=None, *, source_rows=None, tool_contract=None):
+    _verify_parameters(doc,tool_contract)
     # 待检文件仅在私有临时目录内存在，完成后同盘重命名。
     out = folder/'正式交付'
     if out.exists():
@@ -308,7 +321,11 @@ def release(doc, folder, repo, pre_publish=None, *, source_rows=None):
         platform = stage/'platform'
         platform.mkdir()
         packages, mapping = emit(doc, platform, repo)
-        support = ('dataset.xlsx', 'draft.json', 'report.json', 'report.md')
+        support = ('dataset.xlsx','dataset.json', 'draft.json', 'report.json', 'report.md')
+        if not (folder/'dataset.json').exists():
+            from dataset_io import main_table
+            main_table(stage,make_grid(doc))
+            support=tuple(k for k in support if k!='dataset.json')
         for file in support:
             shutil.copyfile(folder/file, stage/file)
             if sha(folder/file) != sha(stage/file):

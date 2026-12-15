@@ -318,6 +318,32 @@
                 }
               ]
             }
+          ],
+          "tool_score_groups": [
+            {
+              "id": "status_2_0",
+              "source": {
+                "row": 6,
+                "number": 1
+              },
+              "calls": [
+                0
+              ],
+              "semantic_ids": [],
+              "requirement": "调用 get_robot_status 重新读设备状态。"
+            },
+            {
+              "id": "status_2_1",
+              "source": {
+                "row": 6,
+                "number": 2
+              },
+              "calls": [
+                1
+              ],
+              "semantic_ids": [],
+              "requirement": "调用 get_reminder_clock 查北京时间。"
+            }
           ]
         }
       ],

@@ -1,0 +1,252 @@
+"""Checks applied to every structured draft, plus the author submission gate."""
+from collections import Counter
+import re
+from pathlib import Path
+
+from dataset_io import HEAD, DIM, CTX, LEVELS, TOOLS, make_grid, point, iter_turns, REV
+from review_state import flatten, reason_valid
+import tool_contracts as tools
+
+AUTHOR = """ 只返回 {"draft":{"batch":...,"cases":[...]}}。batch.schema="v3"，batch.revision="51139b7" 为平台版本，agent_revision 仅用于查参数，不得填入底稿。看图识物须通过当轮视觉工具取得输入，case.preconditions 仅支持 memoryContains 文本数组。跨会话题同时引用本会话和其他会话时，混合证据项显式用 {"yes":"…","no":"…","contextScope":"both"}。每轮按已冻结的顺序、任务、原意和配额完成，不复制示例。review 给出合法替代和能暴露错误的反例。模型只填底稿字段，16列由程序生成。仅回复题用 basis.reply=[难度,具体关键判断]，只给真正独立的意图、记忆项各自同格式 basis。工具不写 basis.tools。不同维度难度不同时用 primary 指定一个真实主考点(intent/context_memory/tools/reply)，整轮据它定档。正常路径 1/2/3 次工具对应工具低中高，另行统计。普通承接不打记忆标签。只有记忆管理、记忆检索有 context_memory，必须有对应的 context 和早于本轮的 sources、证据。新会话 T01 不得标同一会话或引用自身。不能把当前直接给出的答案当成召回。跨会话准备身份、记忆授权和送达顺序。
+工具按 parameter_catalog 的真实参数和验收证据。只允许 batch.tools 内入口；web_search 还需 case.allow_web_search=true。不能让模型调 set_output_light。每个工具正项写明真实工具名及关键参数。多条工具判据须逐条 tool_score_groups 关联真实请求下标和来源行。需要工具结果的回复用 evidence 按当前轮、工具、真实字段或 paths=["$"] 绑定，同名调用用 call=0、1 等或 "last" 区分。条件动作必须用 condition 指向以实际前置结果取证的分支，normal 为成功基准路径的调用下标，必要顺序 rules.orderedTools=true。视觉和检索题要对答分点绑定当轮结果，并核对来源是否能证明结论。写入和状态目标还需独立的结果分支和完成证据，不把调用当成功。readback_after 只能用于提醒写后 get_reminders。completion 的 verification_turns 默认空，仅用于带非空 result 的无条件必调提醒或时钟查询。动态动作枚举和非空 cues 必须有操作者提供的 deployment 授权，不能猜动作名或可用灯效。每条写入成功需有对应回执的完成分支。严禁照抄示例的工具或权限。若有 rejection，按其中的错误返回完整修正版，不改变需求和考点、不能删题、降难或通过删除失败路径规避。"""
+
+def guide():
+    return dict(columns=HEAD,dimensions=DIM,contexts=CTX,tiers=LEVELS,
+                parameter_catalog=tools.prompt(),internal=tools.DATA['internal'],
+                platform_revision='51139b7',agent_revision=tools.DATA['agent_revision'])
+
+
+def sources(predicate):
+    if not isinstance(predicate,dict):
+        return
+    if isinstance(predicate.get('source'),dict):
+        yield predicate['source']
+    for op in ('all','any'):
+        for p in predicate.get(op,[]) if isinstance(predicate.get(op),list) else ():
+            yield from sources(p)
+    if 'not' in predicate:
+        yield from sources(predicate['not'])
+
+
+def refs(entry):
+    return [e for e in entry.get('evidence',[]) if isinstance(e,dict) and e.get('kind')!='definition'] if isinstance(
+            entry.get('evidence'),list) else []
+
+
+def consistency(case,t,n,row,calls,err):
+    """Do not infer a pass from a plausible example or a tool's name alone."""
+    names=[c['name'] for c in calls]
+    pts=t['points']
+    text=t['text']
+    mode=t.get('tool_policy',{}).get('mode')
+    groups=t.get('tool_score_groups',[])
+    completion=case.get('completion')
+    if not isinstance(completion,dict) or not isinstance(completion.get('required_branches'),list):
+        return
+    branches={b['id']:b for b in t.get('branches',[])}
+    final=[b for key,b in branches.items() if key in completion['required_branches']]
+    positive=[point(v)['yes'] for v in pts.get('tools',[])]
+    if len(positive)>1 and calls and not groups:
+        err('GROUP-01','多条工具判据未分组，无法逐条归责','逐条关联 source.row、number、calls 和 semantic_ids','tool_score_groups')
+    if calls and groups:
+        slots=Counter()
+        semantic=Counter()
+        for g in groups:
+            if g.get('reference_only'):
+                continue
+            if isinstance(g.get('calls'),list):
+                slots.update(i for i in g['calls'] if type(i) is int)
+            if isinstance(g.get('semantic_ids'),list):
+                semantic.update(i for i in g['semantic_ids'] if isinstance(i,str))
+            if not g.get('calls') and not g.get('semantic_ids'):
+                err('GROUP-02','工具组没有可核对的请求或参数','将零调用要求写入对应策略','tool_score_groups')
+        if any(v>1 for v in [*slots.values(),*semantic.values()]):
+            err('GROUP-03','同一调用或语义字段重复计分','共享取证不重复计分，合并同一请求','tool_score_groups')
+    entries=[point(v) for v in pts.get('reply',[])]+list(branches.values())+t.get('tool_semantics',[])
+    for entry in entries:
+        for ref in refs(entry)+list(sources(entry.get('predicate'))):
+            name=ref.get('tool')
+            if ref.get('turn')!=n or name not in names:
+                continue
+            idx=ref.get('call')
+            if idx is None and names.count(name)>1 and not ref.get('before'):
+                err('EVID-01',f'{name} 同轮多次调用未指定证据序号','明确首查与回查的同名调用下标或 last','evidence')
+            if idx is not None and idx!='last' and (type(idx) is not int or not 0<=idx<sum(
+                    c.get('max_calls',1) for c in calls if c['name']==name)):
+                err('EVID-02','证据调用编号越界','按同名请求从0计数','evidence')
+    if groups and calls:
+        numbers=[g['source']['number'] for g in groups if not g.get('reference_only')
+                 and isinstance(g.get('source'),dict) and type(g['source'].get('number')) is int]
+        if len(numbers)!=len(set(numbers)):
+            err('GROUP-04','同一工具条款重复作为计分来源','每项只设一个计分组，在组内列出相关请求','tool_score_groups')
+    from design_checks import NUMBER,_number
+    def amounts(body):
+        return {_number(x or y) for x,y in re.findall(r'百分之\s*('+NUMBER+r')|(?<![\d.])('+NUMBER+r')\s*[%％]',str(body))}
+    for i,c in enumerate(calls):
+        name=c['name']
+        if name=='adjust_volume' and names.count(name)==1:
+            args=c['arguments']
+            supplied=amounts(text)
+            judged=set().union(*(amounts(v) for v in positive if name in v))
+            if (len(supplied)==1 and (type(args.get('value')) in (int,float) and args['value'] not in supplied
+                    or len(judged)==1 and judged!=supplied)):
+                err('ARG-03','音量值与题面或判据不一致','核对百分比目标和调节幅度','tool_policy')
+            if (args.get('action') in ('lower','raise') and re.search('调到|设到|设为|调至|设置为',text)
+                    or args.get('action')=='set' and re.search(r'(?:提高|降低|增加|减少)\s*(?:百分之|[0-9]+[%％])',text)):
+                err('ARG-04','音量绝对值与增减动作不符','按用户的目标或幅度选择 set、raise、lower','tool_policy')
+        cond=c.get('condition')
+        if cond:
+            br=branches[cond['branch']]
+            basis=refs(br)+list(sources(br.get('predicate')))
+            previous=[r for r in basis if type(r.get('turn')) is int and (r['turn']<n or
+                    (r['turn']==n and r.get('tool') in names[:i]))]
+            if not previous and i and name in ('modify_reminder','cancel_reminder','set_tts_voice','adjust_volume','perform_robot_action','execute_robot_plan'):
+                err('PATH-01','条件操作没有前置证据','把触发条件绑定到执行前确实可取得的回执','condition')
+            if any(r.get('turn')==n and r.get('tool') in names[i:] and (
+                    r.get('tool') not in names[:i] or r.get('call')=='last' and not r.get('before')
+                    or type(r.get('call')) is int and r['call']>=names[:i].count(r['tool'])) for r in basis):
+                err('PATH-02','决策依赖当前或后续操作的回执','改用决策前可取得的证据','condition')
+        if name in ('modify_reminder','cancel_reminder'):
+            args=c['arguments']
+            def identity(key):
+                value=args.get(key)
+                state=value.get('$tool_state') if isinstance(value,dict) else None
+                return {k:v for k,v in state.items() if k!='field'} if isinstance(state,dict) else None
+            source=identity('reminder_id')
+            if source!=identity('expected_revision'):
+                err('ARG-05','提醒编号与版本的来源不一致','沿用同一条记录、筛选条件和查询序号','tool_policy')
+            if source:
+                origin=source.get('origin') if isinstance(source.get('origin'),dict) else {}
+                at=source.get('turn')
+                prior=names[:i] if at==n else [a.get('name') for a in
+                    case['turns'][at-1].get('tool_policy',{}).get('calls',[])] if type(at) is int and 1<=at<n else []
+                target=origin.get('tool')
+                if (not set(prior)&{'get_reminders','create_reminder','modify_reminder'} or
+                    target and (target not in prior or type(origin.get('call')) is int
+                                and origin['call']>=prior.count(target))):
+                    err('ARG-06','提醒状态来源不存在或尚未取得','使用决策前可取得的原记录和版本','tool_policy')
+        if name=='modify_reminder' and 'delay_seconds' in c['arguments'] and re.search(
+                '推迟|延后|顺延|推后',text) and not re.search('从现在|从此刻|从当前|现在起|从这会儿',text):
+            err('TIME-01','推迟的基准不明确，delay_seconds 从现在计时','区分原时刻顺延与从现在计时，不能自行替用户选择','tool_policy','pending')
+        if name=='set_tts_voice' and ('get_robot_status' in names or '音量' in text) and re.search(
+                '确认.{0,20}(?:才|再)|仅当|达到.{0,12}才|符合.{0,12}才',text+'。'+''.join(positive)):
+            br=branches.get((cond or {}).get('branch'),{})
+            proof=refs(br)+list(sources(br.get('predicate')))
+            if (not cond or 'get_robot_status' not in names[:i]
+                    or not any(r.get('tool')=='get_robot_status' and r.get('turn')==n for r in proof)
+                    or (cond['when']=='conflict' and not re.search('未|失败|不符|不足',br.get('requirement','')))):
+                err('PATH-03','音色切换未受本轮状态确认条件约束','按实测值和成功状态决定是否切换','condition')
+            elif '音量' in text and len(amounts(text))==1:
+                expected=amounts(text)
+                actual=amounts(br.get('requirement',''))
+                if (actual and actual!=expected) or (not actual and not br.get('predicate') and
+                        not re.search('目标|设定|一致|相符',br.get('requirement',''))):
+                    err('PATH-05','实测音量门槛与切换条件不一致','绑定明确目标，不能仅按查询成功切换','condition')
+        if name in ('create_reminder','modify_reminder','cancel_reminder','adjust_volume','set_tts_voice',
+                    'move_robot','perform_robot_action','execute_robot_plan','stop_robot_motion',
+                    'resume_robot_motion','sleep_conversation','render_output') and not c.get('optional'):
+            ordinal=names[:i].count(name)
+            if not any(
+                    r.get('turn')==n and r.get('tool')==name and (names.count(name)==1 or
+                    r.get('call')==ordinal or r.get('call')=='last' and name not in names[i+1:])
+                    for b in final for r in refs(b)+list(sources(b.get('predicate')))):
+                err('END-01',name+' 缺少完成证据','完成分支需核对操作回执或配置结果断言，区分执行失败和缺证','completion')
+        if c.get('readback_after') and name=='get_reminders':
+            if not any(
+                    r.get('turn')==n and r.get('tool')==name and r.get('call') in (
+                        'last',names[:i].count(name)) and not r.get('before') for b in final
+                    for r in refs(b)+list(sources(b.get('predicate')))):
+                err('END-02','完成条件未明确核对写后读回','绑定本轮回查，首查不能证明修改结果','completion')
+    for name in {'web_search','capture_robot_camera','identify_visible_people','locate_target'} & set(names):
+        if not any(c['name']==name and not c.get('optional') for c in calls) or mode!='required':
+            continue
+        if pts.get('reply') and not any(r.get('tool')==name and r.get('turn')==n
+                for item in pts['reply'] for r in refs(point(item))):
+            err('SRC-05',name+' 缺少支持答复的当轮证据','把实际来源或当轮画面绑定到对应回复条款','points.reply','pending')
+        if not any(r.get('turn')==n and r.get('tool')==name for b in final
+                   for r in refs(b)+list(sources(b.get('predicate')))):
+            err('END-03',name+' 缺少结果是否可用的完成条件','单独核实图像可用性或检索结果对题目的支持','completion','pending')
+    if 'adjust_volume' in names and re.search(
+            r'再读|再查(?:一下)?(?:音量|实际|当前)|复查(?:一下)?(?:音量|实际|当前)|回读|实测|'
+            r'(?:调完|设完|调后|写后).{0,9}(?:读取|核实|确认|检查|报出|查一下|复查|再查)',text):
+        ix=names.index('adjust_volume')
+        if ('get_robot_status' not in names[ix+1:] or not t.get('rules',{}).get('orderedTools')
+                or mode!='required' or not any(c['name']=='get_robot_status' and not c.get('optional') for c in calls[ix+1:])):
+            err('PATH-04','写后实测缺少有序的必要状态查询','设置后查 get_robot_status，保留失败路径','rules')
+    if t['task']=='看图识物' and not set(names)&{'capture_robot_camera','identify_visible_people','locate_target'}:
+        err('VIS-01','没有可核实的视觉输入','文本入口须用本轮视觉工具，preconditions 只允许 memoryContains，不能注入图片','tool_policy','pending')
+
+
+def feedback(doc,blueprint,custom=None,*,recheck=False):
+    """Validate before B sees anything. Return actionable feedback, never repair by dropping rows."""
+    import lessons
+    from check_dependencies import policy
+    try:
+        if not isinstance(doc,dict) or set(doc)!={'batch','cases'} or not isinstance(doc['cases'],list):
+            return ['需要完整的 batch、cases 底稿']
+        problems=[]
+        if not isinstance(doc['batch'],dict) or (not recheck and set(doc['batch']) & {'resolutions','followups','protect','sample_note'}):
+            return ['禁止出题模型自行写入豁免或跳过复核']
+        if not blueprint:
+            return ['没有冻结计划']
+        if doc['batch'].get('schema')!='v3' or doc['batch'].get('revision') not in ('51139b7',REV):
+            problems.append('MAP-01 新建 batch.schema 填 v3，batch.revision 填平台版本 51139b7，不能填 Agent 源码号')
+        idx=flatten(doc)
+        if len(idx)!=len(blueprint) or len(make_grid(doc))!=len(blueprint):
+            return ['轮数不匹配或编号重复，按冻结计划逐轮恢复']
+        for (k,t),plan in zip(idx.items(),blueprint,strict=True):
+            if t['task']!=plan['task']:
+                problems.append(k+' 必须保持冻结任务 '+plan['task'])
+            if not all(isinstance(t.get(f),str) and t[f].strip()==t[f] and t[f] for f in ('text','reply','task','difficulty')):
+                problems.append(k+' 题面、回复、任务和难度须为非空文本且无首尾空白')
+            if not reason_valid(t.get('review')) and not recheck:
+                problems.append(k+' 需补充本轮合法解和反例')
+            calls=policy(t).get('calls',[])
+            if calls:
+                tools.check_calls(t,calls,lambda code,why,*args:problems.append(k+' '+code+' '+why),custom or {})
+                linked=t.get('tool_score_groups',[])
+                for j,item in enumerate(t['points'].get('tools',[]),1):
+                    positive=point(item)['yes']
+                    expected={calls[i]['name'] for group in linked if group['source']['number']==j for i in group['calls']}
+                    if not linked:
+                        expected={c['name'] for c in calls}
+                    declared=set(re.findall(r'[a-z]+(?:_[a-z]+)+',positive)) & set(TOOLS)
+                    if expected and declared!=expected:
+                        problems.append(f'{k} 工具第{j}项需明确对应工具名 '+','.join(sorted(expected)))
+        for i in lessons.diagnose(doc):
+            if recheck and i.get('reviewed'):
+                continue
+            if i['code']=='MAP-01' and any(reason.startswith('MAP-01') for reason in problems):
+                continue
+            if i['level'] in ('error','pending') or i['code'] in {
+                    'AUTH-02','AUTH-03','BR-08','TOOL-20','TOOL-17','BR-09','DONE-06','TOOL-22','ORDER-03','DONE-07','TOOL-24','TOOL-25','REUSE-04','BR-10','MEM-15','MEM-16'}:
+                problems.append(f"{i.get('session')}/{i.get('turn')} {i['code']} {i['reason']}。{i['fix']}")
+        if not problems:
+            from export_platform import project,_check_projection
+            cases,mapping=project(doc)
+            _check_projection(doc,cases,mapping)
+            repo=Path.home()/'.codex/bumi-platform-51139b7'
+            if (repo/'src/agentDatasetV3.js').exists():
+                from export_platform import preflight
+                preflight(doc,repo,tool_contract=custom)
+        return list(dict.fromkeys(problems))
+    except (ValueError,TypeError,KeyError,IndexError,AttributeError,OverflowError) as exc:
+        return ['底稿结构或引用无效，按示例修正 '+str(exc)[:300]]
+
+
+def extra_checks(doc,custom,issues):
+    from check_structure import finding
+    from check_dependencies import policy
+    from review_state import annotate
+    rows=make_grid(doc)
+    extra=[]
+    for (_,_,t),(num,row) in zip(iter_turns(doc),rows,strict=True):
+        calls=policy(t).get('calls',[])
+        def report(code,reason,fix,field):
+            finding(extra,code,reason,fix,'error',num,row,field)
+        if isinstance(calls,list) and all(isinstance(c,dict) and 'name' in c and 'arguments' in c for c in calls):
+            tools.check_calls(t,calls,report,custom or {})
+    if extra:
+        annotate(doc,rows,extra)
+        known={x.get('id') for x in issues}
+        issues.extend(x for x in extra if x['code']=='ARG-01' and x['id'] not in known)

@@ -1,6 +1,6 @@
 'use strict';
 let qualityState, qualityKey, qualityFilter='', qualityScene='', qualityTimer;
-const statusNames={pending:'待原生任务',repair:'待修订',waiting:'待人工裁决',isolated:'已隔离',
+const statusNames={author_rejected:'出题已退回',pending:'待原生任务',repair:'待修订',waiting:'待人工裁决',isolated:'已隔离',
   passed:'已通过复检',read_only:'只读报告',paused:'技术暂停',active:'已启用',observing:'观察中',
   suspended:'已暂停',failed:'验证失败'};
 const qaInfo=(title,value)=>`<details><summary>${e(title)}</summary><pre>${e(JSON.stringify(value,null,2))}</pre></details>`;
@@ -86,6 +86,7 @@ function qualityRender() {
     <div class="apart"><div><span class="qaOver">双模型任务　/　${e(({production:'正式项目',demo:'演示',development:'开发验证',holdout:'独立验收'})[j.purpose])}</span><h1>${e(j.title)}</h1></div>
     <div class="actions"><select aria-label="切换批次" id="qaJob">${r.jobs.map(x=>opt(x.id,j.id,x.title+' · '+x.id.slice(0,6))).join('')}</select>${qaBtn('refresh','刷新')}</div></div>
     <div class="qaCounters">${[['当前状态',status],['本批轮数 / 目标',j.turns+' / '+(j.target??'待定')],['有问题的轮次',num],['修订涉及',j.changed.length+' 轮'],['问题记录',j.issues.length+' 项']].map(([label,v])=>`<div>${e(label)}<strong>${e(v)}</strong></div>`).join('')}</div>
+    ${j.author_returns?.length?qaInfo('出题退回记录与原因',j.author_returns):''}
     <div class="qaSummary">${Object.entries(kinds).map(([c,n])=>e(n)+' '+allFindings.filter(x=>x.category===c).length+' 项').join('　')}　优化建议不阻断交付</div>
     <div class="qaSummary">${e(j.models.join('　/　'))}　·　版本 ${j.version}　·　${e(Object.entries(j.coverage).map(([x,n])=>x+' '+n).join('　'))}</div>
     <div class="qaSummary">已整批核准 ${active} 轮　·　当前隔离 ${j.isolated.length} 项　·　历史隔离 ${actions('isolate')} 项　·　申请重出 ${actions('regenerate')} 轮</div>

@@ -139,6 +139,7 @@ class Diagnostics(unittest.TestCase):
         locate(self.rem, 'TOOL-16', 'error')
         locate(self.rem, 'TOOL-14', 'error')
         self.turn['tool_score_groups'][1]['semantic_ids'] = ['argument']
+        self.turn['tool_policy']['calls'][1]['arguments'].pop('timezone_name')
         self.turn['tool_semantics'][0]['fields'] = ['timezone_name']
         self.assertNotIn('TOOL-16', {x['code'] for x in inspect(self.rem)})
 

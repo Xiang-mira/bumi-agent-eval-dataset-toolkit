@@ -183,6 +183,8 @@ def parser():
         p.add_argument('--out', type=Path, required=True, help='必须为新目录')
         if action in ('audit', 'extract', 'export'):
             p.add_argument('--sheet')
+        if action!='extract':
+            p.add_argument('--tool-contract',type=Path,help='核准的本轮工具声明')
         if action in ('audit', 'export'):
             p.add_argument('--spec', type=Path, required=action == 'export')
         if action == 'build':
@@ -202,7 +204,7 @@ def run(args):
     action = args.action
     inp = args.input
     out = args.out
-    sources = [getattr(args, k, None) for k in ('input', 'base', 'spec', 'template')]
+    sources = [getattr(args, k, None) for k in ('input', 'base', 'spec', 'template','tool_contract')]
     snapshots = {x: sha(x) for x in sources if x}
     out.mkdir(parents=True, exist_ok=False)
     issues = []
@@ -269,6 +271,12 @@ def run(args):
             if getattr(args, 'spec', None):
                 doc = read_json(args.spec)
         check(doc, rows, issues)
+        from production import extra_checks
+        from qa_contract import profile
+        supplied=getattr(args,'tool_contract',None)
+        custom=profile(read_json(supplied)) if supplied else {}
+        if doc and (custom or action=='export'):
+            extra_checks(doc,custom,issues)
         unchanged()
         if action == 'extract':
             if any(x['level'] == 'error' and x['code'].startswith(('ID-', 'POINT-', 'DIM-', 'ROW-00')) for x in issues):
@@ -278,12 +286,16 @@ def run(args):
         if action in ('build', 'sample') and not any(i['code'] == 'PROTECT-01' for i in issues):
             save(out / 'draft.json', doc)
             workbook(out / 'dataset.xlsx', rows, template=getattr(args, 'template', None))
+            from dataset_io import main_table
+            main_table(out,rows)
         if action == 'export' and not blockers(issues):
             save(out / 'draft.json', doc)
             workbook(out / 'dataset.xlsx', make_grid(doc))
+            from dataset_io import main_table
+            main_table(out,make_grid(doc))
             report()
             unchanged()
-            folder = release(doc, out, args.repo, unchanged, source_rows=rows)
+            folder = release(doc, out, args.repo, unchanged, source_rows=rows, tool_contract=custom)
             print('已通过离线核验，正式文件位于', folder)
         else:
             report()

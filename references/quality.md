@@ -17,7 +17,7 @@ python -B -X utf8 @common show 任务编号
 
 基线 51139b7 的工具分层见 local-service/qa_text_tools.py。原计划的续做断点由 local-service/agent_argument_refs.py 的 _checkpoint_id 和 robot_tool_contract.py 校验为 32 位小写十六进制。工具的其余业务约束见 [工具说明](tools.md)。未获得的参数、设备权限、动作进度或现场状态不得靠猜测补齐。
 
-另有已核实的部署声明时，在 start 加 --tool-contract 路径。文件仅含 revision、source（版本和来源说明）与 tools。tools 以工具名为键，每个值含 parameters（原声明中的对象 JSON Schema，含 type 和 properties）、permission（权限条件）、execution（执行和回执约束）。版本必须与已支持的批次一致。断点声明与基线冲突时暂停。不要填入凭据、日志、用户原话或设备标识。输入者需确认来源，程序只做版本及结构核对，不证明外部声明真实。声明随任务冻结，开卷和修订只读取相关工具。未提供的部署细节依然未知。
+另有已核实的部署声明时，在 start 加 --tool-contract 路径。文件仅含 revision、source（版本和来源说明）与 tools。tools 以工具名为键，每个值含 parameters（原声明中的对象 JSON Schema，含 type 和 properties）、permission（权限条件）、execution（执行和回执约束）。版本必须与已支持的批次一致。断点声明与基线冲突时暂停。不要填入凭据、日志、用户原话或设备标识。输入者需确认来源，程序按基线和外部声明共同约束参数，不能借外部声明增加参数。声明真实性由提供者确认。声明随任务冻结，开卷和修订只读取相关工具。未提供的部署细节依然未知。
 
 ## 逐项核对
 

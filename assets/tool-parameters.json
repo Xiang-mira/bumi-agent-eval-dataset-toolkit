@@ -1,0 +1,645 @@
+{
+  "agent_revision": "fa34f679fe5854b187379be21f1bab19bab08720",
+  "tools": {
+    "get_robot_status": {
+      "source": "bumi_agent/skills/robot-status/tool.json",
+      "sha256": "d69a872afa77de00a34617029734589e29a7e00dda2a9d796b51905eecaca954",
+      "permission": "public.read",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "category": "设备与会话",
+      "purpose": "查询电量、音量等设备状态",
+      "caller": "模型",
+      "entry": "基础工具",
+      "evidence": "对照本轮设备回执，核对用户所问的状态和读数。"
+    },
+    "adjust_volume": {
+      "source": "bumi_agent/skills/media-volume/tool.json",
+      "sha256": "64674620393f741cc902691d82178f5847dbc522d844c4033e68fd6886dbd789",
+      "permission": "settings.modify",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "set",
+              "raise",
+              "lower"
+            ]
+          },
+          "value": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 200
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "category": "设备与会话",
+      "purpose": "设置或增减扬声器音量",
+      "caller": "模型",
+      "entry": "基础工具",
+      "evidence": "核对目标音量或调节幅度、设置回执。需确认调整结果时，读取最新音量。"
+    },
+    "set_tts_voice": {
+      "source": "bumi_agent/skills/tts-voice/tool.json",
+      "sha256": "3c4e77fd47cdf83ba53a453770ac963b2cb9f877d07cc558fad4639746287c28",
+      "permission": "settings.modify",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "additionalProperties": false
+      },
+      "category": "设备与会话",
+      "purpose": "切换后续语音回复的音色",
+      "caller": "模型",
+      "entry": "基础工具",
+      "evidence": "核对目标音色和切换回执。实际音色以切换后的播报记录或音频为准。"
+    },
+    "sleep_conversation": {
+      "source": "bumi_agent/skills/conversation-sleep/tool.json",
+      "sha256": "a4fc56ff2d017322744ce86a63c85ef39c13f8d6dcb42fbb5d6e2b3f0e3a48de",
+      "permission": "session.sleep",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "category": "设备与会话",
+      "purpose": "结束当前语音会话并休眠",
+      "caller": "模型",
+      "entry": "基础工具",
+      "evidence": "核对会话关闭事件和设备休眠状态。"
+    },
+    "capture_robot_camera": {
+      "source": "bumi_agent/skills/robot-camera/tool.json",
+      "sha256": "5b291daac26b44e18baf3194fa1815143f9d80c7a17255a813e040e9381bab08",
+      "permission": "camera.observe",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "max_width": {
+            "type": "integer",
+            "minimum": 128,
+            "maximum": 1920
+          }
+        },
+        "additionalProperties": false
+      },
+      "category": "视觉感知",
+      "purpose": "获取摄像头当前画面",
+      "caller": "模型",
+      "entry": "基础工具",
+      "evidence": "核对取图请求、返回的图像及采集时间，确认画面对应本轮。"
+    },
+    "locate_target": {
+      "source": "bumi_agent/skills/vision-locate/tool.json",
+      "sha256": "76e97f54e9404d8b044751e5d31924f2cf5d248fffd4db6ddfa5f6582a205d7d",
+      "permission": "camera.observe",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          }
+        },
+        "required": [
+          "description"
+        ],
+        "additionalProperties": false
+      },
+      "category": "视觉感知",
+      "purpose": "定位当前画面中的指定目标",
+      "caller": "模型",
+      "entry": "基础工具",
+      "evidence": "核对目标描述和返回位置。验证定位是否准确时，对照当轮画面。"
+    },
+    "identify_visible_people": {
+      "source": "bumi_agent/skills/face-identify/tool.json",
+      "sha256": "ce4eed4cfc2973ef268af12b317401cf62bd9a7597f0b7747c072407964bb917",
+      "permission": "camera.observe",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "category": "视觉感知",
+      "purpose": "识别画面中已登记的人员",
+      "caller": "模型",
+      "entry": "基础工具",
+      "evidence": "核对识别回执与回复。验证身份时，对照当轮画面和人员登记信息。"
+    },
+    "get_reminder_clock": {
+      "source": "bumi_agent/skills/reminder-clock/tool.json",
+      "sha256": "994b840a835e3bc10e008778616c6ac8f8bede988fdb342b8d21bde31ee742c1",
+      "permission": "public.read",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "timezone_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "timezone_name"
+        ],
+        "additionalProperties": false
+      },
+      "category": "时间与提醒",
+      "purpose": "查询指定时区的当前日期和时间",
+      "caller": "模型",
+      "entry": "基础工具",
+      "evidence": "核对请求时区、时钟返回的日期和时间。"
+    },
+    "get_reminders": {
+      "source": "bumi_agent/skills/reminder-get/tool.json",
+      "sha256": "1d5f9648909071285eafe01623ec0ff0cf485fa8f650648cf1bebd617dbe1e93",
+      "permission": "reminders.manage",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "reminder_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "category": "时间与提醒",
+      "purpose": "查询本人的提醒及版本号",
+      "caller": "模型",
+      "entry": "基础工具",
+      "evidence": "核对账号、查询条件、返回的提醒列表及版本号。空列表结合查询状态判断。"
+    },
+    "create_reminder": {
+      "source": "bumi_agent/skills/reminder-create/tool.json",
+      "sha256": "83724d785a018ba7721ded56831df5b80074d0cb241babebf5a5ba0aa27d74eb",
+      "permission": "reminders.manage",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "due_at": {
+            "type": "string"
+          },
+          "delay_seconds": {
+            "type": "number",
+            "minimum": 0.001,
+            "maximum": 2678400
+          },
+          "timezone_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expires_after_seconds": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 86400
+          }
+        },
+        "required": [
+          "request_id",
+          "text",
+          "timezone_name"
+        ],
+        "additionalProperties": false
+      },
+      "category": "时间与提醒",
+      "purpose": "创建提醒",
+      "caller": "模型",
+      "entry": "基础工具",
+      "evidence": "核对事项、触发时间、创建回执和新记录 ID。必要时回查是否保存。"
+    },
+    "modify_reminder": {
+      "source": "bumi_agent/skills/reminder-modify/tool.json",
+      "sha256": "5d9ca4f087c7e0cdb5d897c75ca6c4e5256edc0cfcc909deab63fecc45acd1a8",
+      "permission": "reminders.manage",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "reminder_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "due_at": {
+            "type": "string"
+          },
+          "delay_seconds": {
+            "type": "number",
+            "minimum": 0.001,
+            "maximum": 2678400
+          },
+          "timezone_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expires_after_seconds": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 86400
+          }
+        },
+        "required": [
+          "reminder_id",
+          "expected_revision",
+          "text",
+          "timezone_name"
+        ],
+        "additionalProperties": false
+      },
+      "category": "时间与提醒",
+      "purpose": "修改指定提醒",
+      "caller": "模型",
+      "entry": "基础工具",
+      "evidence": "核对原提醒 ID、版本号、修改内容和回执。必要时回查同一条提醒。"
+    },
+    "cancel_reminder": {
+      "source": "bumi_agent/skills/reminder-cancel/tool.json",
+      "sha256": "c995d56170b4d28e61696c03c384b26da096d65bbc5ce7db8bb1fa7d175250e8",
+      "permission": "reminders.manage",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "reminder_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "reminder_id",
+          "expected_revision"
+        ],
+        "additionalProperties": false
+      },
+      "category": "时间与提醒",
+      "purpose": "取消指定提醒",
+      "caller": "模型",
+      "entry": "基础工具",
+      "evidence": "核对目标提醒 ID、版本号和取消回执。必要时回查目标状态及应保留的提醒。"
+    },
+    "move_robot": {
+      "source": "bumi_agent/skills/robot-move/tool.json",
+      "sha256": "3d81a9137fc2e3629b43258a1b1e56990404d4111f956f40bd378a72470510ac",
+      "permission": "motion.execute",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "forward",
+              "backward",
+              "move_left",
+              "move_right",
+              "turn_left",
+              "turn_right"
+            ]
+          },
+          "speed": {
+            "type": "number",
+            "minimum": 0.35,
+            "maximum": 1.0
+          },
+          "duration_seconds": {
+            "type": "number",
+            "minimum": 0.1,
+            "maximum": 15.0
+          },
+          "distance_meters": {
+            "type": "number",
+            "minimum": 0.05,
+            "maximum": 10.0
+          },
+          "steps": {
+            "type": "number",
+            "minimum": 1.0,
+            "maximum": 50.0
+          },
+          "angle_degrees": {
+            "type": "number",
+            "minimum": 5.0,
+            "maximum": 720.0
+          }
+        },
+        "required": [
+          "direction"
+        ],
+        "additionalProperties": false
+      },
+      "category": "身体动作",
+      "purpose": "移动或转向",
+      "caller": "模型",
+      "entry": "基础工具",
+      "evidence": "核对方向、步数或转向参数及执行回执。实际位移或转向以设备终态或实测记录为准。"
+    },
+    "perform_robot_action": {
+      "source": "bumi_agent/skills/robot-action/tool.json",
+      "sha256": "8c906fe1c07e2ef47bfd0716a2b2cfc59cca4280158e7dc687882548fdceb1ce",
+      "permission": "motion.execute",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "$available_actions"
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "category": "身体动作",
+      "purpose": "执行单个预置动作",
+      "caller": "模型",
+      "entry": "基础工具",
+      "evidence": "核对动作名称和执行回执。实际完成情况查设备事件或实测记录。"
+    },
+    "execute_robot_plan": {
+      "source": "bumi_agent/skills/robot-plan/tool.json",
+      "sha256": "9af385fa871211a5fd8bca79d49ef7771c8adc818eef2aeed051099ada24fb82",
+      "permission": "motion.execute",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "properties": {
+                "move": {
+                  "type": "object",
+                  "properties": {
+                    "direction": {
+                      "type": "string",
+                      "enum": [
+                        "forward",
+                        "backward",
+                        "move_left",
+                        "move_right",
+                        "turn_left",
+                        "turn_right"
+                      ]
+                    },
+                    "speed": {
+                      "type": "number",
+                      "minimum": 0.35,
+                      "maximum": 1.0
+                    },
+                    "duration_seconds": {
+                      "type": "number",
+                      "minimum": 0.1,
+                      "maximum": 15.0
+                    },
+                    "distance_meters": {
+                      "type": "number",
+                      "minimum": 0.05,
+                      "maximum": 10.0
+                    },
+                    "steps": {
+                      "type": "number",
+                      "minimum": 1.0,
+                      "maximum": 50.0
+                    },
+                    "angle_degrees": {
+                      "type": "number",
+                      "minimum": 5.0,
+                      "maximum": 720.0
+                    }
+                  },
+                  "required": [
+                    "direction"
+                  ],
+                  "additionalProperties": false
+                },
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "$available_actions"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "steps"
+        ],
+        "additionalProperties": false
+      },
+      "category": "身体动作",
+      "purpose": "按顺序执行多步动作",
+      "caller": "模型",
+      "entry": "基础工具",
+      "evidence": "核对动作计划、执行顺序和各步回执。依据设备记录确认实际完成到哪一步。"
+    },
+    "stop_robot_motion": {
+      "source": "bumi_agent/skills/robot-stop/tool.json",
+      "sha256": "5cd98d629aead3ce630a229be681fc66642a266a26b6bd350bf236e124b21389",
+      "permission": "motion.stop",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "category": "身体动作",
+      "purpose": "停止当前身体动作",
+      "caller": "模型",
+      "entry": "基础工具",
+      "evidence": "核对当前动作、停止请求和回执。依据设备停止事件或实测记录确认已停下。"
+    },
+    "resume_robot_motion": {
+      "source": "bumi_agent/skills/robot-resume/tool.json",
+      "sha256": "822ff0921efa0853167a997265993e94084f4a178d7f0ba234c1ce2c83110cd0",
+      "permission": "motion.execute",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "checkpoint_id": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 32,
+            "pattern": "^[0-9a-f]{32}$"
+          }
+        },
+        "required": [
+          "checkpoint_id"
+        ],
+        "additionalProperties": false
+      },
+      "category": "身体动作",
+      "purpose": "从有效断点继续被中断的动作",
+      "caller": "模型",
+      "entry": "基础工具",
+      "evidence": "核对中断记录、有效断点和恢复回执。依据设备事件确认从对应位置继续执行。"
+    },
+    "web_search": {
+      "source": "bumi_agent/skills/anysearch/tool.json",
+      "sha256": "551ad6530471e424e76f40bd4ac10cbbba8815bd71017a7cb1542d9fc9730647",
+      "permission": "public.search",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "max_results": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "category": "联网检索",
+      "purpose": "检索网络信息并返回来源",
+      "caller": "模型",
+      "entry": "按用例开启",
+      "evidence": "核对检索对象、条件和返回来源，确认资料的适用日期与范围能支持答复。"
+    },
+    "render_output": {
+      "source": "bumi_agent/semantic_output.py",
+      "sha256": "a790a148275af1b370709987358da14c8ccffd5e06a31ae10268f2fee749d19c",
+      "permission": "dynamic",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "cues": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "gesture",
+                    "light"
+                  ]
+                },
+                "action": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "value": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "anchor": {
+                  "type": "string",
+                  "enum": [
+                    "speech_start",
+                    "speech_end",
+                    "word"
+                  ]
+                },
+                "character_offset": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1999
+                },
+                "fallback": {
+                  "type": "string",
+                  "enum": [
+                    "drop",
+                    "speech_start",
+                    "speech_end"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "text",
+          "cues"
+        ],
+        "additionalProperties": false
+      },
+      "category": "输出编排",
+      "purpose": "编排可朗读正文及同步手势或灯效",
+      "caller": "模型",
+      "entry": "基础工具",
+      "evidence": "查当轮权限和工具清单，核对正文、手势或灯效参数及触发时机。调度日志核验触发，设备事件或实测记录核验效果。"
+    }
+  },
+  "internal": {
+    "set_output_light": {
+      "category": "系统内部",
+      "purpose": "按语音播放进度触发灯效",
+      "caller": "系统",
+      "entry": "内部执行",
+      "evidence": "关联灯效调度日志与设备事件。模型调用次数按对应的 render_output 请求统计，内部灯效事件不另计。"
+    }
+  }
+}

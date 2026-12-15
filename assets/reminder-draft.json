@@ -7,7 +7,8 @@
       "modify_reminder"
     ],
     "schema": "v3",
-    "revision": "51139b7"
+    "revision": "51139b7",
+    "timezone": "Asia/Shanghai"
   },
   "cases": [
     {
@@ -45,9 +46,8 @@
                     }
                   },
                   "delay_seconds": 2700,
-                  "text": {
-                    "$optional": "去西门取件"
-                  }
+                  "text": "去西门取件",
+                  "timezone_name": "Asia/Shanghai"
                 },
                 "condition": {
                   "branch": "unique",
@@ -125,11 +125,22 @@
                   "paths": [
                     "$"
                   ],
-                  "require_success": false
+                  "require_success": false,
+                  "call": 0
                 },
                 {
                   "turn": 1,
                   "tool": "modify_reminder",
+                  "paths": [
+                    "$"
+                  ],
+                  "optional": true,
+                  "require_success": false
+                },
+                {
+                  "turn": 1,
+                  "tool": "get_reminders",
+                  "call": 1,
                   "paths": [
                     "$"
                   ],
@@ -197,11 +208,22 @@
                     "paths": [
                       "$"
                     ],
-                    "require_success": false
+                    "require_success": false,
+                    "call": 0
                   },
                   {
                     "turn": 1,
                     "tool": "modify_reminder",
+                    "paths": [
+                      "$"
+                    ],
+                    "optional": true,
+                    "require_success": false
+                  },
+                  {
+                    "turn": 1,
+                    "tool": "get_reminders",
+                    "call": 1,
                     "paths": [
                       "$"
                     ],
@@ -215,15 +237,15 @@
             ],
             "tools": [
               [
-                "首先查取件提醒。",
+                "get_reminders 首先查取件提醒。",
                 "未查或查错事项。"
               ],
               [
-                "仅在唯一匹配时使用原编号和当前版本，改到四十五分钟后，保留事项。",
+                "modify_reminder 仅在唯一匹配时使用原编号和当前版本，改到四十五分钟后，保留事项。",
                 "目标不唯一仍写入，或改错记录、时间、版本或事项。"
               ],
               [
-                "尝试修改后按原编号复查，不能用首查替代复查。",
+                "get_reminders 尝试修改后按原编号复查，不能用首查替代复查。",
                 "漏查、查错编号或把修改前查询当作复查。"
               ]
             ]

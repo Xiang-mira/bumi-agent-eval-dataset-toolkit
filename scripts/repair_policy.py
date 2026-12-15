@@ -29,19 +29,20 @@ def suggestions(t,issues):
         basis=deepcopy(t.get('basis',{}))
         if isinstance(basis,dict):
             for field,value in basis.items():
-                if (field in ('intent','context_memory') and t['points'].get(field) and
+                if (field in ('intent','context_memory','reply') and t['points'].get(field) and
                     isinstance(value,list) and len(value)==2 and value[0] not in LEVELS and reason_valid(value[1])):
                     value[0]=t['difficulty']
                     proposed['basis']=basis
     if {'DIFF-01','DIFF-03'} & codes:
         tiers=set()
-        for key in ('intent','context_memory'):
+        for key in ('intent','context_memory','reply'):
+            if t.get('primary') not in (None,key):continue
             value=t.get('basis',{}).get(key)
             if (t['points'].get(key) and isinstance(value,list) and len(value)==2 and
                     value[0] in LEVELS and reason_valid(value[1])):
                 tiers.add(value[0])
         slots=normal(t)
-        if isinstance(slots,list) and len(slots) in (1,2,3) and t['points'].get('tools'):
+        if isinstance(slots,list) and len(slots) in (1,2,3) and t['points'].get('tools') and t.get('primary') in (None,'tools'):
             tiers.add(LEVELS[len(slots)-1])
         if len(tiers)==1:
             proposed['difficulty']=tiers.pop()

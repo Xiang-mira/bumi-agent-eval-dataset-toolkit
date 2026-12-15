@@ -306,5 +306,7 @@ def memory_risks(row, valid, cross, err):
     short = re.sub(r'^(?:它叫|叫|是|在)', '', a)
     if (2 <= len(short) <= 3 and short in q and short in norm(facts)) or (
             len(a) >= 4 and a in q and not any(answer.strip('。') in r[5] and answer.strip('。') in prompt for r in valid)) or (
-            not cross and any(len(part) >= 4 and part in prompt for part in re.split('[，。！？]', answer))):
+            not cross and any(len(part) >= 4 and part in prompt and
+                (part in facts or sum(part[j:j+3] in facts for j in range(len(part)-2))*3 >= 2*(len(part)-2))
+                for part in re.split('[，。！？]', answer))):
         err('MEM-14', '题面可能已经给出待召回事实', '区分候选确认、复述与开放召回', 'F', 'review')

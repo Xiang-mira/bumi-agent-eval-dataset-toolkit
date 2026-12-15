@@ -146,6 +146,16 @@ def make_grid(doc):
     return rows
 
 
+def main_table(folder,rows):
+    # The JSON is a dense grid. Physical worksheet row numbers need not be dense.
+    path=Path(folder)/'dataset.json'
+    expected=[HEAD]+[row for _,row in rows]
+    save(path,expected)
+    if read_json(path)!=expected or [r for _,r in read_grid(path)]!=expected[1:]:
+        raise ValueError('16列主表 JSON 回读不一致')
+    return path
+
+
 def workbook(path, rows, template=None, sheet=None):
     if template:
         book = load_workbook(template)
@@ -153,6 +163,8 @@ def workbook(path, rows, template=None, sheet=None):
         if [clean(tab.cell(1, i+1).value).replace(' ', '') for i in range(16)] != [x.replace(' ', '') for x in HEAD] or any(
                 clean(v) for row in tab.iter_rows(min_row=2, values_only=True) for v in row):
             raise ValueError('仅支持表头匹配的空白 xlsx 模板')
+        if '评分准则' in book.sheetnames and book['评分准则'] is not tab:
+            book.remove(book['评分准则'])
         if tab.merged_cells.ranges:
             raise ValueError('主表需保留一轮一行，请用未合并的空白模板')
     else:
@@ -163,12 +175,20 @@ def workbook(path, rows, template=None, sheet=None):
         for i, w in enumerate([18, 17, 17, 9, 9, 46, 40, 57, 54, 24, 17, 14, 18, 14, 14, 28], 1):
             tab.column_dimensions[get_column_letter(i)].width = w
         tab.row_dimensions[1].height = 30
-        for col, choices in {'B': SCENES, 'C': PARENT, 'D': LEVELS, 'K': CTX, **{k: ['0', '1', '2', 'N/A'] for k in 'LMNO'}}.items():
+        for col, choices in {'B': SCENES, 'D': LEVELS, 'J': DIM.values(), **{k: ['0', '1', '2', 'N/A','待判','阻断'] for k in 'LMNO'}}.items():
             dv = DataValidation(type='list', formula1='"'+','.join(choices) +
                                 '"', allow_blank=True, showErrorMessage=True)
+            if col=='J':
+                dv.showErrorMessage=False  # Multi-dimension text remains valid.
             dv.error = '请从有效选项中选择'
             tab.add_data_validation(dv)
             dv.add(f'{col}2:{col}1048576')
+        for scene,tasks in SCENES.items():
+            for col,items in [('C',tasks)]+([('K',CTX)] if scene=='个性化记忆' else []):
+                cells=' '.join(f'{col}{n}' for n,r in rows if r[1]==scene)
+                if cells:
+                    tab.add_data_validation(DataValidation(type='list',formula1='"'+','.join(items)+'"',
+                                                           allow_blank=True,showErrorMessage=True,sqref=cells))
         tab.freeze_panes = 'C2'
         tab.sheet_view.showGridLines = False
     edge = Side(style='thin', color='CFDDD6')

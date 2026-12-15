@@ -551,6 +551,8 @@ class Work:
                               ('ROW', 'SCN', 'LANG', 'ID', 'DIM', 'SCORE', 'POINT') else
                               'export_platform.py' if code.startswith(('PLATFORM', 'SYNC', 'EXPORT')) else
                               'review_state.py' if code.startswith('LINK') else 'check_dependencies.py')
+                    if code=='SRC-05' or code.startswith(('ARG-', 'GROUP-', 'EVID-', 'PATH-', 'TIME-', 'END-', 'VIS-')):
+                        script='tool_contracts.py' if code=='ARG-01' else 'production.py'
                     if code in {'DONE-05', 'DONE-06', 'DONE-07', 'DIFF-05', 'DIFF-06',
                                 'MEM-11', 'MEM-12', 'MEM-13', 'MEM-14', 'BR-08', 'BR-09', 'REUSE-04',
                                 'REUSE-05', 'ORDER-03', 'ORDER-04', 'SCN-03', 'POINT-08', 'POINT-09',
@@ -580,6 +582,8 @@ class Work:
                     raise ValueError('本批尚未通过全部核验，或修改后未重新预检')
             save(folder / 'draft.json', self.doc)
             workbook(folder / 'dataset.xlsx', rows)
+            from dataset_io import main_table
+            main_table(folder,rows)
             save(folder / 'history.json', self.history)
             if mode == 'work':
                 return 'bumi-working-copy.zip', as_zip(folder)

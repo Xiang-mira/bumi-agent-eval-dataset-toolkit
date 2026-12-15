@@ -165,7 +165,7 @@ def structure(rows, issues, structured=False):
             else:
                 _check_points(p, q, add, tier)
         memory = '上下文与记忆' in dims
-        if (memory and (scene != '个性化记忆' or ctx not in CTX)) or (not memory and ctx):
+        if memory != (scene == '个性化记忆') or (memory and ctx not in CTX) or (not memory and ctx):
             add('MEM-01', '记忆维度与场景或上下文不符', '在个性化记忆考查历史，其他轮 K 留空', 'K')
         if ctx == '同一会话' and counter == 1:
             add('MEM-02', '首轮没有可承接的同会话前文', '补充真实来源轮并复核编号', 'K')
@@ -174,8 +174,8 @@ def structure(rows, issues, structured=False):
         # 零写入也可能需要查询。某个异常分支零调用也不能代替正常路径。
         tool_text = ' '.join(parsed[0].get('工具决策', [])) if parsed else ''
         zero_only = ZERO.search(tool_text) and not re.search(r'如果|若|否则|仅当|失败时|未命中时|正常路径', tool_text)
-        if not set(dims) & {'意图理解', '上下文与记忆'} and ('工具决策' not in dims or (not structured and zero_only)):
-            add('DIFF-02', '缺少有效定档依据', '重设可独立判定的意图、记忆或必要调用，回复质量不定档', 'J')
+        if not set(dims) & {'意图理解', '上下文与记忆','回复质量'} and ('工具决策' not in dims or (not structured and zero_only)):
+            add('DIFF-02', '缺少有效定档依据', '零调用需另有可独立定档的考点', 'J')
         for j, d in enumerate(DIM.values(), 11):
             if (d not in dims and r[j] != 'N/A') or (d in dims and r[j] not in ('', '0', '1', '2', '待判', '阻断')):
                 add('DIM-02', '评分格与适用维度不符', '适用未运行留空，不适用填 N/A，保留已有实测证据', chr(65 + j))

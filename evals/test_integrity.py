@@ -108,6 +108,8 @@ class Integrity(unittest.TestCase):
         for n, case in enumerate(b['cases'], 1):
             case['sample_id'] = f'Session-{n:03}'
         b['cases'][-1]['turns'][1]['sources'] = ['Session-006/T01']
+        for group in b['cases'][4]['turns'][1]['tool_score_groups']:
+            group['source']['row']+=1
         b['batch'].update(turns=8, sessions=6)
         old, protected, mapping = align_append(self.doc, b, ['Session-004'])
         self.assertEqual(protected, ['Session-005'])

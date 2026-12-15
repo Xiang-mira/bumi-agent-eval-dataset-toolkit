@@ -1,5 +1,6 @@
 """Evidence and requirements for authoring and review, never runtime scoring."""
 import json
+import tool_contracts
 import re
 from dataset_io import REV, TOOLS
 from review_state import digest, reason_valid
@@ -13,7 +14,7 @@ CATEGORIES = {'defect':'确定错误','missing':'缺少材料','dispute':'业务
 FACTS = {
  'resume_robot_motion':'checkpoint_id 必须原样来自原计划有效暂停结果，格式 ^[0-9a-f]{32}$。36字符 UUID 不合法。无有效断点不恢复。',
  'stop_robot_motion':'核对暂停的是当前活动计划。中断与签发可用断点分别核对。',
- 'move_robot':'区分平移、转向、步数、距离与单位。米制参数是否可用以部署声明为准。请求受理不能证明到位。',
+ 'move_robot':'区分平移、转向、步数、距离与单位。米制参数为 distance_meters，另核部署限制。请求受理不能证明到位。',
  'execute_robot_plan':'单份多步计划只计一次请求，动作顺序及各步结果独立核实。能否拆发要看实际契约。',
  'perform_robot_action':'独立动作与同步口播手势分开。动作名使用当轮可用列表。',
  'render_output':'单次独立请求，不能混调。text 为完整正文，cues 受当轮权限限制。灯色 blue/green/amber。按词用 anchor=word 和 character_offset。set_output_light 是内部事件。',
@@ -48,6 +49,13 @@ def profile(raw):
             not isinstance(spec['parameters'].get('properties'),dict) or
             not all(reason_valid(spec[k]) for k in ('permission','execution'))):
             raise ValueError(name+' 的参数声明、适用权限或执行约束不完整')
+        params=spec['parameters']
+        base=tool_contracts.CATALOG[name]['parameters']['properties']
+        props=params['properties']
+        required=params.get('required',[])
+        if (set(props)-set(base) or not all(isinstance(v,dict) and 'type' in v for v in props.values())
+                or not isinstance(required,list) or any(not isinstance(x,str) or x not in props for x in required)):
+            raise ValueError(name+' 的部署声明不能添加未定义参数或缺少类型')
         if name=='resume_robot_motion':
             checkpoint=spec['parameters']['properties'].get('checkpoint_id')
             if (not isinstance(checkpoint,dict) or checkpoint.get('type')!='string'
@@ -64,13 +72,15 @@ def contract(batch,case,t,custom=None):
     content=json.dumps(t,ensure_ascii=False)
     relevant=sorted(name for name in TOOLS if name in content)
     return dict(revision=revision,baseline=REV,matched=matched,
+        agent_revision=tool_contracts.DATA['agent_revision'],
+        parameters=tool_contracts.prompt(relevant) if matched else {},
         source='references/tools.md；51139b7 local-service/qa_text_tools.py、agent_argument_refs.py:58-62、robot_tool_contract.py:208,225',
         declared=sorted(names) if 'tools' in batch else None,
         allow_web_search=case.get('allow_web_search'),
         rules={n:FACTS[n] for n in relevant} if matched else {},
         deployment={n:custom['tools'][n] for n in relevant if n in (custom or {}).get('tools',{})} if matched else {},
         deployment_source=custom.get('source') if matched and custom else None,
-        scope='仅按列明的约束核对。权限与未列参数不能推断。' if matched else '版本未核实，仅供补证，不套用版本约束。')
+        scope='按声明核对，不得自造参数。声明不授予权限，未核实的动态值须补证。' if matched else '版本未核实，仅供补证，不套用版本约束。')
 
 
 def clauses(text):

@@ -24,6 +24,10 @@ python -B -X utf8 scripts/bumi.py export out/new/dataset.xlsx --spec out/new/dra
 
 新旧文件差异、原始行号、定向修订和执行清单的处理方式见[检查与迁移](validation.md)。
 
+## 可读主表
+
+构建、抽样和交付生成 dataset.json。首行是 A 到 P 的原始列名，后续每轮一个 16 项数组，按原顺序排列。保留空格位的空字符串、N/A、正负条款换行和中文标签。正式包用摘要和逐格比对核实 Excel、JSON 与底稿。检测器同时收到同目录同名两种主表时要求逐格相同。主表不能替代分支、参数和取证所在的 draft.json。导入评测平台只选 platform 目录里的对应文件。
+
 ## 建集稿
 
 先看 assets/example.json，再按任务选用 assets/reminder-draft.json 的分支写法。主表、平台包与报告都由同一份建集稿生成。直接改动 XLSX 后要先反查并同步建集稿。不要覆盖原件。
@@ -35,9 +39,10 @@ python -B -X utf8 scripts/bumi.py export out/new/dataset.xlsx --spec out/new/dra
 | cases | 依次写 sample_id、task_goal、turns 和 completion。支持平台允许的 scenario、preconditions、expected_behavior、allow_web_search。多项必需分支要用本地 completion_review 说明能同时成立的理由。 |
 | turns | task 为二级任务，自动映射一级。difficulty 为低、中或高。text、reply 为用户原话和自然参考回复。顺序自动生成 T01 起的轮次。review 记录等义回答和迷惑性错答的区别。 |
 | points | 按 intent、context_memory、tools、reply 选择评分维度。每项写正负文本对，或含 yes、no 的对象。多项自动按圈号归组。无需重复写维度和编号。工具组按实际策略生成程序检查。 |
-| basis | 仅为适用的 intent 和 context_memory 提供形如 ["中","先定位两个候选中的指定对象"] 的档位与理由。工具档位从必要调用推算。 |
+| basis | 为适用的 intent、context_memory 及独立定档的 reply 提供形如 ["中","先定位两个候选中的指定对象"] 的档位与理由。工具档位从必要调用推算。 |
 | context、sources、evidence | 记忆题写同一会话或跨会话记忆，sources 用 Session-001/T01 形式列出早于本轮的来源。evidence 写事实、授权、回执与取证要求。任何需要跨用例保留的依赖都应写入 sources。 |
 | tool_policy | mode 取 required、optional、forbidden 或 not_applicable。前两者配 calls，后两者为空数组。省略表示不评。每次调用含 name 和 arguments。选择实际入口支持的工具。 |
+| primary | 档位不一致时指定 intent、context_memory、tools 或 reply，须有真实对应判据。只影响主表难度，不改变评分或条件。 |
 | normal | 条件调用时显式列出正常路径的必要调用下标，从 0 开始。普通必调路径可以省略。备选、重试上限、内部事件和外部核验读回不参与定档。 |
 | rules、branches、tool_semantics、tool_score_groups | 仅按真实契约配置。依赖调用用必要的顺序与状态取证。工具组 source.row 是含表头的主表行号，number 是该行工具组内的条款序号，从 1 开始。 |
 

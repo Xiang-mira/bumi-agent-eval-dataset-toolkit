@@ -30,6 +30,8 @@ def large_demo(path):
         if i in (3, 250, 500):
             turn['points'] = {'reply': [['回应喜悦。', '忽略喜悦。']]}
             turn.pop('basis', None)
+        if i in (3,250,500):
+            turn['points']['reply'][0][1]='回应喜悦'  # 标点差异不应掩盖重复条款
         cases.append(case)
     save(path, [HEAD] + [row for _, row in make_grid({'cases': cases})])
     return path
@@ -197,7 +199,8 @@ def main(args):
         if args.large_demo:
             upload(large_demo(scratch / 'demo-500.json'))
             assert inspect('S.rows.length') == 500
-            assert inspect("S.report.issue_counts['DIFF-02']") == 3
+            assert not inspect("S.report.issue_counts['DIFF-02']")  # 平表不含定档依据，允许纯回复
+            assert inspect("S.report.issue_counts['POINT-03']") == 3
             page.locator('#q').fill('Session-003')
             assert 'Session-003' in page.locator('#picks').inner_text()
             click('nav:data')

@@ -9,6 +9,7 @@ import sys
 from uuid import uuid4
 
 import assurance
+import production
 import contracts
 import qa_contract as qa
 import batch_plan
@@ -26,9 +27,9 @@ from review_state import (reason_valid, digest, flatten, location, blockers, aff
                           expire_reviews, mark_followups, signature)
 
 ROOT=Path(__file__).resolve().parents[1]
-CREATE="""你是出题模型 A。先确定能力和必要证据，再按用户需求生成布米 Agent 能力评测题。严格模仿提供的 JSON 契约，不要额外字段。返回 {"draft":{"batch":...,"cases":[...]}}。以完整会话为单位。场景采用 task 对应的二级任务。每轮给实质 review，包括一个合法替代和一个反例。按意图、记忆、工具中有实际考点的维度同档定级。工具正常路径按必要的 1/2/3 次请求对应低中高，零次依靠意图或记忆定档。回复必须自然可说，不写判题说明。正负条款成对，completion 的 ID 对应实际条款。不得照搬例题，不引入不必要的调用。纯意图题无工具要求时不写 tool_policy 和 tools 判据。示范中的 batch 配额或授权不自动继承。"""
+CREATE="""你是出题模型 A。先确定能力和必要证据，再按用户需求生成布米 Agent 能力评测题。严格模仿提供的 JSON 契约，不要额外字段。返回 {"draft":{"batch":...,"cases":[...]}}。以完整会话为单位。场景采用 task 对应的二级任务。每轮给实质 review，包括一个合法替代和一个反例。按本轮关键能力定档，允许只评回复质量。回复必须自然可说，不写判题说明。正负条款成对，completion 的 ID 对应实际条款。不得照搬例题，不引入不必要的调用。纯意图题无工具要求时不写 tool_policy 和 tools 判据。示范中的 batch 配额或授权不自动继承。"""
 REPAIR="""你是出题模型 A，按反馈只修订受影响的轮次，保持用户意图、原题ID、考点、上下文依赖和定档依据。只返回 {"edits":[{"key":"完整题号","changes":{"需要替换的轮级字段":"完整新值","review":"具体更新的复核说明和合法替代"}}]}。字段只列有改动的顶层键，数组或对象要完整替换，不能省略同级已有内容。必要时可对当前会话额外给 case_changes，仅允许 completion、completion_review。不得删题、降低考点要求、改用户原话迁就错误或添加虚假依据。DIFF-03 的已有各维度依据一致且有效时，只纠正误填的难度标签，允许向上或向下恢复原定档位。修订后必须补充新的具体 review。引用仅允许平台已有字段。工具请求只支持 name、arguments、result、optional、condition、max_calls、stable_arguments、readback_after。predicate.source 只支持 turn、tool、path、call、before。$tool_state 只支持 turn、where、field、origin、fallback_where。禁止自造 binding、select、result_binding 等字段。只改已证实的缺陷，不推测产品支持分页聚合。如有 proposed 字段，先核对其是否符合真实目标与依据。数学与分支明确时优先只替换必要字段，禁止编造额外功能或改写本来合法的分支。只在题面、授权、明确评分契约有依据时扩充判据。不要擅自改变难度和已正确的依据。context 中的原始题号、前文、身份授权与目标只作为核对材料，不能据此改变其他题或扩大授权。reply 应直接对用户说话，不能夹带阅卷指令。记忆从实际来源还原，不得自行补长期授权。auto_tools_N 为第 N 轮工具策略检查，可以写入 required_checks，禁止调用时也可以作为检查；不要与工具评分分组混淆。无法表达则返回空 edits。"""
-BLOCKED={'waiting','isolated','read_only','passed'}
+BLOCKED={'author_rejected','waiting','isolated','read_only','passed'}
 
 
 def chunks(data,n):
@@ -82,7 +83,7 @@ def job(store,name,provider,doc=None,request='',mode='revise',columns=None,visib
 
 
 def protocol():
-    resources=['scripts/bumi.py','scripts/dataset_io.py','scripts/qa_contract.py','scripts/contracts.py','scripts/quality_store.py','scripts/semantic_memory.py','scripts/lessons.py','scripts/dual.py','scripts/repair_policy.py','scripts/native_session.py','scripts/evidence.py','scripts/assurance.py','scripts/design_checks.py',
+    resources=['assets/tool-parameters.json','assets/example.json','assets/reminder-draft.json','scripts/production.py','scripts/tool_contracts.py','scripts/review_state.py','scripts/export_platform.py','scripts/verify_export.py','scripts/bumi.py','scripts/dataset_io.py','scripts/qa_contract.py','scripts/contracts.py','scripts/quality_store.py','scripts/semantic_memory.py','scripts/lessons.py','scripts/dual.py','scripts/repair_policy.py','scripts/native_session.py','scripts/evidence.py','scripts/assurance.py','scripts/design_checks.py',
                'scripts/check_dependencies.py','scripts/check_structure.py','scripts/rulebook.py',
                'scripts/batch_plan.py','references/tools.md','references/scoring.md']
     return digest({k:hashlib.sha256((ROOT/k).read_bytes().replace(b'\r\n',b'\n')).hexdigest() for k in resources})
@@ -137,15 +138,6 @@ class Engine:
         examples=[read_json(ROOT/'assets'/name) for name in ('example.json','reminder-draft.json')]
         if not any(k in s['request'] for k in ('提醒','改期')):
             examples=examples[:1]
-        def valid(obj):
-            d=obj['draft']
-            count=len(make_grid(d))
-            if (not count or count!=len(flatten(d))
-                    or count!=volume
-                    or any(t.get('task') not in PARENT for t in flatten(d).values())
-                    or d['batch'].get('resolutions')):
-                raise ValueError('生成题量、场景或编号不符合要求')
-            return d
         from check_dependencies import REV
         plan=batch_plan.plan(s['target'],s['limit'],s.get('parts'))
         parts=[]
@@ -164,7 +156,7 @@ class Engine:
                 def preflight(obj,count):
                     entries=evidence.validate_items(obj,count,evidence.LABELS)
                     return [contracts.validate_blueprint(entry,brief) for entry in entries]
-                blueprint=self.items(s,'author',evidence.DESIGN+contracts.PLAN,design_input,preflight)
+                blueprint=self.items(s,'author',evidence.DESIGN+contracts.PLAN+' 普通承接不用记忆评分。记忆任务的来源须早于本轮，首轮只能使用前一会话已授权并送达的事实。主档按关键能力，允许仅评回复。',design_input,preflight)
                 planned.append(dict(brief=deepcopy(brief),plan=deepcopy(blueprint)))
                 self.store.save(s,'出题前冻结能力与证据',dict(group=index,contract=digest(planned[-1])))
             frozen=planned[index-1]
@@ -181,16 +173,34 @@ class Engine:
                  blueprint=blueprint,quotas=s.get('quotas'),
                  environment=context,previous=[t['text'] for x in parts[-2:] for t in flatten(x).values()][-16:],
                  examples=examples,tasks=PARENT,tips=selected,tools=evidence.tool_contract(),deployment=s['frozen'].get('tool_contract'),baseline=qa.FACTS)
-            output=self.invoke(s,'author',CREATE+' 按冻结的 blueprint 顺序逐轮构题，不得改变指定场景、考点或必需证据。只要求数值时允许等价方法，不能用心算步骤作为硬判据。若意图与回复共用最终答案，意图只查明确答非所问等独立错误，数值或格式错误只计一次。每个分组包含完整会话与来源。严格使用本组 turns 数量，分组内从 Session-001 开始。若有 environment 请原样沿用其中所有批次前提。',instructions,valid)
-            # Only a fresh draft can inherit the local import contract. Preserve the raw model receipt.
-            output=deepcopy(output)
-            cfg=output['batch']
-            cfg.setdefault('schema',context.get('schema','v3'))
-            cfg.setdefault('revision',context.get('revision',REV[:7]))
-            if part.get('quotas'):
-                output['batch']['quotas']=part['quotas']
-                if any(i['code'].startswith('QUOTA-') for i in lessons.diagnose(output)):
-                    raise ValueError('当前分组配额不足，请核实批次规划')
+            instructions.update(production.guide())
+            # Cache raw receipts before validation. An interrupted retry resumes with the
+            # same rejected draft, evidence and frozen plan, without repeating a model call.
+            rejected=s.setdefault('author_returns',[])
+            for attempt in range(3):
+                raw=self.invoke(s,'author',CREATE+production.AUTHOR,instructions,lambda obj:obj)
+                output=deepcopy(raw.get('draft')) if isinstance(raw,dict) else None
+                if isinstance(output,dict) and isinstance(output.get('batch'),dict):
+                    cfg=output['batch']
+                    cfg.setdefault('schema',context.get('schema','v3'))
+                    cfg.setdefault('revision',context.get('revision',REV[:7]))
+                    if part.get('quotas'):
+                        cfg['quotas']=part['quotas']
+                    if len(plan)==1 and s.get('quotas'):
+                        cfg['quotas']=s['quotas']
+                failures=production.feedback(output,blueprint,s['frozen'].get('tool_contract'))
+                if not failures:
+                    break
+                note=dict(group=index,attempt=attempt+1,errors=failures,draft_hash=digest(raw))
+                if note not in rejected:
+                    rejected.append(note)
+                    self.store.save(s,'首稿退回出题角色',note)
+                if attempt==2 or any(r['group']==index and r['attempt']<attempt+1 and
+                                     r['draft_hash']==note['draft_hash'] for r in rejected):
+                    s.update(status='author_rejected',error='首稿未通过，已停止重复出题。'+failures[0])
+                    self.store.save(s,'停止无效出题，未进入盲审',note)
+                    return
+                instructions=dict(instructions,rejection=note,previous_draft=output)
             parts.append(output)
             if index==1 and len(plan)>1:
                 first=deepcopy(s)
@@ -210,10 +220,20 @@ class Engine:
                     s.update(sample=first['id'])
                     self.store.save(s,'首组待处理',dict(sample=first['id']))
                     raise ValueError('小样尚未通过，请先在检测器处理首组争议')
-                parts[0]=checked['doc']
+                # The approved sample keeps its decisions. Recheck every dependency and
+                # decision in the full batch, where identifiers and row numbers can differ.
+                parts[0]=deepcopy(checked['doc'])
+                for field in ('resolutions','followups'):
+                    parts[0]['batch'].pop(field,None)
         d=batch_plan.merge(parts,s.get('quotas')) if len(parts)>1 else parts[0]
         if s.get('quotas'):
             d['batch']['quotas']=s['quotas']
+        if len(parts)>1:
+            failures=production.feedback(d,designs,s['frozen'].get('tool_contract'))
+            if failures:
+                s.update(status='author_rejected',error='合并后未通过。'+failures[0])
+                self.store.save(s,'分组整体条件不一致',dict(errors=failures))
+                return
         s.update(source=deepcopy(d),doc=d,
                  plans=dict(zip(flatten(d),designs,strict=True)),briefs=dict(zip(flatten(d),briefs,strict=True)))
         self.store.save(s,'出题完成',dict(content=signature(d)))
@@ -259,6 +279,7 @@ class Engine:
         static=s['frozen'].get('sheet_issues')
         if static is None:
             static=lessons.diagnose(d)
+            production.extra_checks(d,s['frozen'].get('tool_contract'),static)
         facts=defaultdict(list)
         for issue in blockers(static):
             facts[location(issue)].append(issue)
@@ -310,6 +331,7 @@ class Engine:
                 renewed[k]=note
             if renewed:
                 static=lessons.diagnose(s['doc'])
+                production.extra_checks(s['doc'],s['frozen'].get('tool_contract'),static)
 
         d=s['doc']
         issues=[]
@@ -494,6 +516,18 @@ class Engine:
         bumi.changes_from(before,edited,issues,'revise',None,s['columns'])
         if any(i['code']=='PROTECT-01' for i in issues):
             raise ValueError('保护范围冲突，请通过裁决处理')
+        if s['mode']=='create':
+            failures=production.feedback(edited,[p for group in s['blueprints'] for p in group['plan']],
+                                         s['frozen'].get('tool_contract'),recheck=True)
+            if failures:
+                for item in s['issues']:
+                    if item['key'] in keys:
+                        item['decision']='human'
+                note=dict(group='修订',attempt=s['cycle']+1,errors=failures,draft_hash=digest(edited))
+                s.setdefault('author_returns',[]).append(note)
+                s.update(status='waiting',error='修订稿未通过，已保留原版。'+failures[0])
+                self.store.save(s,'修订未通过，保留原版并转人工',note)
+                return
         expire_reviews(before,edited)
         changed,linked=mark_followups(before,edited)
         def content_stamp(doc,turns):
@@ -538,7 +572,7 @@ class Engine:
             s['status']=s['resume']
             s.pop('error',None)
         try:
-            if not s['doc']:
+            if not s['doc'] and s['status'] not in BLOCKED:
                 self.create(s)
             while s['status'] not in BLOCKED:
                 if s['status']=='repair':
@@ -622,7 +656,7 @@ def snapshot(store,k):
                 purpose=s['purpose'],cycle=s['cycle'],history=h,issues=s['issues'],
                 summary=batch_plan.summary(s['doc'],s['issues'],s['changed']) if s['doc'] else {},
                 sample=s.get('sample'),coverage=mapping,target=s['target'],turns=len(idx),changed=s['changed'],
-                advice=s.get('advice',[]),categories=qa.CATEGORIES,
+                author_returns=s.get('author_returns',[]),advice=s.get('advice',[]),categories=qa.CATEGORIES,
                 requirement_map={k:qa.targets(dict(clauses=qa.clauses(idx[k]['text'])),seal.get('value',seal))
                                  for k,seal in s['seals'].items() if current_protocol and k in idx
                                  and 'requirements' in seal.get('value',seal)},
@@ -648,8 +682,14 @@ def deliver(store,k,out,repo=None):
             raise ValueError('实现已变化，请在新批次重新核验')
         if s['frozen'].get('provider')=='custom':
             raise ValueError('自定义模型工作包需另行核实，不能当作原生双模型验收')
+        production.extra_checks(d,s['frozen'].get('tool_contract'),issues)
         if s['status']!='passed' or s['purpose']!='production' or s['issues'] or blockers(issues):
             raise ValueError('当前版本尚未满足正式交付要求')
+        if s['mode']=='create':
+            failures=production.feedback(d,[p for group in s['blueprints'] for p in group['plan']],
+                                         s['frozen'].get('tool_contract'),recheck=True)
+            if failures:
+                raise ValueError(failures[0])
         if len(rows)!=s['target'] or set(s['review'])!=set(flatten(d)) or set(s['seals'])!=set(s['review']):
             raise ValueError('缺少逐轮复检或题量不符')
         if s.get('checkedVersion')!=contracts.version(s):
@@ -673,6 +713,8 @@ def deliver(store,k,out,repo=None):
     else:
         save(out/'draft.json',dict(d,quality_pending=dict(status=s['status'],purpose=s['purpose'],version=s['version'])))
     workbook(out/'dataset.xlsx',rows)
+    from dataset_io import main_table
+    main_table(out,rows)
     write_report(out,rows,issues,d,[])
     (out/'history').mkdir(exist_ok=True)
     save(out/'history'/'quality.json',snapshot(store,k))
@@ -680,7 +722,7 @@ def deliver(store,k,out,repo=None):
         def current():
             if store.get(k)['version']!=s['version'] or store.rules()!=active:
                 raise ValueError('版本变化，交付失效')
-        release(d,out,repo,current,source_rows=rows)
+        release(d,out,repo,current,source_rows=rows,tool_contract=s['frozen'].get('tool_contract'))
     return s['status']
 
 
@@ -757,7 +799,7 @@ def cli():
         s=st.get(args.job)
         provider=Native(s['frozen']['author'],s['frozen']['reviewer'],args.timeout)
         s=Engine(st,provider).run(args.job)
-        result=dict(id=args.job,status=s['status'],cycle=s['cycle'],issues=s['issues'],advice=s.get('advice',[]))
+        result=dict(id=args.job,status=s['status'],cycle=s['cycle'],issues=s['issues'],advice=s.get('advice',[]),author_returns=s.get('author_returns',[]))
     elif args.cmd=='list':
         result=st.list_jobs()
     elif args.cmd=='show':

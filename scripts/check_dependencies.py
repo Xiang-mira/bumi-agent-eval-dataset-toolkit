@@ -7,7 +7,7 @@ from dataset_io import DIM, CTX, LEVELS, TOOLS, clean, iter_turns, key, point, R
 from check_structure import finding, REF, ZERO
 MODES = ('not_applicable', 'forbidden', 'optional', 'required')
 TURN_FIELDS = set(
-    'task text reply difficulty context basis points sources evidence normal tool_policy branches tool_semantics tool_score_groups rules review'.split())
+    'task text reply difficulty primary context basis points sources evidence normal tool_policy branches tool_semantics tool_score_groups rules review'.split())
 CASE_FIELDS = set(
     'sample_id task_goal expected_behavior allow_web_search preconditions scenario completion completion_review turns'.split())
 
@@ -248,6 +248,11 @@ def _case_checks(case, cfg, issues, first):
 
     if set(case) - CASE_FIELDS or not case.get('turns') or not isinstance(case.get('task_goal'), str) or not clean(case.get('task_goal')):
         add('CASE-01', '缺少有效目标、轮次或有未知字段', '核实用例目标和字段', actual=sorted(set(case) - CASE_FIELDS) or sid)
+    pre=case.get('preconditions',{})
+    if (not isinstance(pre,dict) or set(pre)-{'memoryContains'}
+            or not isinstance(pre.get('memoryContains',[]),list)
+            or any(not isinstance(x,str) or not x.strip() for x in pre.get('memoryContains',[]))):
+        add('CASE-02','前置条件不能承载任意输入','preconditions 只接受 memoryContains 文本数组')
     completion = case.get('completion')
     categories = {'required_checks', 'required_branches', 'verification_turns'}
     if (not isinstance(completion, dict) or set(completion) != categories
@@ -261,7 +266,8 @@ def _case_checks(case, cfg, issues, first):
     defs = {}
     for n, t in enumerate(case['turns'], 1):
         points = t.get('points', {})
-        if not isinstance(points, dict) or not any(points.get(k) for k in ('intent', 'tools', 'context_memory')):
+        if not isinstance(points, dict) or not (any(points.get(k) for k in ('intent','tools','context_memory'))
+                or (points.get('reply') and isinstance(t.get('basis'),dict) and t['basis'].get('reply'))):
             # 无定档维度或严重结构缺失时，避免一次缺项连报无意义的派生错误。
             return
         p = policy(t)
@@ -320,13 +326,16 @@ def _check_evidence(entries, history, n, err):
                     '只能引用本会话当前或更早的工具及其明确字段，核查调用边界', 'evidence', actual=ref)
 
 
-def _check_memory(row, cfg, seen, refs, previous, evidence, err):
+def _check_memory(row, cfg, seen, refs, previous, evidence, err, previous_points=()):
     if len(set(refs)) != len(refs):
         err('REF-05', '重复关联同一来源', '按唯一来源轮列出引用', 'sources')
     cross = row[10] == CTX[1]
     valid = [seen[ref] for ref in refs if ref in seen and (ref.split('/')[0] != row[0]) == cross]
-    if len(valid) != len([ref for ref in refs if ref in seen]):
+    if len(valid) != len([ref for ref in refs if ref in seen]) and not (cross and any(point(p).get('contextScope')=='both' for p in previous_points)):
         err('MEM-15', '同时使用了不同会话范围的来源', '逐项核实主要证据与辅助来源，混合证据用跨会话和 both', 'sources', 'review')
+    if any(point(p).get('contextScope')=='both' for p in previous_points) and not (
+            cross and valid and any(ref in seen and ref.split('/')[0]==row[0] for ref in refs)):
+        err('MEM-19','both 缺少本会话或跨会话来源','同时标明两个范围的前序来源，单一范围按实际证据标注','sources')
     if not valid:
         err('MEM-05', '没有符合记忆类型的可用来源', '核对 sources 的前序事实及会话关系', 'K')
     if cross:
@@ -423,9 +432,9 @@ def dependencies(doc, rows, issues):
         if not isinstance(pts, dict) or any(not isinstance(xs, list) for xs in pts.values()):
             err('POINT-04', '考点应按维度组织为列表', '使用对应的正负条款数组', 'H:I')
             continue
-        if set(t) - TURN_FIELDS or set(pts) - set(DIM) or set(b) - {'intent', 'context_memory'}:
+        if set(t) - TURN_FIELDS or set(pts) - set(DIM) or set(b) - {'intent', 'context_memory','reply'}:
             err('MAP-02', '本地记录有无法映射的字段或定档维度', '核对字段名，工具按基准请求计数', actual=str((set(t) - TURN_FIELDS)
-                | (set(pts) - set(DIM)) | (set(b) - {'intent', 'context_memory'})))
+                | (set(pts) - set(DIM)) | (set(b) - {'intent', 'context_memory','reply'})))
         for d, items in pts.items():
             for item in items:
                 pair = point(item)
@@ -433,7 +442,14 @@ def dependencies(doc, rows, issues):
                     err('POINT-04', '正负判据空缺或条款字段未映射', '填写明确的 yes 和 no，工具条件放在策略里', 'H:I')
                 if 'contextScope' in pair and (d != 'context_memory' or pair['contextScope'] not in (['session'] if row[10] == CTX[0] else ['memory', 'both'])):
                     err('MEM-03', '平台记忆范围与 K 列不一致', '按证据范围填写 contextScope', 'K')
-        for d in ('intent', 'context_memory'):
+        primary=t.get('primary')
+        if 'primary' in t and (not isinstance(primary,str) or primary not in DIM or not pts.get(primary)):
+            err('DIFF-07','主考点没有适用判据','选择实际存在的主考维度','primary')
+        reply_basis=bool(pts.get('reply')) and (primary=='reply' or 'reply' in b or
+            (not pts.get('intent') and not pts.get('context_memory') and not normal(t)))
+        for d in ('intent', 'context_memory','reply'):
+            if d=='reply' and not reply_basis and d not in b:
+                continue
             if not pts.get(d):
                 if d in b:
                     err('DIM-03', '定档维度没有考点', '核实是否误加定档依据', 'J')
@@ -445,7 +461,7 @@ def dependencies(doc, rows, issues):
                 err('DIFF-02', DIM[d] + ' 的定档依据使用无效档名', '保留有据的说明，按该能力使用低、中或高', 'D', actual=value[0])
             elif not reason_valid(value[1]) or _PLACEHOLDER.fullmatch(value[1].strip()):
                 err('DIFF-02', DIM[d] + ' 缺少定档理由', '为真实考点注明档位和必需的判断', 'D')
-            elif value[0] != row[3]:
+            elif value[0] != row[3] and primary in (None,d):
                 err('DIFF-03', DIM[d] + ' 的依据与本轮档位冲突', '重审任务和各参与定档的维度', 'D', actual=value[0] + ' / ' + row[3])
         p = policy(t)
         mode = p.get('mode')
@@ -474,6 +490,8 @@ def dependencies(doc, rows, issues):
             'orderedTools'), t.get('branches', []), last_device, err)
         semantics = t.get('tool_semantics', [])
         _semantic_checks(semantics, calls, names, err)
+        from tool_contracts import check_calls
+        check_calls(t,calls,err)
         if 'render_output' in names and (len(calls) != 1 or calls[0].get('max_calls', 1) != 1):
             err('TOOL-05', '输出编排与其他调用混用或重复调用', '仅用一次 render_output 编排正文与提示项')
         if cfg.get('schema','v3')=='v3':
@@ -500,7 +518,7 @@ def dependencies(doc, rows, issues):
                 or (mode == 'required' and not slots) or (any(c.get('condition') for c in calls) and 'normal' not in t)):
             err('TOOL-06', '基准路径未说明或包含无效、可选请求', '按未展开的预期调用从 0 写 normal，包含每项必要请求')
         elif slots:
-            if len(slots) > 3 or LEVELS[len(slots) - 1] != row[3]:
+            if len(slots) > 3 or (primary in (None,'tools') and LEVELS[len(slots) - 1] != row[3]):
                 err('DIFF-03', f'正常路径需要 {len(slots)} 次工具请求，标为{row[3]}', '分别以 1、2、3 次定低、中、高，核实真实需要', 'D')
             branches = {}
             for i in slots:
@@ -511,8 +529,8 @@ def dependencies(doc, rows, issues):
                        and not call.get('optional') and branches.get(call['condition']['branch']) == call['condition']['when']]
             if omitted:
                 err('BR-07', '正常路径漏掉了同一条件下的必调请求', '检查同分支的所有非可选调用', 'normal', actual=omitted)
-        elif pts.get('tools') and not pts.get('intent') and not pts.get('context_memory'):
-            err('DIFF-02', '无必要调用且缺少意图或记忆考点', '不能只靠零调用或回复质量定档', 'D')
+        elif primary=='tools' or (pts.get('tools') and not pts.get('intent') and not pts.get('context_memory') and not pts.get('reply')):
+            err('DIFF-02', '工具主考缺少必要调用', '禁调或可选调用需另有可独立定档的适用维度', 'D')
         if mode == 'required' and ZERO.search(row[7]) and not any(c.get('condition') for c in calls):
             err('TOOL-13', '正向要求零调用，策略却无条件必调', '核对禁调范围与实际分支', 'H', 'review')
         for i, c in enumerate(calls):
@@ -546,6 +564,8 @@ def dependencies(doc, rows, issues):
                 err('TOOL-10', '禁调条款未明确禁止范围', '核对是否确实禁止任何调用', 'H', 'review')
         _score_groups(t.get('tool_score_groups', []), pts, calls, semantics, num, err)
         turn_checks(case, t, n, row, calls, slots, err)
+        from production import consistency
+        consistency(case,t,n,row,calls,err)
         if cfg.get('schema') == 'v2' and (t.get('tool_semantics') or t.get('tool_score_groups') or any(c.get('condition') or c.get('readback_after') for c in calls)):
             err('MAP-03', '目标格式无法表示 v3 工具条件', '保留原规则，改用已确认可用的格式')
         refs = t.get('sources', [])
@@ -559,7 +579,7 @@ def dependencies(doc, rows, issues):
         if used - set(refs):
             err('REF-04', '题面或判据中的来源未建立关联', '补入 sources，避免抽样时丢失', actual=sorted(used - set(refs)))
         if pts.get('context_memory'):
-            _check_memory(row, cfg, seen, refs, previous, t.get('evidence'), err)
+            _check_memory(row, cfg, seen, refs, previous, t.get('evidence'), err,pts['context_memory'])
         previous.append((key(row), row[5] + '。' + row[6]))
         for c in calls:
             if c['name'] in _WRITES:

@@ -81,7 +81,9 @@ def blind_groups(doc, visible=None, limit=16):
                 facts=visible.get(key,[])
                 if not isinstance(facts,list) or not all(isinstance(s,str) and 0<len(s)<=2000 for s in facts):
                     raise ValueError('可见事实须为已授权的文本数组')
-                item=dict(user=t['text'],clauses=qa_contract.clauses(t['text']),history=list(prior),facts=list(facts),tools=tools,
+                item=dict(user=t['text'],clauses=qa_contract.clauses(t['text']),history=list(prior),facts=list(facts),
+                          tools={name:spec for name,spec in tools.items()
+                                 if name!='web_search' or c.get('allow_web_search') is True},
                           timezone=tz, memory_enabled=cfg.get('memory') is True)
                 groups[depth].append((key,item))
                 prior.append(t['text'])
