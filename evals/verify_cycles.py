@@ -85,7 +85,7 @@ def run(args):
             break
         previous=current.out
         current=SimpleNamespace(**{**vars(args),'items':revised,'out':args.out/f'recheck-{cycle+1}',
-                                   'split':None,'development':None})
+                                   'split':None,'development':None,'previous':previous})
     return history
 
 

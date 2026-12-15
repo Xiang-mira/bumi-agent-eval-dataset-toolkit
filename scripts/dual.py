@@ -221,6 +221,35 @@ class Engine:
         self.resolve(s,static)
 
     def resolve(self,s,static):
+        # Never restore an expired review. Only a fresh independent check of a
+        # label-only correction can supply the missing note; first drafts stay blocked.
+        renewed={}
+        if s.get('revisions') and s['mode']!='audit' and not s.get('columns'):
+            turns=flatten(s['doc'])
+            by_turn=defaultdict(set)
+            for finding in blockers(static):
+                by_turn[location(finding)].add(finding['code'])
+            pending={key for key,codes in by_turn.items() if codes=={'REVIEW-01'}}
+            for diff in s['revisions'][-1]['changes']:
+                k=diff['key']
+                if k not in pending or k not in s['seals'] or k not in turns:
+                    continue
+                old,t=diff['before'],turns[k]
+                if t!=diff['after'] or t.get('review') or not reason_valid(old.get('review')):
+                    continue
+                fields={f for f in set(t)|set(old) if t.get(f)!=old.get(f)}
+                if fields!={'difficulty','review'}:
+                    continue
+                review=s['review'].get(k,{})
+                if (review.get('issues')!=[] or
+                    not all(reason_valid(review.get(f)) for f in ('basis','fair','counterexample'))):
+                    continue
+                note='。'.join(review[f].rstrip('。') for f in ('basis','fair','counterexample'))+'。'
+                t['review']=note
+                renewed[k]=note
+            if renewed:
+                static=lessons.diagnose(s['doc'])
+
         d=s['doc']
         issues=[]
         turns=flatten(d)
@@ -293,7 +322,7 @@ class Engine:
             s['eligible']=sorted(eligible) if '' not in human else []
             s['status']='repair' if s['eligible'] else 'waiting'
         s['checkedVersion']=digest([d,s['frozen'],s['seals'],s['review']])
-        self.store.save(s,'全批复检' if s['cycle'] else '对抗质检',dict(issues=issues,review=digest(s['review'])))
+        self.store.save(s,'全批复检' if s['cycle'] else '对抗质检',dict(issues=issues,review=digest(s['review']),renewed=renewed))
 
     def capture(self,s):
         if s['purpose']!='production' or not s['changed'] or s['mode']=='audit' or s.get('learned'):
@@ -381,8 +410,11 @@ class Engine:
             raise ValueError('保护范围冲突，请通过裁决处理')
         expire_reviews(before,edited)
         changed,linked=mark_followups(before,edited)
-        stamp=digest({k:{f:v for f,v in t.items() if f!='review'} for k,t in old.items()})
-        after=digest({k:{f:v for f,v in t.items() if f!='review'} for k,t in new.items()})
+        def content_stamp(doc,turns):
+            return digest([{k:{f:v for f,v in t.items() if f!='review'} for k,t in turns.items()},
+                           [c.get('completion') for c in doc['cases']]])
+        stamp=content_stamp(before,old)
+        after=content_stamp(edited,new)
         stalled=set(s.get('stalled',[]))
         for k in keys:
             s['rounds'][k]=s['rounds'].get(k,0)+1

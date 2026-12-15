@@ -146,6 +146,36 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(bounded_change(t,t,[dict(code='DIFF-03',decision='human')]),t)
         self.assertEqual(bounded_change(t,t,[]),t)
 
+    def test_expired_review_for_label_is_renewed_only_after_new_review(self):
+        class EmptyPatch(Fixture):
+            def call(self,role,prompt,data):
+                if role!='repair':
+                    return super().call(role,prompt,data)
+                # An explicit empty edit, as in the failed label corrections.
+                result,receipt=super().call(role,prompt,[])
+                receipt['input']=digest(dict(role=role,instructions=prompt,data=data))
+                return result,receipt
+        p=EmptyPatch()
+        d=deepcopy(self.ex)
+        d['batch'].pop('quotas',None)
+        t=flatten(d)[self.key]
+        grade=t['difficulty']
+        t['difficulty']='高'
+        original=t['review']
+        k=job(self.store,'test',p,d)['id']
+        r=Engine(self.store,p).run(k)
+        self.assertEqual(r['status'],'passed',r['issues'])
+        self.assertEqual(r['cycle'],1)
+        self.assertEqual(flatten(r['doc'])[self.key]['difficulty'],grade)
+        self.assertNotEqual(flatten(r['doc'])[self.key]['review'],original)
+        self.assertIn(r['review'][self.key]['basis'],flatten(r['doc'])[self.key]['review'])
+        self.assertEqual(sum(a=='review' for a,b in p.calls),2)
+        self.assertTrue(any(self.key in e['change'].get('renewed',{}) for e in self.store.history(k)))
+        blank=deepcopy(self.ex)
+        flatten(blank)[self.key]['review']=''
+        other=job(self.store,'blank',p,blank)['id']
+        self.assertEqual(Engine(self.store,p).run(other)['status'],'waiting')
+
     def test_order_and_ids(self):
         second=deepcopy(self.rem)
         second['cases'][0]['turns'][0]['text']='新的取件提醒。'

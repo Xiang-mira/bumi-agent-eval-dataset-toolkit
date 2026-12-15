@@ -77,6 +77,21 @@ class Acceptance:
         self.record={'implementation':self.fingerprint,'author':args.author,'reviewer':args.reviewer}
         self.docs={p.stem:read_json(p) for p in sorted(args.items.glob('*.json'))}
         if not self.docs:raise ValueError('没有题稿')
+        self.prior={}
+        previous=getattr(args,'previous',None)
+        if previous:
+            if args.items.resolve()!=(previous/'auto-revised').resolve():
+                raise ValueError('复检来源不匹配')
+            prior=Store(previous/'isolated','holdout')
+            sealed=read_json(previous/'predictions.json')
+            for i,d in self.docs.items():
+                k=sealed[i]['job']
+                prior.history(k)
+                old=prior.get(k)
+                if old['purpose']!='holdout' or old['doc']!=d or old['status']!='pending' or not old['revisions']:
+                    raise ValueError('复检材料与上次授权修订不一致')
+                self.prior[i]=old['revisions'][-1]
+            self.record['prior_digest']=digest(self.prior)
         split=getattr(args,'split',None)
         if split is not None:
             split=read_json(split)
@@ -180,6 +195,8 @@ class Acceptance:
             s['review']={k:checks[i,k] for k in flatten(d)}
             s['seals']={k:blind[maps[i,k]] for k in flatten(d)}
             s['probes']={k:records[i,k]['probes'] for k in flatten(d)}
+            if i in self.prior:
+                s['revisions']=[self.prior[i]]
             engine.resolve(s,static[i])
             result[i]=dict(status=s['status'],issues=s['issues'],job=s['id'])
         if store.tips() or store.rules(False) or freeze()!=self.fingerprint:
