@@ -28,6 +28,29 @@ class BatchTests(unittest.TestCase):
         self.ex=read_json(ROOT/'assets/example.json')
         self.key='Session-001/T01'
 
+    def test_only_fresh_draft_inherits_platform_contract(self):
+        class NoVersion(Fixture):
+            def call(self,role,prompt,data):
+                result,receipt=super().call(role,prompt,data)
+                if 'draft' in result:
+                    result['draft']['batch'].pop('schema')
+                    result['draft']['batch'].pop('revision')
+                    receipt['output']=digest(result)
+                return result,receipt
+        p=NoVersion()
+        k=job(self.store,'new',p,request='提醒管理',mode='create',turns=1)['id']
+        created=Engine(self.store,p).run(k)
+        self.assertEqual(created['status'],'passed')
+        self.assertEqual(created['doc']['batch']['schema'],'v3')
+        self.assertEqual(created['doc']['batch']['revision'],'51139b7')
+        self.assertEqual(self.store.audit_calls(k),4)
+        old=deepcopy(created['doc'])
+        old['batch'].pop('revision')
+        k=job(self.store,'old',p,old,mode='revise')['id']
+        checked=Engine(self.store,p).run(k)
+        self.assertIn('MAP-01',{x['code'] for x in checked['issues']})
+        self.assertNotIn('revision',checked['doc']['batch'])
+
     def test_order_and_ids(self):
         second=deepcopy(self.rem)
         second['cases'][0]['turns'][0]['text']='新的取件提醒。'

@@ -124,6 +124,7 @@ class Engine:
                     or d['batch'].get('resolutions')):
                 raise ValueError('生成题量、场景或编号不符合要求')
             return d
+        from check_dependencies import REV
         plan=batch_plan.plan(s['target'],s['limit'],s.get('parts'))
         parts=[]
         for index,part in enumerate(plan,1):
@@ -134,6 +135,11 @@ class Engine:
                  environment=context,previous=[t['text'] for x in parts[-2:] for t in flatten(x).values()][-16:],
                  examples=examples,tasks=PARENT,tips=s['frozen']['tips'],tools=evidence.tool_contract())
             output=self.invoke(s,'author',CREATE+' 每个分组包含完整会话与来源。严格使用本组 turns 数量，分组内从 Session-001 开始。若有 environment 请原样沿用其中所有批次前提。',instructions,valid)
+            # Only a fresh draft can inherit the local import contract. Preserve the raw model receipt.
+            output=deepcopy(output)
+            cfg=output['batch']
+            cfg.setdefault('schema',context.get('schema','v3'))
+            cfg.setdefault('revision',context.get('revision',REV[:7]))
             if part.get('quotas'):
                 output['batch']['quotas']=part['quotas']
                 if any(i['code'].startswith('QUOTA-') for i in lessons.diagnose(output)):
