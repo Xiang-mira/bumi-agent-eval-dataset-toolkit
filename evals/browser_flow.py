@@ -2,6 +2,7 @@
 import sys
 import json
 import threading
+from unittest.mock import patch
 import time
 from contextlib import ExitStack
 import argparse
@@ -176,6 +177,23 @@ def main(args):
         click('nav:export')
         click('preflight')
         assert inspect("S.receipt.packages.length") == 1 and not inspect('S.ready')
+        with patch.dict('os.environ', BUMI_LESSONS_DIR=str(scratch/'learning')):
+            from lessons import checklist
+            bad = read_json(ROOT / 'assets' / 'reminder-draft.json')
+            bad['cases'][0]['turns'][0]['difficulty'] = '低'
+            save(scratch/'lesson-input.json', bad)
+            upload(scratch/'lesson-input.json')
+            click('nav:issues')
+            click('setTier:高')
+            click('save')
+            click('retain')
+            click('commit')
+            click('nav:history')
+            assert not checklist()
+            click('remember')
+            assert checklist(['提醒管理'])[0]['code'] == 'DIFF-03'
+            assert not inspect('S.lessonCandidates.length')
+            print('OK: author feedback, confirmed revision, next-batch checklist')
         if args.large_demo:
             upload(large_demo(scratch / 'demo-500.json'))
             assert inspect('S.rows.length') == 500

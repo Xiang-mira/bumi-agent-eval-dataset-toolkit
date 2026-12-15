@@ -13,17 +13,15 @@
 | 把今天的 Agent 工作写成一条日报。 | 不启动建集流程。 |
 | 帮我润色 TTS 方案。 | 不启动建集流程。 |
 
-## 复跑
+## 出题与质检反馈
 
-从仓库根目录执行。BUMI_PLATFORM_REPO 可指定已核实的平台 Git 副本。回放使用合成轨迹和预先标注的语义结论。无需任何线上密钥。
+在临时 BUMI_LESSONS_DIR 中把有定档冲突的一轮修正为正确档位并更新依据。复查全部会话，确认经验，再开新进程检查是否能读到同类提醒。另用只读检查、误报解释和未解决的错误验证不会自动记录。
 
-```sh
+完整回归包含可选平台格式导入检查，BUMI_PLATFORM_REPO 可指定对应副本。
+
+~~~sh
 python -B -X utf8 -m unittest discover -s evals -v
-python -I -B -X utf8 evals/replay.py --repo 平台源码目录
-python -I -B -X utf8 evals/replay_memory.py --repo 平台源码目录
-python -I -B -X utf8 evals/replay_device.py --repo 平台源码目录
-```
-
+~~~
 
 ## 检测器验收
 

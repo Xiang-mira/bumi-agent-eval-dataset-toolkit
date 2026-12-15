@@ -246,6 +246,12 @@ def run(args):
             elif args.base or args.protect or args.columns:
                 raise ValueError('保护参数需配合 --mode revise 或 append 使用')
             rows = make_grid(doc)
+            if action == 'build':
+                from lessons import checklist
+                tips = checklist({r[2] for _, r in rows})
+                if tips:
+                    save(out / 'author-checklist.json', tips)
+                    print('本批相关出题经验', len(tips), '条，见 author-checklist.json')
         else:
             if inp.suffix.lower() == '.json':
                 raw = read_json(inp)

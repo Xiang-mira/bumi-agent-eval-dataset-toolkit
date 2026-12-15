@@ -1,6 +1,8 @@
 # Bumi Agent 评测数据集工具箱
 
-用 Codex Skill 设计多轮对话题，在本地检测器里逐题排查难度、工具调用和记忆依赖，最后生成可导入评测平台的文件。
+Skill 只有出题和质检两个角色。出题角色先读相关经验再写题。质检角色独立检查题面和规则，将问题交回出题角色修正当批，复检通过后把通用经验留给下一批。不运行被测 Agent，不给实际回答判分。
+
+[如何让下一批出题复用经验](references/lessons.md) · [如何修订当批题库](references/inspector.md)
 
 **想先看效果？** 按[快速启动](#快速启动)打开检测器。首页自带一批故意留有错误的合成题，可以直接修改、撤销和复检。运行示例、建集、审校和抽测只需本地 Python 环境。正式导出另需[平台校验环境](#正式导出)。
 
@@ -63,7 +65,7 @@ python -B -X utf8 scripts/inspector.py
 
 > $bumi-eval-dataset 只读检查所附的主表和建集稿。逐轮列出缺少定档依据、工具调用次数可能误判、跨会话题提前透露答案的问题。不要改原题。
 
-在检测器里选中需要协助的题，点「交给 Skill」下载修订单。把 `bumi-skill-review.zip` 和修改要求一起交给 Codex。拿到 `bumi-return.zip` 后，回到原页面选择「下载 → 合并修订稿」，核对差异后再确认。详见[修订单与合并流程](references/inspector.md)。
+在检测器里选中需要协助的题，点「反馈给出题角色」下载修订单。把 `bumi-skill-review.zip` 和修改要求一起交给 Codex。拿到 `bumi-return.zip` 后，回到原页面选择「下载 → 合并修订稿」，核对差异后再确认。详见[修订单与合并流程](references/inspector.md)。
 
 ## 命令行批量处理
 
@@ -80,7 +82,7 @@ python -X utf8 scripts/bumi.py audit output/example/dataset.xlsx --spec output/e
 python -X utf8 scripts/bumi.py sample assets/example.json --turns 4 --out output/sample
 ```
 
-旧版工作稿升级前请看[检查与迁移](references/validation.md)。有动态读数的题目，要给回复考点绑定真实回执，并明确结果可得性。仅填写本地说明不能把数据送达裁判。旧版返包请从当前副本重新下载修订单并用新版脚本处理。
+旧版工作稿升级前请看[检查与迁移](references/validation.md)。有动态读数的题目，要给回复考点绑定真实回执，并明确结果可得性。仅填写本地说明会漏掉必要的取证字段。旧版返包请从当前副本重新下载修订单并用新版脚本处理。
 
 先读 `report.md` 看覆盖情况和问题，程序处理可用 `report.json`。旧表提取、增补、等量修订和保护指定轮次的参数见[命令行与字段说明](references/platform.md)。
 
@@ -90,7 +92,7 @@ python -X utf8 scripts/bumi.py sample assets/example.json --turns 4 --out output
 | --- | --- |
 | 难度 | 每轮都要有定档依据。意图理解、上下文与记忆、必要工具请求参与定档。只考回复质量时，即使填了难度也会报错。 |
 | 工具 | 正常路径的 1、2、3 次必要请求对应低、中、高。若查到多个候选，只追问就符合题意，应保留这条合法分支。 |
-| 记忆 | 跨会话题保留来源与目标的先后关系，检查题面或提醒正文是否泄露答案。实际持久化与送达需用运行日志确认。 |
+| 记忆 | 跨会话题保留来源与目标的先后关系，检查题面或提醒正文是否泄露答案。题稿需写明持久化和送达前提。 |
 | 答分点 | 核对用户原话、参考回复、正负条款、适用维度和证据。工具和标签可自动检查，语义是否准确仍需复核。 |
 
 举例来说，用户问「刚才报的音量是多少」，前文已有数字就可以直接回答。用户说「我刚碰了音量键，再帮我看一下」，才需要本轮的新读数。[常见误判](references/pitfalls.md)里还有写后回查、重复创建和版本冲突的对照。
@@ -128,10 +130,9 @@ python -B -X utf8 -m unittest evals.test_diagnostics evals.test_sample -v
 
 ```sh
 python -B -X utf8 -m unittest discover -s evals -v
-python -I -B -X utf8 evals/replay_device.py
 python -B -X utf8 evals/browser_flow.py --channel msedge --large-demo
 ```
 
-[回放与触发测试](evals/trigger-cases.md)使用合成轨迹和预标注结论。修改业务规则时，建议同时加入一条应通过的题和一条应拦截的题。
+[试用与回归测试](evals/trigger-cases.md)只检查题库和编辑流程。修改业务规则时，建议同时加入一条应通过的题和一条应拦截的题。
 
-**设计参考**　[建集与修订](references/dataset-rules.md) · [场景分类](references/scenarios.md) · [难度与评分](references/scoring.md) · [工具与取证](references/tools.md) · [记忆依赖](references/memory.md) · [条件改期示例](assets/reminder-draft.json)
+**设计参考**　[建集与修订](references/dataset-rules.md) · [场景分类](references/scenarios.md) · [定档与条款](references/scoring.md) · [工具与取证](references/tools.md) · [记忆依赖](references/memory.md) · [条件改期示例](assets/reminder-draft.json)

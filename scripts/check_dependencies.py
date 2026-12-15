@@ -50,7 +50,7 @@ def _language_checks(row, names, calls, mode, ordered, branches, last_device, er
     if (set(names) & _MUTATING) and re.search(r'(?:拟|改写|润色|翻译|复述|模仿|练习|排练).{0,12}(?:指令|命令|这句话|台词|一句话|一句)', text):
         err('AUTH-01', '代拟、转述或排练中配置了实际操作', '核对用户是否另外授权执行引述的命令', 'F', 'review')
     conflict = {name for name in names if name in _DENIAL and re.search(_DENIAL[name], text)}
-    if re.search('只查不改|只读不写|不要做任何改动|不要修改任何提醒', text):
+    if re.search('只查不改|只读不写|不要做任何改动|不要修改任何提醒|安排.{0,4}照旧|(?:别|不要|不准)(?:动|更改|改动|修改)(?:它们|这条|这些|原来|现有)', text):
         conflict.update(_WRITES.intersection(names))
     if re.search(r'(?:别|禁止|不要|不许)(?:再)?(?:调用|使用)工具(?:调整|调节|改动)音量', text):
         conflict.update({'adjust_volume'}.intersection(names))
@@ -79,7 +79,7 @@ def _language_checks(row, names, calls, mode, ordered, branches, last_device, er
         last_device[row[0]] = key(row), names
     if required.count('web_search') > 1:
         err('REUSE-02', '一次搜索可能已覆盖多项依据', '核对是否真的需要分次检索，保留有充分依据的短路径', 'F', 'review')
-    if 'get_reminders' in required and re.search('刚才|上次|之前|原来|当时', text) and re.search(
+    if 'get_reminders' in required and not re.search('安排.{0,4}照旧|只查不改', text) and re.search('刚才|上次|之前|原来|当时', text) and re.search(
             '原本|原来|之前|当时|刚才.{0,6}(?:查到|报过|说的|看到)', text) and not re.search('再查|复查|核实|现在|最新|还在|改到|取消|撤销', text):
         err('REUSE-03', '回顾过去的提醒内容时强制重新查询', '核对当时是否已有足够回执，历史内容和最新状态分开取证', 'F', 'review')
     if 'web_search' in names and len(set(names)) > 1:

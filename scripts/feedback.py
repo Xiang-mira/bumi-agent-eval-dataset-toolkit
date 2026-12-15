@@ -5,7 +5,8 @@ import json
 import zipfile
 from inspector_io import _Archives, _json, MAX_INPUT
 from inspector_work import enforce_order, impact_guard, as_zip, digest_bytes
-from review_state import signature, mark_followups, expire_reviews
+from review_state import signature, mark_followups, expire_reviews, blockers, location, flatten
+from lessons import candidates, diagnose
 from dataset_io import save, read_json, make_grid
 from bumi import check
 from review_report import write_report
@@ -50,6 +51,20 @@ def run(action, order, out, revised=None):
     save(folder / 'draft.json', new)
     write_report(folder, rows, issues, new)
     (folder / 'history').mkdir()
+    old = flatten(draft)
+    changed = [k for k, t in flatten(new).items() if t != old[k]]
+    prior = diagnose(draft)
+    selected = {(x['code'], location(x)) for x in _json(items['history/selected.json'])}
+    remaining = {(x['code'], location(x)) for x in issues}
+    cleared = selected - remaining
+    save(folder / 'history' / 'feedback.json', {
+        'changed': changed,
+        'cleared': [{'turn': location(x), 'code': x['code']} for x in blockers(prior)
+                    if (x['code'], location(x)) in cleared],
+        'outstanding': [{'turn': location(x), 'code': x['code'], 'fix': x['fix']} for x in blockers(issues)],
+        'lesson_candidates': candidates(draft, new, prior),
+        'ready': not blockers(issues)
+    })
     (folder / 'history' / 'request.json').write_bytes(items['history/request.json'])
     save(folder / 'history' / 'return.json', {'base': signature(draft), 'revised': signature(new),
                                               'source': job.get('source'), 'order': digest_bytes(items['history/request.json'])})

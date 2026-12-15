@@ -42,9 +42,13 @@ def completion_checks(case, completion, add):
                         '分开处理不同候选数量，不能要求同时成立', actual=[other, (branch['id'], test['value'])])
 
 
+NUMBER = r'(?:\d{1,6}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[零一二两三四五六七八九])'
+
+
 def _number(value):
     if value.isdecimal():
         return int(value)
+    value = value.replace('两', '二')
     digits = '零一二三四五六七八九'
     if '十' in value:
         left, right = value.split('十', 1)
@@ -53,9 +57,9 @@ def _number(value):
 
 
 def _delays(text):
-    nums = r'\d{1,6}|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九]'
-    return {_number(value) * {'小时': 3600, '分钟': 60, '秒': 1}[unit]
-            for value, unit in re.findall(r'(?:改到|推迟|延后|定在|设为)(' + nums + r')(小时|分钟|秒)', text)}
+    prefix = r'(?:改到|改成|改为|推迟|延后|定在|设为|推后|调整为)\s*(?:从现在起|从现在开始|从此刻起|再过)?\s*'
+    return {_number(v) * {'小时': 3600, '分钟': 60, '秒': 1}[unit]
+            for v, unit in re.findall(prefix + '(' + NUMBER + r')\s*(小时|分钟|秒)', text)}
 
 
 def _reminder_rules(t, calls, slots, required, text, warn):
@@ -129,6 +133,18 @@ def _device_rules(t, n, row, calls, required, warn):
                 and c['name'] in DEVICE and t['tool_policy']['mode'] == 'required'}
     replies = [point(item) for item in t['points'].get('reply', [])]
     if expected and replies:
+        for index, p in enumerate(replies, 1):
+            if not isinstance(p.get('evidence', []), list):
+                continue
+            bound = {ref['tool'] for ref in p.get('evidence', []) if isinstance(ref, dict)
+                     and ref.get('turn') == n and isinstance(ref.get('tool'), str)}
+            topics = {'get_robot_status': '音量|电量|剩余电|设备回执',
+                      'get_reminder_clock': '北京时间|时钟回执|当地时间|当前时间'}
+            missing = [name for name, pattern in topics.items() if name in expected
+                       and name not in bound and re.search(pattern, clean(p.get('yes')))]
+            if missing:
+                warn('SRC-04', f'回复第 {index} 项与证据来源不匹配，缺少' + '、'.join(missing),
+                     'points.reply', '按单项绑定同一轮的对应回执，不能用其他考点的证据替代', 'pending')
         refs = [ref for p in replies if isinstance(p.get('evidence'), list)
                 for ref in p['evidence'] if isinstance(ref, dict) and ref.get('turn') == n]
         for ref in refs:
@@ -205,7 +221,7 @@ def turn_checks(case, t, n, row, calls, slots, err):
 
 def _quantity_checks(t, row, warn):
     def amounts(body, unit):
-        return re.findall(r'(?<![零一二两三四五六七八九十百千万\d])([两零一二三四五六七八九]|\d{1,6})' + unit, body)
+        return re.findall(r'(?<![零一二两三四五六七八九十百千万\d])(' + NUMBER + r')\s*' + unit, body)
     positive = ' '.join(clean(point(p).get('yes')) for p in t['points'].get('reply', []))
     for unit in ('本', '张', '个', '件'):
         a, b = amounts(row[6], unit), amounts(positive, unit)
@@ -217,7 +233,7 @@ def memory_risks(row, valid, cross, err):
     prompt, answer = row[5:7]
     facts = '。'.join(r[5] for r in valid)
     if cross:
-        if re.search('别保存|不要保存|别记住|不许记|仅限本次|只在这次|不要记住|忘掉', facts):
+        if re.search('别保存|不要保存|别记住|不许记|仅限本次|只在这次|不要记住|忘掉|(?:不准|不得|不要|禁止|别)(?:再)?(?:留档|留存|记下来|存档|保存)|到这次聊天为止', facts):
             err('MEM-11', '来源含禁止长期保留或撤回约定', '核实身份、授权和最后有效版本', 'sources', 'review')
         if re.search('说错了|改放|不放了|还没决定|假设|如果|要是', facts):
             err('MEM-12', '来源可能含改口、假设或未生效事实', '复核新旧值、生效顺序和范围', 'sources', 'review')

@@ -197,7 +197,7 @@ def load_inputs(files: dict[str, bytes], sheet=None, *, capture=None) -> dict:
                 kind, value = 'sheet', _excel(raw, sheet, archives)
             elif path.suffix == '.json':
                 value = _json(raw)
-                if path.name in ('manifest.json', 'history.json', 'mapping.json'):
+                if path.name in ('manifest.json', 'history.json', 'mapping.json', 'author-checklist.json', 'append-map.json'):
                     extras.append(str(path))
                     continue
                 kind = _json_kind(value)

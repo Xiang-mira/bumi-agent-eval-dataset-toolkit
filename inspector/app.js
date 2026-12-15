@@ -320,7 +320,7 @@ function fillList() {
     return `<button class="pick ${ix===n?'on':''}" data-a="issue:${n}"><div class="top">${statusTag(v)}<span>${e(v.category)}</span><span class="mono">${e(v.code)}</span></div><span class="summary">${e(v.reason.slice(0,80))}${icon('right')}</span><p>${e(ikey(v).replace('/','  /  ')||'整批检查')}${v.field?'　·　'+e(colName(v.field)):''}</p></button>`
   }).join('') || noData(items.length ? '暂无记录' : !data && !S.blocked ? '待处理问题已清零' : '没有匹配的记录', !data && !S.blocked ? '可查看已复核项或进入导出检查。' : '调整筛选条件后重试。', 'scan', !data && !S.blocked ? btn('level:info', '查看提示与已复核', '', 'link') : btn('clearFilter', '清空筛选', '', 'link'));
   $('#range').textContent = items.length ? `${offset+1} – ${Math.min(offset+60,items.length)} / ${items.length} ${data?'轮':'项'}` : '0 项';
-  $('#paginate').innerHTML = items.length > 60 ? btn('prevPage', '', 'left', 'square small', !offset, '上一页') + btn('nextPage', '', 'right', 'square small', offset + 60 >= items.length, '下一页') : data ? '' : btn('handoff', '交给 Skill', 'share', 'link small', !S.blocked, '下载本批修订单');
+  $('#paginate').innerHTML = items.length > 60 ? btn('prevPage', '', 'left', 'square small', !offset, '上一页') + btn('nextPage', '', 'right', 'square small', offset + 60 >= items.length, '下一页') : data ? '' : btn('handoff', '反馈给出题角色', 'share', 'link small', !S.blocked, '下载本批修订单');
 }
 
 function field(title, k, val, type = '', msg = '', ico = '') {
@@ -363,7 +363,7 @@ function detailView() {
   if (current) edit = structuredClone(current.t);
   if (!row || !S.canEdit || !current) {
     let caseIndex = i && S.doc ? S.doc.cases.findIndex(c => i.reason.includes(c.sample_id)) : -1;
-    node.innerHTML = `<div class="apart head"><h2>${e(ikey(i)||row&&row[0]+' / '+row[4]||'批次核验')}</h2>${tag(S.mismatch?'待对账':typeLabels[S.kind])}</div><div class="scroll content">${pre(i)}${S.mismatch?btn('sync','对账并选择版本','book','primary'):''}${row?[5,6,7,8,9,10].map(j=>readout(M.headers[j],row[j])).join(''):S.doc?readout('批次配置',S.doc.batch):hint('此处为只读记录。请导入原始建集稿后修订。')}</div><div class="foot">${S.canEdit?btn('batch','编辑批次配置','cog')+(caseIndex>=0?btn('openCase:'+caseIndex,'编辑会话规则','edit'):''):btn('load','导入配套资料','up')}${btn('handoff','交给 Skill','share','line push',!S.blocked)}</div>`;
+    node.innerHTML = `<div class="apart head"><h2>${e(ikey(i)||row&&row[0]+' / '+row[4]||'批次核验')}</h2>${tag(S.mismatch?'待对账':typeLabels[S.kind])}</div><div class="scroll content">${pre(i)}${S.mismatch?btn('sync','对账并选择版本','book','primary'):''}${row?[5,6,7,8,9,10].map(j=>readout(M.headers[j],row[j])).join(''):S.doc?readout('批次配置',S.doc.batch):hint('此处为只读记录。请导入原始建集稿后修订。')}</div><div class="foot">${S.canEdit?btn('batch','编辑批次配置','cog')+(caseIndex>=0?btn('openCase:'+caseIndex,'编辑会话规则','edit'):''):btn('load','导入配套资料','up')}${btn('handoff','反馈给出题角色','share','line push',!S.blocked)}</div>`;
     return
   }
   const more = issues.filter(x => x.level !== 'info' && ikey(x) === current.k).length;
@@ -578,8 +578,16 @@ function diffs(list) {
   return list?.length ? table(['位置', '修改前', '修改后'], list.map(([path, a, b]) => [e(pathText(path)), pretty(a) || '—', pretty(b) || '—']), 'diff') : ''
 }
 
+function lessonPanel() {
+  if (!S.lessonCandidates?.length) return '';
+  const list = S.lessonCandidates.map(x => '<li><b>' + e(x.task + ' · ' + x.code) +
+    '</b>　' + e(x.prevent) + ' ' + e(x.allowed) + '</li>').join('');
+  return '<section class="card widecard"><h2>反馈给下次出题</h2><p>已通过本批复检。请核对以下经验是否适用。只在本机保存任务分类、规则和修订摘要，不保存题面或身份。</p><ul>' +
+    list + '</ul>' + btn('remember','确认并记住出题经验','circle','primary') + '</section>';
+}
+
 function historyView() {
-  return `<section class="card widecard"><div class="apart"><h2>修订记录 · ${S.history.length}</h2><div class="actions">${btn('undo','撤销','undo','line',!S.undo)}${btn('redo','重做','redo','line',!S.redo)}${btn('download:history','下载记录','down','line',!S.history.length)}</div></div><div class="rule"></div>${S.history.length?[...S.history].reverse().map((x,j)=>`<details class="block" ${j?'':'open'}><summary style="cursor:pointer"><strong>${e(x.title)}　${e(x.focus)}</strong>　${tag('待处理 '+x.before+' → '+x.after,'mint')}　<small class="muted">${e(x.at.replace('T',' ').slice(0,19))}</small></summary><div style="margin-top:12px" class="sub">${x.removed.length?'已解除　'+e(x.removed.join('、')):''}　${x.added.length?'新增　'+e(x.added.join('、')):''}</div>${x.details?readout('说明',x.details):''}${diffs(x.diff)}${x.truncated?hint('本次变更较多，只展示前 80 个字段。'):''}</details>`).join(''):noData('还没有修订记录','本批修改记录保存在本地服务内存中，退出前请下载工作包。','history')}</section>`
+  return lessonPanel() + `<section class="card widecard"><div class="apart"><h2>修订记录 · ${S.history.length}</h2><div class="actions">${btn('undo','撤销','undo','line',!S.undo)}${btn('redo','重做','redo','line',!S.redo)}${btn('download:history','下载记录','down','line',!S.history.length)}</div></div><div class="rule"></div>${S.history.length?[...S.history].reverse().map((x,j)=>`<details class="block" ${j?'':'open'}><summary style="cursor:pointer"><strong>${e(x.title)}　${e(x.focus)}</strong>　${tag('待处理 '+x.before+' → '+x.after,'mint')}　<small class="muted">${e(x.at.replace('T',' ').slice(0,19))}</small></summary><div style="margin-top:12px" class="sub">${x.removed.length?'已解除　'+e(x.removed.join('、')):''}　${x.added.length?'新增　'+e(x.added.join('、')):''}</div>${x.details?readout('说明',x.details):''}${diffs(x.diff)}${x.truncated?hint('本次变更较多，只展示前 80 个字段。'):''}</details>`).join(''):noData('还没有修订记录','本批修改记录保存在本地服务内存中，退出前请下载工作包。','history')}</section>`
 }
 
 function exportView() {
@@ -652,13 +660,13 @@ async function upload(merge) {
 }
 
 function downloads() {
-  showDialog('保存副本与报告', `<div class="block"><h3>工作副本</h3><p class="sub">保存当前批次，稍后可重新导入。工作包和修订单都可能包含完整题库，分享前请核对范围。</p><div class="actions" style="margin-top:12px">${btn('download:work','工作包 ZIP','box','line',!S.canEdit)}${btn('download:draft','建集稿 JSON','file','line',!S.doc)}</div></div><div class="block"><h3>核验记录</h3><div class="actions">${btn('download:report','问题清单 JSON','down')}${btn('download:markdown','核验报告 MD','file','line',S.kind==='report')}${btn('download:history','修订记录','history','line',!S.history.length)}</div></div><div class="actions">${btn('handoff','交给 Skill','share','line',!S.blocked)}${btn('return','合并修订稿','up','line',!S.doc)}${btn('nav:export','正式导出','arrow','primary push')}</div>`)
+  showDialog('保存副本与报告', `<div class="block"><h3>工作副本</h3><p class="sub">保存当前批次，稍后可重新导入。工作包和修订单都可能包含完整题库，分享前请核对范围。</p><div class="actions" style="margin-top:12px">${btn('download:work','工作包 ZIP','box','line',!S.canEdit)}${btn('download:draft','建集稿 JSON','file','line',!S.doc)}</div></div><div class="block"><h3>核验记录</h3><div class="actions">${btn('download:report','问题清单 JSON','down')}${btn('download:markdown','核验报告 MD','file','line',S.kind==='report')}${btn('download:history','修订记录','history','line',!S.history.length)}</div></div><div class="actions">${btn('handoff','反馈给出题角色','share','line',!S.blocked)}${btn('return','合并修订稿','up','line',!S.doc)}${btn('nav:export','正式导出','arrow','primary push')}</div>`)
 }
 
 function handoff() {
   const codes = {};
   issues.filter(i => i.level !== 'info').forEach(i => codes[i.code] = (codes[i.code] || 0) + 1);
-  showDialog('交给 Skill 修订', `<p>单个题目可以直接在这里修改。遇到重复问题、跨会话重编或规则误报时，下载修订单，交给 <code>$bumi-eval-dataset</code> 统一修订。</p><label class="field">选择问题范围<select id="handoffCode">${opt('','','所有待处理问题')+Object.entries(codes).map(([k,v])=>opt(k,'',k+' · '+v+' 项 · '+issues.find(i=>i.code===k).module)).join('')}</select></label>${hint('修订单会包含本批完整工作稿、问题依据与修订历史。文件仅下载到本机。共享规则需单独确认后再改。')}<div class="rule"></div><p class="sub">优先合并带版本校验的返回包。以普通建集稿合并时，请逐项核对全部差异。</p>${btn('return','合并 Skill 修订稿','up','line',!S.doc)}`, btn('order', '下载修订单', 'down', 'primary'))
+  showDialog('反馈给出题角色', `<p>单个题目可以直接在这里修改。遇到重复问题、跨会话重编或规则误报时，下载修订单，交给 <code>$bumi-eval-dataset</code> 统一修订。</p><label class="field">选择问题范围<select id="handoffCode">${opt('','','所有待处理问题')+Object.entries(codes).map(([k,v])=>opt(k,'',k+' · '+v+' 项 · '+issues.find(i=>i.code===k).module)).join('')}</select></label>${hint('修订单会包含本批完整工作稿、问题依据与修订历史。文件仅下载到本机。共享规则需单独确认后再改。')}<div class="rule"></div><p class="sub">优先合并带版本校验的返回包。以普通建集稿合并时，请逐项核对全部差异。</p>${btn('return','合并 Skill 修订稿','up','line',!S.doc)}`, btn('order', '下载修订单', 'down', 'primary'))
 }
 async function preview(action, values) {
   const x = await api(action, values);
@@ -897,6 +905,13 @@ async function act(name) {
       if (!dirty) downloads();
       else throw Error('请先保存本轮改动，再下载副本');
       return;
+    case 'remember': {
+      if (!confirm('已核对本批修订，并将这些通用经验留给以后同类出题？')) return;
+      const fresh = await api('remember', {confirmed:true});
+      apply(fresh, false, true);
+      toast(fresh.learnedCount ? '已保存本批出题经验' : '相同经验已记录，无需重复保存');
+      return
+    }
     case 'handoff':
       if (dirty) throw Error('请先保存本轮修改');
       handoff();
@@ -1015,7 +1030,7 @@ async function act(name) {
         const ref = rows.find(([_, r]) => r[0] + '/' + r[4] === ikey(i))?.[1];
         return [e(ikey(i) || '整批'), e(i.field || '顺序'), e(i.actual), e(ref && ref[i.field.charCodeAt(0) - 65])]
       });
-      showDialog('核对主表与建集稿', hint('主表的内容与配套规则不同。请先核实两份文件是否同一批次。选择后仅在副本中重新生成。') + table(['题号', '列', '主表', '建集稿'], tableRows, 'diff') + `<p class="sub">按主表同步只允许可一一对应的字段。已有评分、编号变动或增减判据时，需交给 Skill 核对。</p>`, btn('use-draft', '采用建集稿', 'file') + btn('use-sheet', '同步主表改动', 'book', 'primary'), true);
+      showDialog('核对主表与建集稿', hint('主表的内容与配套规则不同。请先核实两份文件是否同一批次。选择后仅在副本中重新生成。') + table(['题号', '列', '主表', '建集稿'], tableRows, 'diff') + `<p class="sub">按主表同步只允许可一一对应的字段。已有评分、编号变动或增减判据时，需反馈给出题角色 核对。</p>`, btn('use-draft', '采用建集稿', 'file') + btn('use-sheet', '同步主表改动', 'book', 'primary'), true);
       return
     }
     case 'use-draft':
