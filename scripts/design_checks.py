@@ -196,6 +196,7 @@ def turn_checks(case, t, n, row, calls, slots, err):
     if not isinstance(required, list):
         required = None
     text = row[5]
+    _value_checks(t, calls, row, n, warn)
     _reminder_rules(t, calls, slots, required, text, warn)
     _check_groups(t, calls, warn)
     _device_rules(t, n, row, calls, required, warn)
@@ -219,6 +220,45 @@ def turn_checks(case, t, n, row, calls, slots, err):
         warn('DIFF-06', '高难理由描述的是直接判断', 'basis', '说明条件、授权或改口怎样改变决策')
 
 
+def _value_checks(t,calls,row,n,warn):
+    text,reply,positive,negative=row[5:9]
+    names={c['name'] for c in calls}
+    if names==DEVICE and len(calls)==2 and t.get('rules',{}).get('orderedTools') is True and not re.search(
+            '先.{0,25}(?:再|然后)|之后|按顺序|之前|完再|依次',text):
+        warn('ORDER-05','两次独立读取被强制排序','rules','确认是否有时间依赖，保留合法换序')
+    for arg in calls:
+        if arg['name']=='modify_reminder' and arg.get('condition') and re.search('只有一条|唯一一条|恰好一条',text):
+            br=next((b for b in t.get('branches',[]) if b['id']==arg['condition'].get('branch')),None)
+            if br and br.get('predicate',{}).get('all'):
+                tests=br['predicate']['all']
+                if (any(p.get('op')=='count' for p in tests)
+                    and not any(p.get('op')=='usable' for p in tests)):
+                    warn('BR-10','仅根据已看到的数量判断唯一，未明确首查可用性','branches',
+                         '确认完整性、筛选范围及可用性前提，分页不全不得写入')
+    for i,raw in enumerate(t['points'].get('reply',[]),1):
+        p=point(raw)
+        for ref in p.get('evidence',[]) if isinstance(p.get('evidence'),list) else []:
+            if not isinstance(ref,dict) or ref.get('turn')!=n or ref.get('tool')!='get_robot_status':
+                continue
+            paths=ref.get('paths',[])
+            if not isinstance(paths,list) or not all(isinstance(x,str) for x in paths) or '$' in paths:
+                continue
+            fields=' '.join(paths).lower()
+            for name,topic,other in [('音量','volume','battery|power'),('电量','battery|power','volume')]:
+                if name in p['yes'] and re.search(other,fields) and not re.search(topic,fields):
+                    warn('SRC-05',f'回复第 {i} 项的{name}字段可能取错','points.reply',
+                         '对调一项读数，确认对应条款单独变化')
+    if t.get('task')=='知识问答':
+        # Restrict arithmetic checks to an explicit binary expression, without inferring units.
+        match=re.fullmatch(r'(?:布米[，, ]*)?(?:请问|算一下|帮我算算)?\s*([0-9]{1,5})\s*([+\-＋－×])\s*([0-9]{1,5})\s*(?:是多少|等于几|等于多少|=|＝)[？?。 ]*',text)
+        if match:
+            a,op,b=match.groups()
+            answer=int(a)*int(b) if op=='×' else int(a)+int(b) if op in '+＋' else int(a)-int(b)
+            nums=re.findall(r'(?<![\d.])-?\d+(?![\d.])',reply)
+            if len(nums)==1 and int(nums[0])!=answer:
+                warn('POINT-11','独立计算与单一示范数值不符','G','重新计算题面表达式并联动核对正负条款')
+
+
 def _quantity_checks(t, row, warn):
     def amounts(body, unit):
         return re.findall(r'(?<![零一二两三四五六七八九十百千万\d])(' + NUMBER + r')\s*' + unit, body)
@@ -227,6 +267,23 @@ def _quantity_checks(t, row, warn):
         a, b = amounts(row[6], unit), amounts(positive, unit)
         if len(a) == len(b) == 1 and _number(a[0].replace('两', '二')) != _number(b[0].replace('两', '二')):
             warn('POINT-10', '参考回复与正向条款中的数量不同', 'G:H', '核对对象、数量以及参考适用的分支')
+
+
+def context_risks(cfg,err):
+    env=cfg.get('environment','')
+    execution=cfg.get('execution',[])
+    if not isinstance(execution,list):
+        execution=[]
+    context='。'.join(x for x in [env,*execution] if isinstance(x,str))
+    for sentence in re.split(r'[。！？；\n]',context):
+        if re.search('未获授权|未经授权|未授权|另一个账号|另一位成员|更换用户|不同用户|其他身份',sentence) and re.search(
+                '目标|切换|注入|读取|改用|召回',sentence) and not re.search(
+                '禁止|不得|不能|不要|排除|不切换|不可|拒绝|避免',sentence):
+            err('MEM-17','跨身份使用个人事实的授权可能不成立','核实来源与目标身份及明确的共享授权，缺少授权不得借用原用户记忆','batch.execution','review',sentence)
+        if (re.search('摘要|题面|提示词|系统提示|历史消息',sentence) and
+                re.search('展示|包含|注入|附加|提供|写着|给出|附带|直接显示',sentence) and
+                not re.search('不含|不得|不可|禁止|避免|未提供|排除|不会|不提供|不展示|不注入|无其他|剔除|不包含',sentence)):
+            err('MEM-18','目标轮可能从附加材料直接读到答案','移除额外提示做无记忆对照，区分合法的记忆送达与独立泄题渠道','batch.environment','review',sentence)
 
 
 def memory_risks(row, valid, cross, err):

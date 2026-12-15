@@ -298,6 +298,8 @@ def run(args):
         return 2
     print(f'{len(rows)} 轮，', '，'.join(f'{k} {v}' for k, v in Counter(
         x['level'] for x in issues).items()) or '未发现异常', out)
+    if action!='export' and not blocked() and blockers(issues):
+        print('命令已完成，仍有待复核项。尚不满足正式导出条件。')
     return 2 if blocked() or (action == 'export' and blockers(issues)) else 0
 
 

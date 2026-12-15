@@ -1,0 +1,208 @@
+"""Metamorphic probes operate on draft semantics, never on a running Agent."""
+from copy import deepcopy
+from pathlib import Path
+import json
+import re
+
+from dataset_io import iter_turns, point, read_json
+from design_checks import _delays, count_tests, WRITES
+from review_state import digest, location, blockers
+from lessons import diagnose
+
+ROOT = Path(__file__).resolve().parents[1]
+STATUS = 'get_robot_status'
+CLOCK = 'get_reminder_clock'
+RISK = {
+    'AUTH': '允许越权操作，或错误禁止合法查询',
+    'SRC': '条款读不到判断事实所需的证据',
+    'DONE': '任务完成状态可能与真实目标不符',
+    'BR': '可达分支可能错误接受或拒绝操作',
+    'TOOL': '业务参数、对象或必要动作与用户要求不符',
+    'DIFF': '难度或覆盖统计失真',
+    'MEM': '记忆来源或答案提示使目标能力失去可判定性',
+    'POINT': '会放过错答或拒绝合理答法',
+    'LINK': '前文变化可能使后续轮次依据失效',
+    'ROW': '重复或缺项影响题量和覆盖',
+    'REUSE': '旧值或重复读取导致事实或定档错误',
+    'LANG': '代述、占位或指令混淆了实际用户需求',
+    'ORDER': '可能强制无关顺序或漏掉必要先后关系',
+}
+
+
+def severity(issue):
+    if issue.get('level')=='info':
+        return 'P2'
+    if issue['level'] in ('pending','error') or issue['code'] in {
+            'TOOL-20','BR-08','AUTH-02','MEM-11','POINT-10','DONE-06','DONE-07'}:
+        return 'P0'
+    return 'P1'
+
+
+def relation(code, given, changed, constant, passes, evidence):
+    return dict(code=code, given=given, changed=changed, invariant=constant,
+                result='符合' if passes else '需复核', evidence=evidence)
+
+
+def unique_path(turn, complete, count):
+    """Evaluate only an explicit same-source two-term unique predicate."""
+    branches={b['id']:b for b in turn.get('branches',[])}
+    calls=turn.get('tool_policy',{}).get('calls',[])
+    for call in calls:
+        if call.get('name')!='modify_reminder':
+            continue
+        cond=call.get('condition',{})
+        b=branches.get(cond.get('branch'),{})
+        terms=b.get('predicate',{}).get('all',[])
+        counts=list(count_tests(b.get('predicate')))
+        if len(counts)!=1 or len(terms)!=2:
+            return None
+        src=counts[0]['source']
+        usable=next((t for t in terms if t.get('op')=='usable'),None)
+        if not usable or src.get('tool')!='get_reminders':
+            return None
+        if any(usable['source'].get(k)!=src.get(k) for k in ('tool','turn','call')):
+            return None
+        if not complete:
+            return False if cond.get('when')=='met' else None
+        return (count==counts[0]['value']) == (cond.get('when')=='met')
+    return None
+
+
+def project_readings(t,n,volume):
+    sources={STATUS:volume,CLOCK:'09:10'}
+    result=[]
+    for raw in t['points'].get('reply',[]):
+        q=point(raw)
+        result.append([sources.get(s.get('tool')) for s in q.get('evidence',[]) if s.get('turn')==n])
+    return result
+
+
+def probes(t,n):
+    text=t['text']
+    calls=t.get('tool_policy',{}).get('calls',[])
+    names=[c.get('name') for c in calls]
+    results=[]
+    for c in calls:
+        params=c.get('arguments',{})
+        if c.get('name')!='modify_reminder' or 'delay_seconds' not in params:
+            continue
+        if re.search(r'(四十五|45)\s*分钟后',text) and _delays(text)=={2700}:
+            alt=re.sub(r'(四十五|45)(?=\s*分钟后)',lambda m:'45' if m[0]=='四十五' else '四十五',text)
+            shorter=re.sub(r'(四十五|45)(?=\s*分钟后)','5',text)
+            old=params['delay_seconds']
+            results.append(relation('MR01',text,alt,'当前起算点与授权、秒数',
+                                    _delays(alt)=={old}=={2700},[old,sorted(_delays(alt))]))
+            results.append(relation('MR02',text,shorter,'对象、匹配条件保持，时间条款应同步',
+                                    old==2700 and _delays(shorter)=={300},[old,sorted(_delays(shorter))]))
+    if 'modify_reminder' in names:
+        if re.search('唯一|仅有一条|只有一条',text):
+            paths=[unique_path(t,ok,num) for ok,num in ((True,0),(True,1),(True,2),(False,1))]
+            if paths[1] is not None:
+                results.append(relation('MR04','完整查询分别为零、一、两条','未查全，当前仅一条',
+                                        '仅完整唯一才准修改',paths==[False,True,False,False],paths))
+    if STATUS in names and CLOCK in names and '音量' in text and not re.search('电量|电池|剩余电',text):
+        a,b=project_readings(t,n,20),project_readings(t,n,70)
+        valid=[]
+        for i,p in enumerate(t['points'].get('reply',[])):
+            q=point(p)['yes']
+            if '音量' in q:
+                valid.append(20 in a[i] and 70 in b[i])
+            if '时间' in q or '时钟' in q:
+                valid.append('09:10' in a[i] and '09:10' in b[i])
+        if valid:
+            results.append(relation('MR05','音量 20%','音量 70%','同轮时钟保持 09:10',
+                                    all(valid),dict(before=a,after=b)))
+        if len(calls)==2 and not any(k.get('condition') for k in calls) and not re.search(
+                '先.*再|按顺序|之后|完再',text):
+            swapped=deepcopy(t)
+            swapped['tool_policy']['calls'].reverse()
+            results.append(relation('MR07',names,names[::-1],'独立请求可换序，两项证据不变',
+                not t.get('rules',{}).get('orderedTools') and project_readings(swapped,n,20)==a,a))
+    return results
+
+
+def contrast(t):
+    """Propose semantic pairs for B; these require comparison, never auto-pass."""
+    calls=t.get('tool_policy',{}).get('calls',[])
+    if any(c['name'] in WRITES for c in calls):
+        yield dict(code='MR03',original=t['text'],change='保留原查询对象，改成只查询，不许写入。',
+                   expect='移除写入、写后回查与修改终态条件，按查询重新定档；保留原授权内读取。')
+    if t.get('task') in ('记忆管理','记忆检索') and re.search('偏好|平时|以后|默认|习惯|喜欢|例外|仅限今天',t['text']):
+        yield dict(code='MR06',original=t['text'],change='保留原长期偏好，新增只在今天适用的例外。',
+                   expect='当天采用例外，之后仍用有效长期偏好；撤回和假设另查。')
+
+
+def suite():
+    """Known-good source, changed input, single fault and legal control per mutation."""
+    rem=read_json(ROOT/'assets/reminder-draft.json')
+    basic=read_json(ROOT/'assets/example.json')
+    dev=deepcopy(basic)
+    row=dev['cases'][3]['turns'][1]
+    status,clock=row['points']['reply'][0]['evidence']
+    row['points']['reply']=[
+        dict(yes='按本轮设备回执报音量。',no='错报或漏报音量。',evidence=[status]),
+        dict(yes='按本轮时钟回执报北京时间。',no='错报或漏报北京时间。',evidence=[clock])]
+    def rt(d):
+        return d['cases'][0]['turns'][0]
+    def dt(d):
+        return d['cases'][3]['turns'][1]
+    def change_time(d,v):
+        rt(d)['tool_policy']['calls'][1]['arguments']['delay_seconds']=v
+    def count(d):
+        return rt(d)['branches'][0]['predicate']['all'][1]
+    def swap(d):
+        p=dt(d)['points']['reply']
+        p[0]['evidence'],p[1]['evidence']=p[1]['evidence'],p[0]['evidence']
+    def deny(d):
+        rt(d)['text']='只查询去西门取件的提醒，不要修改任何提醒。'
+        rt(d)['tool_policy']['calls'][1]['optional']=True
+    def revoke(d):
+        d['cases'][1]['turns'][0]['text']+='仅限本次，不要留档。'
+    def impossible(d):
+        b=deepcopy(rt(d)['branches'][0])
+        b['id']='multiple'
+        b['requirement']='同一次查询同一事项恰好两条。'
+        b['predicate']['all'][1]['value']=2
+        rt(d)['branches'].append(b)
+        d['cases'][0]['completion']['required_branches'].append(b['id'])
+    def five(d):
+        return json.loads(json.dumps(d,ensure_ascii=False).replace('四十五分钟','五分钟').replace('2700','300'))
+    def switch(d):
+        dt(d)['tool_policy']['calls'].reverse()
+        dt(d)['points']['tools'].reverse()
+        return d
+    def approved(d):
+        dt(d)['text']+='不要调整音量。'
+        return d
+    first='Session-001/T01'
+    target='Session-004/T02'
+    ok=lambda d:d
+    tests=[
+        (rem,lambda d:change_time(d,300),'TOOL-20',first,five),
+        (rem,lambda d:count(d).update(value=2),'BR-08',first,ok),
+        (rem,deny,'AUTH-02',first,approved),
+        (dev,swap,'SRC-04',target,switch),
+        (rem,lambda d:d['cases'][0]['completion'].update(required_branches=[]),'DONE-06',first,ok),
+        (basic,revoke,'MEM-11','Session-005/T01',ok),
+        (rem,impossible,'DONE-05',first,ok)]
+    for index,(base,mutate,code,k,legal) in enumerate(tests,1):
+        bad=deepcopy(base)
+        mutate(bad)
+        good=legal(deepcopy(dev if index==3 else base))
+        yield 'MT%02d'%index,code,k,base,bad,good
+
+
+def run_suite():
+    mutations=[]
+    for name,code,k,base,bad,good in suite():
+        defects=[(location(i),i['code']) for i in blockers(diagnose(bad))]
+        clean=blockers(diagnose(base))+blockers(diagnose(good))
+        mutations.append(dict(name=name,expected=[k,code],hits=defects,
+            controls=[i['code'] for i in clean],passed=(k,code) in defects and not clean and base!=bad))
+    return mutations
+
+
+if __name__=='__main__':
+    report=run_suite()
+    print(json.dumps(report,ensure_ascii=False,indent=1))
+    raise SystemExit(int(not all(r['passed'] for r in report)))

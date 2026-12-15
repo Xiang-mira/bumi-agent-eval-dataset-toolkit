@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="488" viewBox="0 0 1120 488" role="img" aria-labelledby="title desc" lang="zh-CN">
   <title id="title">布米题库出题与质检流程</title>
-  <desc id="desc">出题角色读取历史经验，设计初版数据集。质检发现问题时反馈给出题角色，修正当批数据集后整批复检。无遗留问题即可交付。只把确实修正且复检通过的问题提炼为经验，供下次出题前读取。</desc>
+  <desc id="desc">出题模型 A读取历史经验，设计初版数据集。质检发现问题时质检反馈，修正当批数据集后整批复检。无遗留问题即可交付。只把确实修正且复检通过的问题提炼为经验，供下次出题前读取。</desc>
   <defs>
     <style>
       text { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif; fill:#153d35; text-anchor:middle }
@@ -33,16 +33,16 @@
   <g id="author">
     <rect x="38" y="46" width="224" height="104" rx="16" fill="#075441"/>
     <circle cx="88" cy="82" r="15" fill="#cef5d8"/>
-    <text x="88" y="89" class="label">1</text>
-    <text x="166" y="91" class="role">出题角色</text>
-    <text x="150" y="126" class="sub">设计题目与判据</text>
+    <text x="88" y="89" class="label">A</text>
+    <text x="166" y="91" class="role">出题模型</text>
+    <text x="150" y="126" class="sub">先定能力与证据</text>
   </g>
   <g id="reviewer">
     <rect x="392" y="46" width="216" height="104" rx="16" fill="#075441"/>
     <circle cx="438" cy="82" r="15" fill="#cef5d8"/>
-    <text x="438" y="89" class="label">2</text>
-    <text x="516" y="91" class="role">质检角色</text>
-    <text x="500" y="126" class="sub">逐题审查，整批核验</text>
+    <text x="438" y="89" class="label">B</text>
+    <text x="516" y="91" class="role">质检模型</text>
+    <text x="500" y="126" class="sub">先盲审，再核对反例</text>
   </g>
   <path d="M750 31Q760 24 770 31L855 91Q865 98 855 105L770 165Q760 172 750 165L665 105Q655 98 665 91Z" fill="#f1f9ef" stroke="#397d60" stroke-width="2.5"/>
   <text x="760" y="106" font-size="21" font-weight="700">还有问题吗？</text>
@@ -62,8 +62,8 @@
     <rect x="650" y="230" width="220" height="92" rx="14"/>
     <rect x="392" y="230" width="216" height="92" rx="14"/>
   </g>
-  <text x="760" y="270" class="heading ochre">反馈给出题角色</text>
-  <text x="760" y="300" class="detail ochre">指出问题，给出建议</text>
+  <text x="760" y="270" class="heading ochre">质检反馈</text>
+  <text x="760" y="300" class="detail ochre">争议交检测器人工裁决</text>
   <text x="500" y="270" class="heading ochre">修正当批数据集</text>
   <text x="500" y="300" class="detail ochre">同步更新关联题目</text>
 
@@ -76,8 +76,8 @@
   <text x="895" y="394" class="label muted">本批有修订时</text>
   <text x="245" y="270" class="label muted">下次出题前读取</text>
   <rect x="480" y="370" width="300" height="82" rx="13" fill="#fff" stroke="#80b99d" stroke-width="2"/>
-  <text x="630" y="405" class="heading">确认并提炼出题经验</text>
-  <text x="630" y="433" class="detail">只记录实际修正且复检通过的问题</text>
+  <text x="630" y="405" class="heading">沉淀经验与规则候选</text>
+  <text x="630" y="433" class="detail">复检后记录，规则验证后再启用</text>
   <rect x="40" y="377" width="220" height="68" rx="13" fill="#fff" stroke="#80b99d" stroke-width="2"/>
   <g fill="#e1f4e6" stroke="#23654e" stroke-width="2">
     <path d="M61 400V422C61 429 89 429 89 422V400"/>

@@ -15,7 +15,7 @@ from dataset_io import pairs
 from inspector_work import META, ROOT, REPO, Work, unpack
 
 PUBLIC = ROOT / 'inspector'
-ASSETS = {'/': ('index.html', 'text/html'), '/styles.css': ('styles.css', 'text/css'),
+ASSETS = {'/quality.js': ('quality.js','text/javascript'),'/': ('index.html', 'text/html'), '/styles.css': ('styles.css', 'text/css'),
           '/app.js': ('app.js', 'text/javascript'), '/logo.svg': ('logo.svg', 'image/svg+xml')}
 DOWNLOADS = ('report', 'markdown', 'work', 'draft', 'formal', 'history', 'handoff')
 
@@ -24,7 +24,10 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
 
-    def __init__(self, port, repo=REPO):
+    def __init__(self, port, repo=REPO, quality=None, native=False):
+        self.quality=quality
+        self.native=native
+        self.running=set()
         self.repo = Path(repo)
         self.guard = threading.Lock()
         self.sessions = {}
@@ -87,6 +90,52 @@ class Handler(BaseHTTPRequestHandler):
             body = body.replace(b'__SESSION_KEY__', self.server.token.encode())
         self.respond(200, body, mime)
 
+    def quality_task(self,data):
+        from dual import adjudicate, snapshot, Engine, Native
+        store=self.server.quality
+        if not store:
+            return {'configured':False}
+        op=data.get('op','show')
+        k=data.get('job')
+        jobs=store.list_jobs()
+        if not k and jobs:
+            k=jobs[0]['id']
+        if op=='decide':
+            if k in self.server.running:
+                raise ValueError('仍在复检，请稍后确认')
+            adjudicate(store,k,data['revision'],data['key'],data['choice'],data['reason'])
+        elif op=='rule':
+            rule=next((x for x in store.rules(False) if x['id']==data['rule']),None)
+            if not rule or data['choice'] not in ('suspend','rollback'):
+                raise ValueError('未找到可处理的规则')
+            store.rule_save(rule,data['choice'],data['reason'],data['revision'])
+        elif op=='resume':
+            if not self.server.native:
+                raise ValueError('未启用原生任务执行')
+            state=store.get(k)
+            if state['version']!=data['revision'] or state['status'] not in ('pending','repair','paused'):
+                raise ValueError('请刷新检查任务状态')
+            host=self.server
+            with host.guard:
+                if k in host.running:
+                    raise ValueError('正在执行，请勿重复提交')
+                host.running.add(k)
+            def resume():
+                try:
+                    f=state['frozen']
+                    Engine(store,Native(f['author'],f['reviewer'],300)).run(k)
+                except Exception as exc:
+                    print('原生任务暂停',type(exc).__name__,flush=True)
+                finally:
+                    with host.guard:
+                        host.running.discard(k)
+            threading.Thread(target=resume,daemon=True).start()
+        elif op!='show':
+            raise ValueError('未知质量工作区操作')
+        return dict(configured=True,jobs=store.list_jobs(),native=self.server.native,
+                    running=k in self.server.running,current=snapshot(store,k) if k else None,
+                    rules=store.rules(False),versions=store.all_versions(),tips=store.tips())
+
     def do_POST(self):
         if (not self.local() or self.path != '/api' or
             self.headers.get('Origin', self.server.origin) != self.server.origin or
@@ -107,6 +156,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(200, dict(sid=sid, meta=META, **work.snapshot()))
                 if data.get('version') != work.version:
                     return self.respond(409, {'error': '副本已有更新，请刷新以获取最新版本'})
+                if action=='quality':
+                    return self.respond(200,self.quality_task(data))
                 if action in ('load', 'demo'):
                     if action == 'demo':
                         from inspector_work import example
@@ -131,13 +182,20 @@ def main():
     p.add_argument('--port', type=int, default=8765)
     p.add_argument('--repo', type=Path, default=REPO)
     p.add_argument('--no-browser', action='store_true')
+    p.add_argument('--quality-root',type=Path)
+    p.add_argument('--project')
+    p.add_argument('--allow-native-run',action='store_true')
     opt = p.parse_args()
+    if bool(opt.quality_root)!=bool(opt.project):
+        p.error('请同时指定 --quality-root 和 --project')
+    from quality_store import Store
+    quality=Store(opt.quality_root,opt.project) if opt.quality_root else None
     try:
-        server = Server(opt.port, opt.repo)
+        server = Server(opt.port, opt.repo, quality, opt.allow_native_run)
     except OSError:
         if opt.port != 8765:
             raise
-        server = Server(0, opt.repo)
+        server = Server(0, opt.repo, quality, opt.allow_native_run)
     with server:
         print(server.origin + '/', flush=True)
         if not opt.no_browser:

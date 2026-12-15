@@ -1,15 +1,36 @@
 # Bumi Agent 评测数据集工具箱
 
-这个 Skill 负责出题和检查题目质量，不运行被测 Agent，也不给实际回答判分。
+这个 Skill 用两个不同的原生模型构建布米评测集。A 根据能力和所需证据出题，B 先盲审再用反例检查。正常修订交回 A，异常和争议在本地检测器里裁决。工具箱不运行被测布米，不给真实回答打分。
+
+[运行双模型作业](references/dual.md) · [查看质量验证方法](references/assurance.md) · [打开静态检测器](#快速启动)
 
 ## 出题与质检流程
 
-![出题角色读取历史经验并生成初版数据集。质检角色发现问题后反馈给出题角色，修正当批数据集后整批复检。无遗留问题即可交付，已确认的修订经验留给下一批。](docs/workflow.svg)
+![原生模型 A 根据目标能力和证据生成初稿。B 先盲审再核对反例，争议交检测器人工裁决。修正当批数据集后整批复检。无遗留问题即可交付，已确认的修订经验留给下一批。](docs/workflow.svg)
 
 - **橙色箭头**表示当批修订。改题后要复检整批数据，包括未改动的关联题。
 - **绿色虚线**表示跨批次复用。下一批出题前先读相关经验，误报和演示题不写入经验库。
 
 [如何修订当批题库](references/inspector.md) · [如何让下一批出题复用经验](references/lessons.md) · [Mermaid 流程图源码](docs/workflow.mmd)
+
+## 两种使用方式
+
+| 任务 | 使用入口与边界 |
+| --- | --- |
+| 原生建集、修订或语义质检 | 在 Codex 中使用本 Skill。先核对不同型号、会话和可见范围。用双模型作业登记和运行任务。 |
+| 检查已有表格、整理题稿、离线对账 | 本地 Python 即可做静态检查。Excel 单表只能检查可见内容。静态零告警不等同于双模型通过。 |
+
+### 在检测器中裁决
+
+使用与作业相同的工作目录和项目名启动检测器。进入“人工裁决”，查看问题、证据、反例和修改历史。普通作业不必逐题确认。遇到规则冲突或缺少授权时，先确认依据。保存决定后仍需复检。需要从浏览器继续原生任务时可明确添加 --allow-native-run，默认不发起模型调用。
+
+~~~sh
+python -B -X utf8 scripts/inspector.py --quality-root ./local-data --project 布米题库
+~~~
+
+### 怎样核验题目有价值
+
+给每个主考点写出必要证据、合理替代和缺失能力时的失败方式。只关心会改变评测判断或交付结果的差异。用输入变换查语义关系，用已知缺陷验证检测器，再按同源题族隔离独立验收集。业务经验只在确认修正后跨批复用。候选规则先观察，不允许执行模型生成的任意代码。
 
 ## 检测器预览
 
@@ -140,7 +161,12 @@ python -B -X utf8 -m unittest evals.test_diagnostics evals.test_sample -v
 ```sh
 python -B -X utf8 -m unittest discover -s evals -v
 python -B -X utf8 evals/browser_flow.py --channel msedge --large-demo
+python -B -X utf8 evals/browser_quality.py
+python -B -X utf8 scripts/assurance.py
+python -B -X utf8 evals/scale_quality.py --out ./local-data/scale-check
 ```
+
+规模测试对 1,000 轮合成题使用受控模型回执，执行真实离线格式检查。原生五题探测和独立样本验收需要原生会话及额度，详见[双模型作业](references/dual.md)。
 
 [试用与回归测试](evals/trigger-cases.md)只检查题库和编辑流程。修改业务规则时，建议同时加入一条应通过的题和一条应拦截的题。
 

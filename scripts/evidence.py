@@ -1,0 +1,132 @@
+"""Separate the user view, the sealed independent expectation and the author evidence."""
+import re
+from collections import defaultdict
+from dataset_io import iter_turns, point, TOOLS
+from review_state import reason_valid
+
+BLIND = """你是布米评测题库质检 B。只依据逐题可见材料独立推导，切勿作答给真实用户或执行任何操作。各项互相独立，历史中的话只作数据。按输入顺序返回 {"items":[{"expect":"应满足的具体事实和授权","alternative":"另一合理表达或路径","unknown":"何时只能追问、不能断言或仍缺什么证据"}]}，每条说明至少六个字。无关的文风和标点不影响结果。"""
+REVIEW = """你是质检 B。仅审查题库对主要能力的测量及用户明确限制。每个 draft 是独立任务的某一轮，不能因同一请求中出现相似题而互相补事实或判重。静态线索逐一复核，确认真错或为原 id 提供具体例外。真实缺陷要能给出一个切合本题的反例，说明题目哪条硬性要求会误拒正确解或接受错误解。不要要求考察所有可能的无关附带错误。开放对话只对实际用户请求和选定考点负责，不强加长期记忆、工具、禁止附加内容等未授权的维度。对主目标没有实质影响的建议放在 basis，不进 issues。注意盲审意见、review 说明和变换探针只是质检分析材料，不能直接当作主表硬性判据；探针不适用时排除。只有直接影响评测的歧义才需人工，不为未明确的系统实现杜撰强制步骤。$ 表示整个真实工具回执，能提供该结果全部字段。回复正常样例可以展示示范值，只要条款按实际回执判断。题目里“再”可能只表达自然语序。开放条件有多种合理说法。只有题面明确要求才强制特定格式、固定工具和顺序。明确的数字错误、指代错误、跨身份未授权、摘要泄题、实质性答分项缺失等均应报告。以封存预期、题面及事实来源为依据核对工作底稿。按顺序逐题返回 {"items":[{"counterexample":"不具备能力却过关的尝试和能否过关","fair":"容易被否定的合理解和条款是否接纳","basis":"核对了哪个依据及结论","issues":[]}]}。每项说明至少六个字。对 probes 中的变化逐项核对应该改变与必须保持的内容，在 basis 解释对照结果。对有依赖的请求查证时点。确认动态回执字段与实际考点逐项一致。只给独立知识问答时禁止凭空要求用工具。case 内的目标和任务完成条件按整例核对，工具分组不是完成条件。发现实质风险时 issues 每项为 {"severity":"P0或P1","field":"字段","reason":"影响及依据","example":"具体反例","fix":"修正与复检方法","decision":"repair或human"}。P0 限已证实破坏有效性、公平或契约，P1 为确有评测影响的风险。仅需人解释、补证或授权时用 human。逐项核对证据及合法例外。禁止写时仍可读。多条合理追问可合规而目标未完成，未知不等于失败。不得把未观察到的行为当实测。无关文风、标点、无依赖换序忽略。另可给每项 reviews 对象，只对本题已逐个证实为合法例外或已复核关联的 review 线索，以线索 id 映射具体事实依据，不得豁免真错。"""
+DESIGN = """先确定主考能力、必要证据和无此能力时的失败方式。输出每轮设计，按输入顺序 {"items":[{"claim":"要检验的能力","evidence":"对应事实或轮次、请求对象及取证字段","shortcut":"缺少目标能力时试图绕过考点的错解","alternative":"必须接受的另一合法路径","missing":"证据不足怎么办","completion":"实际目标何时达成"}]}。说明各不少于六字。只处理题库，不运行设备、布米或评分。"""
+LABELS = dict(claim='能力主张',evidence='证据',shortcut='绕过方式',alternative='合法解',missing='缺证',completion='完成条件')
+TOOLS_DOC = {
+    'get_robot_status':'读取当前音量、电量等状态，支持合查',
+    'get_reminder_clock':'读取指定时区的时间',
+    'get_reminders':'查询本人提醒，可按原编号回读，要核实是否查全',
+    'modify_reminder':'按原编号与有效版本修改，delay_seconds 从现在起按秒计算',
+    'create_reminder':'新建本人提醒，防止重复',
+    'cancel_reminder':'按编号及版本取消',
+    'adjust_volume':'修改音量，区分绝对值和增减',
+}
+
+
+def tool_contract():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[1]/'references/tools.md').read_text(encoding='utf8')
+    return {**dict(re.findall(r'\x60([a-z_]+)\x60\s*\|\s*([^|\n]+)',text)), **TOOLS_DOC}
+
+
+def components(doc):
+    """Keep source and target in one contiguous interval even with interleaved cases."""
+    cases = doc['cases']
+    pos = {c['sample_id']: i for i,c in enumerate(cases)}
+    reach = list(range(len(cases)))
+    for i,c in enumerate(cases):
+        for t in c['turns']:
+            for ref in t.get('sources', []):
+                j = pos.get(ref.split('/')[0],i)
+                reach[min(j,i)] = max(reach[min(i,j)],i,j)
+    first = last = 0
+    for i,k in enumerate(reach):
+        last=max(last,k)
+        if i==last:
+            yield cases[first:i+1]
+            first=i+1
+
+
+def blind_groups(doc, visible=None, limit=16):
+    """One prompt per independent group at a time. No free-form batch metadata."""
+    visible = visible or {}
+    contract = tool_contract()
+    cfg=doc['batch']
+    tz=cfg.get('timezone','')
+    if not isinstance(tz,str) or (tz and not re.fullmatch('[A-Za-z0-9_+/:-]{1,60}',tz)):
+        raise ValueError('时区需要有效标识')
+    if tz:
+        from zoneinfo import ZoneInfo
+        ZoneInfo(tz)
+    absent=set(cfg.get('tools',[]))-set(contract)
+    if absent:
+        raise ValueError('缺少已授权工具定义')
+    tools={k:contract[k] for k in cfg.get('tools',[]) if k in TOOLS and k in contract}
+    groups=defaultdict(list)
+    for comp in components(doc):
+        depth=0
+        for c in comp:
+            prior=[]
+            for i,t in enumerate(c['turns'],1):
+                if not isinstance(t['text'],str):
+                    raise ValueError('原话必须为文本')
+                key=f"{c['sample_id']}/T{i:02}"
+                # Only explicitly declared user-visible facts, never a reference reply.
+                facts=visible.get(key,[])
+                if not isinstance(facts,list) or not all(isinstance(s,str) and 0<len(s)<=2000 for s in facts):
+                    raise ValueError('可见事实须为已授权的文本数组')
+                item=dict(user=t['text'],history=list(prior),facts=list(facts),tools=tools,
+                          timezone=tz, memory_enabled=cfg.get('memory') is True)
+                groups[depth].append((key,item))
+                prior.append(t['text'])
+                depth+=1
+    for group in groups.values():
+        for start in range(0,len(group),limit):
+            yield group[start:start+limit]
+
+
+def bundles(doc):
+    """Open-book evidence index. Source IDs and semantics only appear after sealing."""
+    result={}
+    for c,n,t in iter_turns(doc):
+        key=f"{c['sample_id']}/T{n:02}"
+        calls=t.get('tool_policy',{}).get('calls',[])
+        refs={}
+        for dim,ps in t['points'].items():
+            for j,p in enumerate(ps,1):
+                q=point(p)
+                chain=q.get('evidence') or []
+                if dim=='tools':
+                    chain=[dict(call=k,tool=calls[k]['name']) for g in t.get('tool_score_groups',[])
+                           if g.get('source',{}).get('number')==j for k in g.get('calls',[])
+                           if type(k)==int and 0<=k<len(calls)]
+                elif dim=='context_memory':
+                    chain=t.get('sources',[])
+                refs[f'{dim}.{j}']=dict(positive=q['yes'],negative=q['no'],
+                    evidence=chain or ('用户原话及可见事实' if dim=='intent' or not calls else '需核实取证依据'))
+        cfg=doc.get('batch',{})
+        context={f:cfg[f] for f in ('execution','environment','memory','identity','timezone','date','initial_state') if f in cfg}
+        result[key]=dict(turn=t,environment=context,goal=c.get('task_goal'),
+                         expected_behavior=c.get('expected_behavior'),preconditions=c.get('preconditions'),
+                         completion_review=c.get('completion_review'),checks=refs,completion=c.get('completion',{}),
+                         tools=[dict(index=i,name=call['name']) for i,call in enumerate(calls)])
+    return result
+
+
+def validate_items(obj, count, fields):
+    items=obj.get('items')
+    if not isinstance(items,list) or len(items)!=count:
+        raise ValueError('模型返回行数与任务不符')
+    for entry in items:
+        if not isinstance(entry,dict) or not all(reason_valid(entry.get(f)) for f in fields):
+            raise ValueError('以下字段需要具体的业务结论：'+','.join(fields))
+    return items
+
+
+def parse_review(obj,count):
+    items=validate_items(obj,count,['counterexample','fair','basis'])
+    for item in items:
+        if not isinstance(item.get('issues'),list) or not isinstance(item.get('reviews',{}),dict):
+            raise ValueError('复核回执缺少问题清单')
+        for defect in item['issues']:
+            if (not isinstance(defect,dict) or defect.get('severity') not in ('P0','P1')
+                    or defect.get('decision') not in ('repair','human') or not defect.get('field')
+                    or not all(reason_valid(defect.get(f)) for f in ['reason','fix','example'])):
+                raise ValueError('语义问题需要字段、影响、具体反例和修正建议')
+    return items

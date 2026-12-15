@@ -1,0 +1,616 @@
+"""Durable two-model authoring and adversarial review. No actual Agent execution."""
+import argparse
+from collections import defaultdict
+import hashlib
+from copy import deepcopy
+import json
+from pathlib import Path
+import sys
+from uuid import uuid4
+
+import assurance
+import batch_plan
+import sqlite3
+import bumi
+import evidence
+import lessons
+import semantic_memory
+import repair_policy
+from dataset_io import make_grid, read_json, save, workbook, PARENT
+from inspector_work import impact_guard
+from native_session import Native, Unavailable, verify
+from quality_store import Store
+from review_state import (reason_valid, digest, flatten, location, blockers, affected,
+                          expire_reviews, mark_followups, signature)
+
+ROOT=Path(__file__).resolve().parents[1]
+CREATE="""你是出题模型 A。先确定能力和必要证据，再按用户需求生成布米 Agent 能力评测题。严格模仿提供的 JSON 契约，不要额外字段。返回 {"draft":{"batch":...,"cases":[...]}}。以完整会话为单位。场景采用 task 对应的二级任务。每轮给实质 review，包括一个合法替代和一个反例。按意图、记忆、工具中有实际考点的维度同档定级。工具正常路径按必要的 1/2/3 次请求对应低中高，零次依靠意图或记忆定档。回复必须自然可说，不写判题说明。正负条款成对，completion 的 ID 对应实际条款。不得照搬例题，不引入不必要的调用。纯意图题无工具要求时不写 tool_policy 和 tools 判据。示范中的 batch 配额或授权不自动继承。"""
+REPAIR="""你是出题模型 A，按反馈只修订受影响的轮次，保持用户意图、原题ID、考点、上下文依赖和定档依据。只返回 {"edits":[{"key":"完整题号","changes":{"需要替换的轮级字段":"完整新值","review":"具体更新的复核说明和合法替代"}}]}。字段只列有改动的顶层键，数组或对象要完整替换，不能省略同级已有内容。必要时可对当前会话额外给 case_changes，仅允许 completion、completion_review。不得删题、降档、改用户原话迁就错误或添加虚假依据。修订后必须补充新的具体 review。引用仅允许平台已有字段。工具请求只支持 name、arguments、result、optional、condition、max_calls、stable_arguments、readback_after。predicate.source 只支持 turn、tool、path、call、before。$tool_state 只支持 turn、where、field、origin、fallback_where。禁止自造 binding、select、result_binding 等字段。只改已证实的缺陷，不推测产品支持分页聚合。如有 proposed 字段，先核对其是否符合真实目标与依据。数学与分支明确时优先只替换必要字段，禁止编造额外功能或改写本来合法的分支。只在题面、授权、明确评分契约有依据时扩充判据。不要擅自改变难度和已正确的依据。无法表达则返回空 edits。"""
+BLOCKED={'waiting','isolated','read_only','passed'}
+
+
+def chunks(data,n):
+    for start in range(0,len(data),n):
+        yield data[start:start+n]
+
+
+def job(store,name,provider,doc=None,request='',mode='revise',columns=None,visible=None,
+        purpose='production',limit=10,turns=None,parts=None,quotas=None):
+    if purpose not in ('production','development','holdout','demo') or mode not in ('create','revise','audit'):
+        raise ValueError('任务用途或模式无效')
+    if mode=='audit' and columns:
+        raise ValueError('只读核验不可请求改列')
+    if columns and set(columns)-set('ABCDEFGHIJKLMNOP'):
+        raise ValueError('请按主表列字母指定修改范围')
+    if not 1<=limit<=32:
+        raise ValueError('每次模型请求限 1 到 32 轮')
+    if doc is None and (not request or mode!='create'):
+        raise ValueError('缺少题稿或出题需求')
+    if mode=='create' and doc is not None:
+        raise ValueError('已有题库请使用 revise 或 audit，不能通过 create 绕过原题保护')
+    if mode=='create' and doc is None and (type(turns)!=int or turns<1):
+        raise ValueError('新建请指定正整数目标轮数')
+    if (parts is not None or quotas is not None) and mode!='create':
+        raise ValueError('增补和修订须沿用已核准的配额')
+    if parts is not None:
+        batch_plan.plan(turns,limit,parts)
+    if doc is not None:
+        if doc.get('quality_pending'):
+            raise ValueError('未通过的工作副本须先在原生任务内解决')
+        if visible and not set(visible)<=set(flatten(doc)):
+            raise ValueError('可见事实包含不存在的题号')
+        make_grid(doc)
+        if len(flatten(doc))!=sum(len(c['turns']) for c in doc['cases']):
+            raise ValueError('原始编号不唯一，请先核对题稿')
+    frozen=dict(provider='custom' if getattr(provider,'external',False) else 'native',
+                rules=store.rules() if purpose=='production' else [],tips=store.tips() if purpose=='production' else [],
+                author=provider.author,reviewer=provider.reviewer,
+                protocol=protocol())
+    state=dict(id=uuid4().hex,name=name,status='pending',mode=mode,source=deepcopy(doc),doc=doc,
+        request=request,parts=parts,quotas=quotas,columns=columns,visible=visible or {},purpose=purpose,limit=limit,
+        target=turns if turns is not None else (len(flatten(doc)) if doc else None),
+        frozen=frozen,cycle=0,issues=[],seals={},review={},plans={},decisions={},rounds={},
+        changed=[],revisions=[],seen=[],attempt=0)
+    return store.save(state,'建立批次',dict(frozen=digest(frozen)))
+
+
+def protocol():
+    resources=['scripts/dual.py','scripts/repair_policy.py','scripts/native_session.py','scripts/evidence.py','scripts/assurance.py','scripts/design_checks.py',
+               'scripts/check_dependencies.py','scripts/check_structure.py','scripts/rulebook.py',
+               'scripts/batch_plan.py','references/tools.md','references/scoring.md']
+    return digest({k:hashlib.sha256((ROOT/k).read_bytes().replace(b'\r\n',b'\n')).hexdigest() for k in resources})
+
+
+class Engine:
+    def __init__(self,store,provider):
+        self.store=store
+        self.provider=provider
+
+    def invoke(self,s,role,prompt,data,validate):
+        author=s['frozen']['author']
+        reviewer=s['frozen']['reviewer']
+        if (s['frozen'].get('provider','native')=='custom') != bool(getattr(self.provider,'external',False)):
+            raise Unavailable('原生与自定义服务不可互换')
+        if (self.provider.author,self.provider.reviewer)!=(author,reviewer):
+            raise Unavailable('当前模型配置与批次冻结版本不符')
+        request=dict(role=role,instructions=prompt,data=data)
+        key=digest([s['id'],s['cycle'],s['frozen'],request])
+        cache=self.store.recall(s['id'],key)
+        result,receipt=cache or self.provider.call(role,prompt,data)
+        model=author if role in ('author','repair') else reviewer
+        if getattr(self.provider,'external',False):
+            self.provider.verify(receipt,request,model)
+        else:
+            verify(receipt,request,model)
+        if receipt.get('output')!=digest(result):
+            raise Unavailable('输出与原生回执不符')
+        parsed=validate(result)
+        if not cache:
+            if receipt['thread'] in {r['thread'] for r in self.store.receipts(s['id'])}:
+                raise Unavailable('禁止重用会话')
+            self.store.remember(s['id'],key,result,receipt)
+        return parsed
+
+    def create(self,s):
+        examples=[read_json(ROOT/'assets'/name) for name in ('example.json','reminder-draft.json')]
+        if not any(k in s['request'] for k in ('提醒','改期')):
+            examples=examples[:1]
+        def valid(obj):
+            d=obj['draft']
+            count=len(make_grid(d))
+            if (not count or count!=len(flatten(d))
+                    or count!=volume
+                    or any(t.get('task') not in PARENT for t in flatten(d).values())
+                    or d['batch'].get('resolutions')):
+                raise ValueError('生成题量、场景或编号不符合要求')
+            return d
+        plan=batch_plan.plan(s['target'],s['limit'],s.get('parts'))
+        parts=[]
+        for index,part in enumerate(plan,1):
+            volume=part['turns']
+            context={k:v for k,v in parts[0]['batch'].items() if k not in (
+                'sessions','turns','quotas','purpose','execution','notes')} if parts else {}
+            instructions=dict(request=s['request'],part=part,group=index,groups=len(plan),turns=volume,
+                 environment=context,previous=[t['text'] for x in parts[-2:] for t in flatten(x).values()][-16:],
+                 examples=examples,tasks=PARENT,tips=s['frozen']['tips'],tools=evidence.tool_contract())
+            output=self.invoke(s,'author',CREATE+' 每个分组包含完整会话与来源。严格使用本组 turns 数量，分组内从 Session-001 开始。若有 environment 请原样沿用其中所有批次前提。',instructions,valid)
+            if part.get('quotas'):
+                output['batch']['quotas']=part['quotas']
+                if any(i['code'].startswith('QUOTA-') for i in lessons.diagnose(output)):
+                    raise ValueError('当前分组配额不足，请核实批次规划')
+            parts.append(output)
+            if index==1 and len(plan)>1:
+                first=deepcopy(s)
+                first.update(doc=output,source=output,target=volume,id=uuid4().hex,version=0,
+                             name=s['name']+' · 首组样本',purpose='demo')
+                if s.get('sample'):
+                    first=self.store.get(s['sample'])
+                else:
+                    self.store.save(first,'首组质量验证')
+                    s['sample']=first['id']
+                    self.store.save(s,'分组校验中',dict(sample=first['id']))
+                self.run(first['id'])
+                checked=self.store.get(first['id'])
+                if checked['status']!='passed':
+                    s.update(sample=first['id'])
+                    self.store.save(s,'首组待处理',dict(sample=first['id']))
+                    raise ValueError('小样尚未通过，请先在检测器处理首组争议')
+                parts[0]=checked['doc']
+        d=batch_plan.merge(parts,s.get('quotas')) if len(parts)>1 else parts[0]
+        if s.get('quotas'):
+            d['batch']['quotas']=s['quotas']
+        s.update(source=deepcopy(d),doc=d,target=len(flatten(d)))
+        self.store.save(s,'出题完成',dict(content=signature(d)))
+
+    def inspect(self,s):
+        d=s['doc']
+        details=evidence.bundles(d)
+        limit=s['limit']
+        keys=list(details)
+        if len(keys)!=s['target']:
+            raise ValueError('实际数量与目标数量不一致')
+        plans={}
+        if s['mode']!='audit' and s['purpose']!='holdout':
+            for group in chunks(keys,limit):
+                data=[dict(key=k,**details[k]) for k in group]
+                plans.update(zip(group,self.invoke(s,'author',evidence.DESIGN,data,
+                           lambda r:evidence.validate_items(r,len(group),evidence.LABELS))))
+        s['plans']=plans
+        if s.get('visible') and not set(s['visible'])<=set(keys):
+            raise ValueError('存在无法对应当前题号的可见事实')
+        self.store.save(s,'能力与证据映射' if plans else '准备盲审',dict(turns=len(keys)))
+        views={}
+        seals={}
+        for group in evidence.blind_groups(d,s['visible'],limit):
+            batch=[v for k,v in group]
+            output=self.invoke(s,'blind',evidence.BLIND,batch,
+                lambda r:evidence.validate_items(r,len(group),['expect','alternative','unknown']))
+            for (k,v),item in zip(group,output):
+                views[k]=v
+                seals[k]=dict(value=item,input=digest(v),seal=digest([v,item]))
+        if set(seals)!=set(keys):
+            raise Unavailable('盲审回执没有覆盖所有轮次')
+        s['seals']=seals
+        self.store.save(s,'盲审封存',dict(hash=digest(seals)))
+        static=lessons.diagnose(d)
+        facts=defaultdict(list)
+        for issue in blockers(static):
+            facts[location(issue)].append(issue)
+        checks={}
+        probes={}
+        for k,x in details.items():
+            t=x['turn']
+            probes[k]=assurance.probes(t,int(k.rsplit('T',1)[1]))+list(assurance.contrast(t))
+        for group in chunks(keys,limit):
+            data=[]
+            for k in group:
+                t=details[k]['turn']
+                data.append(dict(key=k,visible=views[k],blind=seals[k]['value'],draft=details[k],
+                    evidence_plan=plans.get(k),sources={q:details[q]['turn']['text'] for q in t.get('sources',[]) if q in details},
+                    risks=facts[k],probes=probes[k],ruling=s['decisions'].get(k),
+                    tips=[tip for tip in s['frozen']['tips'] if tip.get('task')==t['task']]))
+            result=self.invoke(s,'review',evidence.REVIEW,data,lambda r:evidence.parse_review(r,len(group)))
+            checks.update(zip(group,result))
+        s.update(review=checks,probes=probes)
+        self.resolve(s,static)
+
+    def resolve(self,s,static):
+        d=s['doc']
+        issues=[]
+        decisions=s['decisions']
+        for i in blockers(static):
+            key=location(i)
+            review=s['review'].get(key,{})
+            reason=review.get('reviews',{}).get(i['id'])
+            if (s['mode']!='audit' and i['level']=='review' and reason_valid(reason)
+                    and not any(p.get('result')=='需复核' and p['code'] in ('MR01','MR02','MR04')
+                                for p in s['probes'].get(key,[]))
+                    and not review.get('issues')):
+                d['batch'].setdefault('resolutions',{})[i['id']]=reason
+                continue
+            issues.append(dict(key=key,code=i['code'],severity=assurance.severity(i),field=i['field'],
+                   reason=i['reason'],fix=i['fix'],id=i['id'],example=i.get('actual',''),
+                   impact=assurance.RISK.get(i['code'].split('-')[0],'影响交付完整性或判据可用性'),
+                   decision='human' if not key or i['code'].startswith(('PROTECT-','CFG-','QUOTA-')) else 'repair'))
+        for k,review in s['review'].items():
+            for q in review['issues']:
+                if any(p['key']==k and p['field']==q['field'] and p['reason']==q['reason'] for p in issues):
+                    continue
+                issues.append(dict(q,key=k,code='SEM-01',id=digest([k,q])[:24],impact=q['reason']))
+        for k,relations in s.get('probes',{}).items():
+            for p in relations:
+                if p.get('result')!='需复核' or p['code'] not in ('MR01','MR02','MR04'):
+                    continue
+                known={'MR01':'TOOL-20','MR02':'TOOL-20','MR04':'BR-08'}[p['code']]
+                if any(x['key']==k and x['code']==known for x in issues):
+                    continue
+                issues.append(dict(key=k,code=p['code'],id=digest([k,p])[:24],field='tool_policy',
+                        severity='P1',decision='human',reason='成对条件变换后出现意外差异',
+                        fix='核对该变化是否适用于本题，确认触发条件。',example=p['evidence'],impact=p['invariant']))
+        from rulebook import check_rules
+        issues+=check_rules(s['doc'],s['frozen']['rules'])
+        # A semantic correction is not a style waiver. Do not silently repair facts the author cannot know.
+        protected=set(d['batch'].get('protect',[]))
+        for isolated in s.get('isolated',[]):
+            if not any(i['key']==isolated for i in issues):
+                issues.append(dict(key=isolated,code='C2-01',id=digest(['isolated',isolated])[:24],
+                    reason='尚未解除人工隔离',example='',decision='human',severity='P1',field='本次裁决',
+                    fix='补充依据并重新核对。',impact='未处理的人工隔离不得自动发放'))
+        for i in issues:
+            k=i['key']
+            if s.get('decisions',{}).get(k,{}).get('action')=='author' and i['decision']=='repair':
+                i['decision']='human'
+            if (k in s.get('isolated',[]) or k in protected or k.split('/')[0] in protected or
+                s['rounds'].get(k,0)>=3 or k in s.get('stalled',[])):
+                i['decision']='human'
+        s['issues']=issues
+        s['static']=static
+        if s['mode']=='audit':
+            s['status']='read_only'
+        elif not issues:
+            if blockers(lessons.diagnose(d)):
+                raise ValueError('复检后仍有未解决的结构问题')
+            s['status']='passed'
+        else:
+            human={i['key'] for i in issues if i['decision']=='human'}
+            eligible=set(i['key'] for i in issues)-human
+            for comp in evidence.components(d):
+                ids={c['sample_id'] for c in comp}
+                if any(k.split('/')[0] in ids for k in human):
+                    eligible={k for k in eligible if k.split('/')[0] not in ids}
+            s['eligible']=sorted(eligible) if '' not in human else []
+            s['status']='repair' if s['eligible'] else 'waiting'
+        s['checkedVersion']=digest([d,s['frozen'],s['seals'],s['review']])
+        self.store.save(s,'全批复检' if s['cycle'] else '对抗质检',dict(issues=issues,review=digest(s['review'])))
+
+    def capture(self,s):
+        if s['purpose']!='production' or not s['changed'] or s['mode']=='audit' or s.get('learned'):
+            return
+        from rulebook import propose
+        tips=lessons.candidates(s['source'],s['doc'])
+        semantic,deferred=semantic_memory.distill(s,tips)
+        tips+=semantic
+        self.store.learn(signature(s['source']),tips)
+        rules=propose(self.store,tips)
+        s.pop('error',None)
+        s['learned']=dict(tips=tips,rules=rules,deferred=deferred)
+        self.store.save(s,'保存已复检经验',s['learned'])
+
+    def repair(self,s):
+        d=s['doc']
+        keys=s['eligible']
+        change=deepcopy(d)
+        idx=flatten(change)
+        cases={c['sample_id']:c for c in change['cases']}
+        for group in chunks(keys,s['limit']):
+            data=[dict(key=k,turn=idx[k],completion=cases[k.split('/')[0]].get('completion'),
+                       risks=[i for i in s['issues'] if i['key']==k],ruling=s['decisions'].get(k)) for k in group]
+            for item in data:
+                item['proposed']=repair_policy.suggestions(item['turn'],item['risks'])
+            def validate(r):
+                edits=r['edits']
+                if not isinstance(edits,list) or len(set(x['key'] for x in edits))!=len(edits):
+                    raise ValueError('修订结果必须按题号列出')
+                for e in edits:
+                    if e['key'] not in group or not isinstance(e['changes'],dict):
+                        raise ValueError('返稿超出授权题号')
+                return edits
+            prompt=REPAIR
+            if any(x['ruling'] and x['ruling']['action']=='regenerate' for x in data):
+                prompt+=' 对指定重出的题可更改原话。按原考点、难度、需求和覆盖补题，保留题号并重新核验。'
+            edits=self.invoke(s,'repair',prompt,data,validate)
+            for e in edits:
+                k=e['key']
+                original=idx[k]
+                proposal=dict(original,**e['changes'])
+                narrowed=repair_policy.bounded_change(original,proposal,[i for i in s['issues'] if i['key']==k])
+                original.update(narrowed)
+                meta=e.get('case_changes',{})
+                if set(meta)-{'completion','completion_review'}:
+                    raise ValueError('禁止改变用例目标')
+                cases[k.split('/')[0]].update(meta)
+        try:
+            self.apply(s,change,keys)
+        except (ValueError,KeyError,TypeError,IndexError) as exc:
+            if self.store.get(s['id'])['version']!=s['version']:
+                raise
+            for issue in s['issues']:
+                if issue['key'] in keys:
+                    issue.update(decision='human',impact='修订未应用。'+str(exc)[:220])
+            s['status']='waiting'
+            self.store.save(s,'修订越界或保护冲突',dict(reason=str(exc)[:220]))
+
+
+    def apply(self,s,edited,keys):
+        before=s['doc']
+        if edited['batch']!=before['batch']:
+            raise ValueError('修订不得更改批次条件')
+        impact_guard(before,edited)
+        for key in keys:
+            decision=s['decisions'].get(key,{})
+            authorized=(decision.get('action') in ('regenerate','custom') and decision.get('base')==digest(before))
+            batch_plan.classify(flatten(before)[key],flatten(edited)[key],
+                                [x for x in s['issues'] if x['key']==key],authorized)
+        contract={'REF-07','TOOL-27','BR-11'}
+        if any(i['code'] in contract and location(i) in keys for i in lessons.diagnose(edited)):
+            raise ValueError('修订稿出现不支持的工具或分支字段。保留上版，请核实契约。')
+        old,new=flatten(before),flatten(edited)
+        if any(old[k]!=t and k not in keys for k,t in new.items()):
+            raise ValueError('改动超出修订单范围')
+        issues=[]
+        bumi.changes_from(before,edited,issues,'revise',None,s['columns'])
+        if any(i['code']=='PROTECT-01' for i in issues):
+            raise ValueError('保护范围冲突，请通过裁决处理')
+        expire_reviews(before,edited)
+        changed,linked=mark_followups(before,edited)
+        stamp=digest({k:{f:v for f,v in t.items() if f!='review'} for k,t in old.items()})
+        after=digest({k:{f:v for f,v in t.items() if f!='review'} for k,t in new.items()})
+        stalled=set(s.get('stalled',[]))
+        for k in keys:
+            s['rounds'][k]=s['rounds'].get(k,0)+1
+            if (k not in changed or after in s['seen'] or
+                (stamp==after and not any(i['key']==k and i['code'].startswith(('REVIEW-','LINK-','DONE-')) for i in s['issues']))):
+                stalled.add(k)
+        if not changed or after in s['seen']:
+            for item in s['issues']:
+                if item['key'] in keys:
+                    item['decision']='human'
+            s.update(status='waiting',stalled=sorted(stalled))
+            self.store.save(s,'无实质进展，转人工',dict(affected=keys))
+            return
+        s['seen'].append(stamp)
+        changes=[dict(key=k,before=old[k],after=new[k]) for k in sorted(changed)]
+        for a,b in zip(before['cases'],edited['cases']):
+            prev,updated=({x:y for x,y in c.items() if x!='turns'} for c in (a,b))
+            if prev!=updated:
+                changes.append(dict(key=a['sample_id'],before=prev,after=updated))
+        s['revisions'].append(dict(changes=changes,prior=before,reasons=s['issues'],linked=sorted(linked)))
+        s.update(changed=sorted(set(s['changed'])|changed),doc=edited,cycle=s['cycle']+1,
+                 status='pending',stalled=sorted(stalled),seals={},review={},issues=[],plans={})
+        self.store.save(s,'修订并撤销过期复核',dict(diff=changes,linked=sorted(linked)))
+
+    def run(self,k):
+        with self.store.executing(k):
+            return self._run(k)
+
+    def _run(self,k):
+        self.store.history(k)
+        s=self.store.get(k)
+        if s['frozen']['protocol']!=protocol():
+            raise Unavailable('当前实现与批次冻结版本不同，保留原任务并以新版本重新建批')
+        if s['status']=='paused':
+            s['status']=s['resume']
+            s.pop('error',None)
+        try:
+            if not s['doc']:
+                self.create(s)
+            while s['status'] not in BLOCKED:
+                if s['status']=='repair':
+                    self.repair(s)
+                else:
+                    self.inspect(s)
+            if s['status']=='passed':
+                self.capture(s)
+            return s
+        except (Unavailable,ValueError,KeyError,TypeError,IndexError,OSError,sqlite3.Error) as error:
+            s=self.store.get(k)
+            if s['status']=='passed':
+                s['error']='题稿已通过，经验写入待重试。'+str(error)[:180]
+                self.store.save(s,'经验写入未完成')
+                raise
+            if s['status']!='paused':
+                s.update(resume=s['status'],status='paused',error=str(error)[:500])
+                self.store.save(s,'技术暂停',dict(reason=s['error']))
+            raise
+
+
+
+def adjudicate(store,k,version,key,action,reason):
+    with store.executing(k):
+        return _adjudicate(store,k,version,key,action,reason)
+
+
+def _adjudicate(store,k,version,key,action,reason):
+    store.history(k)
+    s=store.get(k)
+    if s['version']!=version or s['mode']=='audit' or s['purpose']=='holdout':
+        raise ValueError('任务版本已更新或为只读，不能裁决')
+    if not reason_valid(reason) or len(reason)>1500:
+        raise ValueError('请写明事实依据及应保留的处理路径')
+    if action=='undo':
+        if not s['revisions'] or s['status'] not in ('passed','waiting','isolated'):
+            raise ValueError('没有可撤销的修订')
+        revision=s['revisions'].pop()
+        if s.get('learned'):
+            origin=signature(s['source'])
+            with store.connect() as db:
+                for tip in s['learned']['tips']:
+                    db.execute('DELETE FROM tips WHERE event=?',(digest([origin,tip]),))
+            for rule in s['learned']['rules']:
+                latest=next(x for x in store.rules(False) if x['id']==rule['id'])
+                store.rule_save(latest,'suspend','来源修订撤销，等待重新验证。',latest['version'])
+        restored=revision['prior']
+        remaining={k for k,t in flatten(restored).items() if t!=flatten(s['source'])[k]}
+        s.update(doc=restored,status='pending',cycle=s['cycle']+1,changed=sorted(remaining),
+                 issues=[],seals={},review={},learned=None,decisions={},plans={})
+        return store.save(s,'撤销并撤回相关经验',dict(reason=reason))
+    if s['status'] not in ('waiting','isolated') or action not in (
+            'author','reviewer','custom','regenerate','isolate','supply'):
+        raise ValueError('当前状态不允许该处理')
+    targets=[i for i in s['issues'] if i['key']==key]
+    if not targets:
+        raise ValueError('题号或争议已变化')
+    decision=dict(action=action,reason=reason,scope=key,base=digest(s['doc']),version=version)
+    s['decisions'][key]=decision
+    s['cycle']+=1
+    if action!='isolate':
+        s['isolated']=[x for x in s.get('isolated',[]) if x!=key]
+    if action=='isolate':
+        s['status']='isolated'
+        s['isolated']=sorted(set(s.get('isolated',[]))|{key})
+    elif action=='regenerate' and not key:
+        raise ValueError('需要选择一个具体题号')
+    elif action in ('reviewer','regenerate','custom') and key:
+        if action=='regenerate' and s['mode']!='create':
+            raise ValueError('已有题库禁止以补题代替修订')
+        if key in s['doc']['batch'].get('protect',[]) or key.split('/')[0] in s['doc']['batch'].get('protect',[]):
+            raise ValueError('当前授权保护了原题，请保留隔离')
+        s.update(eligible=[key],status='repair')
+    else:
+        s.update(status='pending')
+    return store.save(s,'裁决已记录，尚未复检',decision)
+
+
+def snapshot(store,k):
+    s=store.get(k)
+    h=store.history(k)
+    idx=flatten(s['doc']) if s['doc'] else {}
+    mapping=defaultdict(int)
+    for t in idx.values():
+        mapping[t['task']]+=1
+    return dict(id=k,version=s['version'],title=s['name'],status=s['status'],mode=s['mode'],
+                purpose=s['purpose'],cycle=s['cycle'],history=h,issues=s['issues'],
+                summary=batch_plan.summary(s['doc'],s['issues'],s['changed']) if s['doc'] else {},
+                sample=s.get('sample'),coverage=mapping,target=s['target'],turns=len(idx),changed=s['changed'],
+                rows=idx,blind=s['seals'],plans=s['plans'],review=s['review'],decisions=s['decisions'],
+                receipts=store.receipts(k),probes=s.get('probes',{}),error=s.get('error',''),
+                models=[s['frozen']['author'],s['frozen']['reviewer']],undo=bool(s['revisions']))
+
+
+def deliver(store,k,out,repo=None):
+    from review_report import write_report
+    from export_platform import release
+    from rulebook import check_rules
+    s=store.get(k)
+    h=store.history(k)
+    d=s['doc']
+    if not d:
+        raise ValueError('当前批次没有可交付的题稿')
+    rows=make_grid(d)
+    issues=lessons.diagnose(d)
+    if repo:
+        if s['frozen']['protocol']!=protocol():
+            raise ValueError('实现已变化，请在新批次重新核验')
+        if s['frozen'].get('provider')=='custom':
+            raise ValueError('自定义模型工作包需另行核实，不能当作原生双模型验收')
+        if s['status']!='passed' or s['purpose']!='production' or s['issues'] or blockers(issues):
+            raise ValueError('当前版本尚未满足正式交付要求')
+        if len(rows)!=s['target'] or set(s['review'])!=set(flatten(d)) or set(s['seals'])!=set(s['review']):
+            raise ValueError('缺少逐轮复检或题量不符')
+        if s.get('checkedVersion')!=digest([d,s['frozen'],s['seals'],s['review']]):
+            raise ValueError('当前稿或独立结论与审核摘要不一致')
+        if not store.audit_calls(k):
+            raise ValueError('缺少模型收据')
+        if any(not reason_valid(r.get('basis')) for r in s['review'].values()):
+            raise ValueError('逐轮审查依据不完整')
+        if any(entry.get('seal')!=digest([view,entry.get('value')])
+               for group in evidence.blind_groups(d,s['visible'],s['limit']) for key,view in group
+               for entry in [s['seals'][key]]):
+            raise ValueError('当前版本与盲审材料不符')
+        active=store.rules()
+        if active!=s['frozen']['rules'] or check_rules(d,active):
+            raise ValueError('规则版本变化或存在本地阻断项，请按最新规则重新审核')
+    out=Path(out)
+    out.mkdir(parents=True,exist_ok=False)
+    if (s['status']=='passed' and s['purpose']=='production' and s['frozen']['protocol']==protocol()
+            and s['frozen']['rules']==store.rules() and not s['issues'] and not blockers(issues)):
+        save(out/'draft.json',d)
+    else:
+        save(out/'draft.json',dict(d,quality_pending=dict(status=s['status'],purpose=s['purpose'],version=s['version'])))
+    workbook(out/'dataset.xlsx',rows)
+    write_report(out,rows,issues,d,[])
+    (out/'history').mkdir(exist_ok=True)
+    save(out/'history'/'quality.json',snapshot(store,k))
+    if repo:
+        def current():
+            if store.get(k)['version']!=s['version'] or store.rules()!=active:
+                raise ValueError('版本变化，交付失效')
+        release(d,out,repo,current,source_rows=rows)
+    return s['status']
+
+
+def cli():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--root',required=True,type=Path)
+    p.add_argument('--project',required=True)
+    sub=p.add_subparsers(dest='cmd',required=True)
+    init=sub.add_parser('start')
+    init.add_argument('--draft',type=Path)
+    init.add_argument('--name',required=True)
+    init.add_argument('--author',required=True)
+    init.add_argument('--reviewer',required=True)
+    init.add_argument('--mode',choices=['create','revise','audit'],default='audit')
+    init.add_argument('--request',default='')
+    init.add_argument('--turns',type=int)
+    init.add_argument('--plan',type=Path)
+    init.add_argument('--quotas',type=Path)
+    init.add_argument('--columns')
+    init.add_argument('--visible',type=Path)
+    init.add_argument('--purpose',choices=['production','demo','development'],default='production')
+    init.add_argument('--limit',type=int,default=10)
+    sub.add_parser('list')
+    sub.add_parser('tips')
+    view=sub.add_parser('show')
+    view.add_argument('job')
+    run=sub.add_parser('run')
+    run.add_argument('job')
+    run.add_argument('--timeout',type=int,default=300)
+    export=sub.add_parser('deliver')
+    export.add_argument('job')
+    export.add_argument('--out',required=True,type=Path)
+    export.add_argument('--repo',type=Path)
+    validate=sub.add_parser('observe')
+    validate.add_argument('code')
+    validate.add_argument('data',type=Path)
+    args=p.parse_args()
+    st=Store(args.root,args.project)
+    if args.cmd=='start':
+        s=job(st,args.name,Native(args.author,args.reviewer),read_json(args.draft) if args.draft else None,
+              args.request,args.mode,args.columns,read_json(args.visible) if args.visible else None,
+              args.purpose,args.limit,args.turns,read_json(args.plan) if args.plan else None,
+              read_json(args.quotas) if args.quotas else None)
+        result={'id':s['id'],'status':s['status']}
+    elif args.cmd=='run':
+        s=st.get(args.job)
+        provider=Native(s['frozen']['author'],s['frozen']['reviewer'],args.timeout)
+        s=Engine(st,provider).run(args.job)
+        result=dict(id=args.job,status=s['status'],cycle=s['cycle'],issues=s['issues'])
+    elif args.cmd=='list':
+        result=st.list_jobs()
+    elif args.cmd=='show':
+        result=snapshot(st,args.job)
+    elif args.cmd=='tips':
+        result={'tips':st.tips(),'rules':st.rules(False)}
+    elif args.cmd=='observe':
+        from rulebook import observe
+        result=observe(st,args.code,read_json(args.data))
+    else:
+        result={'status':deliver(st,args.job,args.out,args.repo),'out':str(args.out)}
+    print(json.dumps(result,ensure_ascii=False,indent=2))
+
+
+if __name__=='__main__':
+    try:
+        cli()
+    except (Unavailable,ValueError,KeyError,OSError,TypeError) as ex:
+        sys.exit('任务未完成。'+str(ex))

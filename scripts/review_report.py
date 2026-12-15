@@ -182,10 +182,53 @@ def _markdown(report):
     return "\n".join(out).rstrip() + "\n"
 
 
+def with_facts(doc,issues):
+    # Presentation only. Keep the original finding id for previously verified decisions.
+    if not isinstance(doc,dict) or not any(i['code'] in {'BR-08','TOOL-20','SRC-04'} for i in issues):
+        return issues
+    from review_state import flatten,location
+    from assurance import unique_path
+    from design_checks import count_tests,_delays
+    try:
+        turns=flatten(doc)
+    except (AttributeError,TypeError,KeyError):
+        return issues
+    results=[]
+    for issue in issues:
+        i=issue.copy()
+        results.append(i)
+        t=turns.get(location(i))
+        if not t or i.get('actual') or i['code'] not in ('BR-08','TOOL-20','SRC-04'):
+            continue
+        try:
+            calls=t.get('tool_policy',{}).get('calls',[])
+            if i['code']=='BR-08':
+                rules={b['id']:b.get('predicate') for b in t.get('branches',[])}
+                configs=[]
+                for c in calls:
+                    cond=c.get('condition',{})
+                    if c['name']=='modify_reminder':
+                        values=[p['value'] for p in count_tests(rules.get(cond.get('branch')))]
+                        configs.append('数量阈值 '+str(values)+'，触发 '+str(cond.get('when','无条件')))
+                values=[unique_path(t,ok,num) for ok,num in ((True,0),(True,1),(True,2),(False,1))]
+                if None not in values:
+                    configs.append('零条、一条、多条、未查全一条时允许修改依次为 '+ '、'.join('是' if v else '否' for v in values))
+                i['actual']='。'.join(configs)
+            elif i['code']=='TOOL-20':
+                delays=[c['arguments']['delay_seconds'] for c in calls if 'delay_seconds' in c.get('arguments',{})]
+                i['actual']=f'写入参数 {delays} 秒，题面换算 {sorted(_delays(t["text"]))} 秒。核实起算点。'
+            else:
+                i['actual']='。'.join(f'第{j}项 '+ '、'.join(ref.get('tool','?') for ref in p.get('evidence',[]))
+                                     for j,p in enumerate(t['points']['reply'],1) if isinstance(p,dict))
+        except (ValueError,TypeError,KeyError,IndexError,AttributeError):
+            continue
+    return results
+
+
 def write_report(folder, rows, issues, doc=None, changes=None):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    rows, issues = list(rows), list(issues)
+    rows, issues = list(rows), with_facts(doc,list(issues))
     by_code = defaultdict(list)
     for i in issues:
         if i["level"] not in STATUS:

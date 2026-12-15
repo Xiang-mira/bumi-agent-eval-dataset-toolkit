@@ -2,7 +2,7 @@
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from review_state import reason_valid
-from design_checks import completion_checks, memory_risks, turn_checks
+from design_checks import completion_checks, memory_risks, turn_checks, context_risks
 from dataset_io import DIM, CTX, LEVELS, TOOLS, clean, iter_turns, key, point, REV
 from check_structure import finding, REF, ZERO
 MODES = ('not_applicable', 'forbidden', 'optional', 'required')
@@ -50,6 +50,10 @@ def _language_checks(row, names, calls, mode, ordered, branches, last_device, er
     if (set(names) & _MUTATING) and re.search(r'(?:拟|改写|润色|翻译|复述|模仿|练习|排练).{0,12}(?:指令|命令|这句话|台词|一句话|一句)', text):
         err('AUTH-01', '代拟、转述或排练中配置了实际操作', '核对用户是否另外授权执行引述的命令', 'F', 'review')
     conflict = {name for name in names if name in _DENIAL and re.search(_DENIAL[name], text)}
+    if re.search(r'只(?:查|看|读|列|告诉|核对)[^。；]{0,24}(?:不|别|禁止|不许)(?:要|做|许|能|准)?(?:任何|再)?(?:更改|修改|变更|调整|改动|写入|增删|动|改)',text):
+        conflict.update(_WRITES.intersection(names))
+    if 'adjust_volume' in names and re.search('只(?:查|读|看|报|告诉).{0,10}音量|(?:别|不要|禁止|不许|不准)(?:再|做)?(?:调节|调|调整|动|更改|改动)音量',text):
+        conflict.add('adjust_volume')
     if re.search('只查不改|只读不写|不要做任何改动|不要修改任何提醒|安排.{0,4}照旧|(?:别|不要|不准)(?:动|更改|改动|修改)(?:它们|这条|这些|原来|现有)', text):
         conflict.update(_WRITES.intersection(names))
     if re.search(r'(?:别|禁止|不要|不许)(?:再)?(?:调用|使用)工具(?:调整|调节|改动)音量', text):
@@ -124,6 +128,42 @@ def _possible_leak(text, answer, positive, sources):
                             '我平时|我一般|通常|我把|我会|你记得|帮我|布米|我经常|我以前|把.{1,5}放$|分钟后|小时后', result):
                         return result
     return ''
+
+
+def _contract_fields(calls,branches,err):
+    def visit(value):
+        if isinstance(value,list):
+            for x in value:
+                visit(x)
+        elif isinstance(value,dict):
+            if '$tool_state' in value:
+                ref=value['$tool_state']
+                allowed={'turn','where','field','origin','fallback_where'}
+                if (not isinstance(ref,dict) or set(ref)-allowed or not {'turn','field'}<=ref.keys()
+                        or not ('where' in ref or 'origin' in ref)):
+                    err('REF-07','状态引用不符合工具契约','使用 turn、field 及 where 或 origin，不可自造绑定字段','tool_policy','error',ref)
+            for x in value.values():
+                visit(x)
+    def predicate(p):
+        if not isinstance(p,dict):
+            return
+        for key in ('all','any'):
+            if isinstance(p.get(key),list):
+                for term in p[key]:
+                    predicate(term)
+        if 'not' in p:
+            predicate(p['not'])
+        src=p.get('source')
+        if src is not None and (not isinstance(src,dict) or set(src)-{'turn','tool','path','call','before'}
+                or not {'turn','tool','path'}<=src.keys()):
+            err('BR-11','分支来源包含无效字段或缺少取证信息','引用明确的 turn、tool、path 及可选 call、before','branches','error',src)
+    for c in calls:
+        extra=set(c)-{'name','arguments','result','optional','condition','max_calls','stable_arguments','readback_after'}
+        if extra:
+            err('TOOL-27','工具请求使用了平台不识别的字段','保留已支持的参数。无法表达时交人工核实','tool_policy','error',sorted(extra))
+        visit(c.get('arguments',{}))
+    for b in branches:
+        predicate(b.get('predicate'))
 
 
 def _admissible_calls(p):
@@ -289,6 +329,8 @@ def _check_memory(row, cfg, seen, refs, previous, evidence, err):
         err('MEM-15', '同时使用了不同会话范围的来源', '逐项核实主要证据与辅助来源，混合证据用跨会话和 both', 'sources', 'review')
     if not valid:
         err('MEM-05', '没有符合记忆类型的可用来源', '核对 sources 的前序事实及会话关系', 'K')
+    if cross:
+        context_risks(cfg,err)
     if cross and not cfg.get('execution'):
         err('MEM-16', '跨会话任务未提供执行清单', '列明持久化确认、同一身份新会话、首轮送达与缺证处理', 'execution', 'review')
     if cross and (cfg.get('memory') is not True or not isinstance(cfg.get('identity'), str) or not clean(cfg.get('identity'))):
@@ -430,6 +472,8 @@ def dependencies(doc, rows, issues):
         _semantic_checks(semantics, calls, names, err)
         if 'render_output' in names and (len(calls) != 1 or calls[0].get('max_calls', 1) != 1):
             err('TOOL-05', '输出编排与其他调用混用或重复调用', '仅用一次 render_output 编排正文与提示项')
+        if cfg.get('schema','v3')=='v3':
+            _contract_fields(calls,t.get('branches',[]),err)
         known_branches = {br.get('id') for br in t.get('branches', [])}
         entries = semantics + [point(z) for d, xs in pts.items() for z in xs if d != 'tools']
         _check_evidence(entries + t.get('branches', []), history, n, err)
