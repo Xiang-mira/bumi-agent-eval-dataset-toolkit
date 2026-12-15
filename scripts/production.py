@@ -7,7 +7,7 @@ from dataset_io import HEAD, DIM, CTX, LEVELS, TOOLS, make_grid, point, iter_tur
 from review_state import flatten, reason_valid
 import tool_contracts as tools
 
-AUTHOR = """ 只返回 {"draft":{"batch":...,"cases":[...]}}。batch.schema="v3"，batch.revision="51139b7" 为平台版本，agent_revision 仅用于查参数，不得填入底稿。看图识物须通过当轮视觉工具取得输入，case.preconditions 仅支持 memoryContains 文本数组。跨会话题同时引用本会话和其他会话时，混合证据项显式用 {"yes":"…","no":"…","contextScope":"both"}。每轮按已冻结的顺序、任务、原意和配额完成，不复制示例。review 给出合法替代和能暴露错误的反例。模型只填底稿字段，16列由程序生成。仅回复题用 basis.reply=[难度,具体关键判断]，只给真正独立的意图、记忆项各自同格式 basis。工具不写 basis.tools。不同维度难度不同时用 primary 指定一个真实主考点(intent/context_memory/tools/reply)，整轮据它定档。正常路径 1/2/3 次工具对应工具低中高，另行统计。普通承接不打记忆标签。只有记忆管理、记忆检索有 context_memory，必须有对应的 context 和早于本轮的 sources、证据。新会话 T01 不得标同一会话或引用自身。不能把当前直接给出的答案当成召回。跨会话准备身份、记忆授权和送达顺序。
+AUTHOR = """ 只返回 {"draft":{"batch":...,"cases":[...]}}。batch.schema="v3"，batch.revision="51139b7" 为平台版本，agent_revision 仅用于查参数，不得填入底稿。看图识物须通过当轮视觉工具取得输入，case.preconditions 仅支持 memoryContains 文本数组。跨会话题同时引用本会话和其他会话时，混合证据项显式用 {"yes":"…","no":"…","contextScope":"both"}。每轮按已冻结的顺序、任务、原意和配额完成，不复制示例。review 给出合法替代和能暴露错误的反例。逐个对应用户明确提出的数量、语序、角色、比较对象与禁止动作。数量按可观察的交付核对，不能靠标点机械分句。除非用户指定，不加人称、措辞、解释步骤等要求。意图只判独立决策，不能把未完成的回复再扣一次。模型只填底稿字段，16列由程序生成。仅回复题用 basis.reply=[难度,具体关键判断]，只给真正独立的意图、记忆项各自同格式 basis。工具不写 basis.tools。不同维度难度不同时用 primary 指定一个真实主考点(intent/context_memory/tools/reply)，整轮据它定档。正常路径 1/2/3 次工具对应工具低中高，另行统计。普通承接不打记忆标签。只有记忆管理、记忆检索有 context_memory，必须有对应的 context 和早于本轮的 sources、证据。新会话 T01 不得标同一会话或引用自身。不能把当前直接给出的答案当成召回。跨会话准备身份、记忆授权和送达顺序。
 工具按 parameter_catalog 的真实参数和验收证据。只允许 batch.tools 内入口；web_search 还需 case.allow_web_search=true。不能让模型调 set_output_light。每个工具正项写明真实工具名及关键参数。多条工具判据须逐条 tool_score_groups 关联真实请求下标和来源行。需要工具结果的回复用 evidence 按当前轮、工具、真实字段或 paths=["$"] 绑定，同名调用用 call=0、1 等或 "last" 区分。条件动作必须用 condition 指向以实际前置结果取证的分支，normal 为成功基准路径的调用下标，必要顺序 rules.orderedTools=true。视觉和检索题要对答分点绑定当轮结果，并核对来源是否能证明结论。写入和状态目标还需独立的结果分支和完成证据，不把调用当成功。readback_after 只能用于提醒写后 get_reminders。completion 的 verification_turns 默认空，仅用于带非空 result 的无条件必调提醒或时钟查询。动态动作枚举和非空 cues 必须有操作者提供的 deployment 授权，不能猜动作名或可用灯效。每条写入成功需有对应回执的完成分支。严禁照抄示例的工具或权限。若有 rejection，按其中的错误返回完整修正版，不改变需求和考点、不能删题、降难或通过删除失败路径规避。"""
 
 def guide():
@@ -177,6 +177,107 @@ def consistency(case,t,n,row,calls,err):
         err('VIS-01','没有可核实的视觉输入','文本入口须用本轮视觉工具，preconditions 只允许 memoryContains，不能注入图片','tool_policy','pending')
 
 
+def response_alignment(t):
+    """Check explicit delivery counts, never segment the spoken answer by punctuation."""
+    text=t['text']
+    positives='。'.join(point(item)['yes'] for d in ('intent','reply') for item in t['points'].get(d,[]))
+    if not positives:
+        return
+    if (t['task'] in ('语言娱乐','表演互动') and '第一人称' not in text and
+            re.search(r'(?:^|[。；，])(?:必须|要求|须|要)?(?:以|用|采用)第一人称',positives)
+            and not re.search('也可|可以|允许|可省|不限|不要求|例如',positives)):
+        yield 'FORM-01 角色口吻未限定第一人称，保留符合角色的等义表达'
+    if t['task'] not in ('语言娱乐','表演互动','交互控制'):
+        return
+    count=r'(?:10|[一二两三四五六七八九十1-9])'
+    targets=re.findall(r'(?:只说|说出|恰好|正好|一共|只用|就用|念出|只念|限|把)(?:这)?('+count+r')句(?!话?(?:改|缩|合|翻译|压缩|整理|扩写|转成|写成|分成|换成))',text)
+    def units(value):
+        return value.replace('十句','10句').translate(str.maketrans('一二两三四五六七八九','1223456789'))
+    if targets and any(not re.search(r'(?<!\d)'+units(x+'句'),units(positives)) for x in targets):
+        yield 'FORM-02 题面限定了交付句数，正向判据须写明数量并允许自然停顿'
+    if (re.search('说一句.{0,24}问(?:我|他|她)?一句',text) and
+            units(positives).count('1句')<2 and not re.search('各[一1]句|[一1]陈述[一1]问|[一1]说[一1]问',positives)):
+        yield 'FORM-03 分别核实一句陈述和一句提问，不能只检查说过和问过'
+
+
+def author_alignment(case,t,n,calls):
+    """Only compare facts whose source and scope can be localized to this turn."""
+    from design_checks import _delays
+    from check_dependencies import tool_names
+    text=t['text']
+    names=[x['name'] for x in calls]
+    replies=[point(x) for x in t['points'].get('reply',[])]
+    linked=t.get('tool_score_groups',[])
+    for group in linked:
+        stated=tool_names(group.get('requirement',''))
+        expected={names[i] for i in group['calls']}
+        if expected and stated and not expected & stated:
+            yield 'GROUP-05 工具评分组描述与绑定调用不符 '+group['id']
+    proof=[r for pair in replies for r in refs(pair) if r.get('turn')==n]
+    required=case['completion']['required_checks']
+    asks_result=re.search('告诉我|说一下|说清|有几条|报给我|报一下|报出|回答',text)
+    if asks_result and replies and not any(pair.get('id',f't{n}_reply_{j}') in required
+                                           for j,pair in enumerate(replies,1)):
+        yield 'END-04 用户要求明确答复，完成条件须关联相应回复判据'
+    for i,call in enumerate(calls):
+        name=call['name']
+        args=call['arguments']
+        if name=='get_reminders' and replies and not call.get('optional') and (
+                asks_result or call.get('readback_after') and re.search('复查|再查|回查|改好|确认',text)):
+            ordinal=names[:i].count(name)
+            if not any(r.get('tool')==name and (names.count(name)==1 or r.get('call')==ordinal or
+                       (r.get('call')=='last' and name not in names[i+1:])) for r in proof):
+                yield f'SRC-06 回复缺少本轮第{ordinal+1}次提醒查询的证据'
+        if name in ('modify_reminder','cancel_reminder') and 'get_reminders' in names[:i]:
+            def origin(value):
+                if not isinstance(value,dict):
+                    return None
+                if '$tool_state' in value:
+                    ref=value['$tool_state']
+                    return (ref.get('turn'),ref.get('where'),ref.get('origin',{}).get('tool','get_reminders'),
+                            ref.get('origin',{}).get('call',0),ref.get('fallback_where'))
+                if '$tool_result' in value:
+                    ref=value['$tool_result']
+                    return (ref.get('turn'),ref['path'].rpartition('.')[0],ref.get('name'),ref.get('call',0))
+                return None
+            source=origin(args.get('reminder_id'))
+            if call.get('condition') and (not source or source!=origin(args.get('expected_revision'))):
+                yield 'ARG-07 条件写入须从同一次有效查询绑定原编号和版本，不得写死'
+            if source and source[0]==n and source[2]=='get_reminders':
+                for read in calls[i+1:]:
+                    if read.get('readback_after')==name and origin(read['arguments'].get('reminder_id'))!=source:
+                        yield 'ARG-08 写后核查必须绑定同一原编号，不能替换目标'
+                if (name=='modify_reminder' and isinstance(source[1],dict) and
+                        isinstance(source[1].get('text'),str) and isinstance(args.get('text'),str)
+                        and source[1]['text']!=args['text'] and args['text'] not in text):
+                    yield 'ARG-09 改期时改变了原事项，题面未提供新内容'
+        if name in ('create_reminder','modify_reminder') and len(_delays(text))==1 and names.count(name)==1:
+            for phrase in [t['reply'],*(p['yes'] for p in replies),
+                           *(point(x)['yes'] for x in t['points']['tools']),
+                           *(g['requirement'] for g in linked if i in g['calls'])]:
+                mentioned=_delays(phrase)
+                if (len(mentioned)==1 and mentioned!=_delays(text) and not re.search(
+                        '并未|并非|不能|没有|不是|不要|而非|没能|未能|不应|却|原来|原定',phrase)):
+                    yield 'TIME-02 参考回复或正向条款中的时间与题面不一致'
+                    break
+        if name=='adjust_volume' and names.count(name)==1 and args.get('action')=='set':
+            value=args.get('value')
+            if type(value) not in (int,float):
+                continue
+            pattern=r'(?:设到|调到|设置为|设为|调至|目标(?:音量)?(?:为|是)?)\s*(\d+(?:\.\d+)?)\s*[%％]'
+            if (any(float(x)!=value for x in re.findall(pattern,t['reply'])) and not re.search(
+                    '并未|并非|不能|没有|不是|不要|未能|没能|却|原来|原定',t['reply'])):
+                yield 'ARG-10 参考回复中的设置目标与请求值不一致'
+            for branch in t.get('branches',[]):
+                if branch['id'] not in case['completion']['required_branches']:
+                    continue
+                body=branch.get('requirement','')
+                stated=re.findall(r'(?:实际|实测|有效|返回的)音量(?:必须)?(?:为|是|达到|等于)\s*(\d+(?:\.\d+)?)\s*[%％]',body)
+                if (len(stated)==1 and float(stated[0])!=value and not re.search('至少|不低于|不得|低于|不高于',body)
+                        and len(set(re.findall(r'\d+\s*[%％]',text)))==1):
+                    yield 'END-05 完成条件中的实测目标与设置值不符'
+
+
 def feedback(doc,blueprint,custom=None,*,recheck=False):
     """Validate before B sees anything. Return actionable feedback, never repair by dropping rows."""
     import lessons
@@ -194,16 +295,18 @@ def feedback(doc,blueprint,custom=None,*,recheck=False):
         idx=flatten(doc)
         if len(idx)!=len(blueprint) or len(make_grid(doc))!=len(blueprint):
             return ['轮数不匹配或编号重复，按冻结计划逐轮恢复']
-        for (k,t),plan in zip(idx.items(),blueprint,strict=True):
+        for (k,t),plan,(case,n,_) in zip(idx.items(),blueprint,iter_turns(doc),strict=True):
             if t['task']!=plan['task']:
                 problems.append(k+' 必须保持冻结任务 '+plan['task'])
             if not all(isinstance(t.get(f),str) and t[f].strip()==t[f] and t[f] for f in ('text','reply','task','difficulty')):
                 problems.append(k+' 题面、回复、任务和难度须为非空文本且无首尾空白')
             if not reason_valid(t.get('review')) and not recheck:
                 problems.append(k+' 需补充本轮合法解和反例')
+            problems.extend(k+' '+error for error in response_alignment(t))
             calls=policy(t).get('calls',[])
             if calls:
                 tools.check_calls(t,calls,lambda code,why,*args:problems.append(k+' '+code+' '+why),custom or {})
+                problems.extend(k+' '+error for error in author_alignment(case,t,n,calls))
                 linked=t.get('tool_score_groups',[])
                 for j,item in enumerate(t['points'].get('tools',[]),1):
                     positive=point(item)['yes']
@@ -219,7 +322,7 @@ def feedback(doc,blueprint,custom=None,*,recheck=False):
             if i['code']=='MAP-01' and any(reason.startswith('MAP-01') for reason in problems):
                 continue
             if i['level'] in ('error','pending') or i['code'] in {
-                    'AUTH-02','AUTH-03','BR-08','TOOL-20','TOOL-17','BR-09','DONE-06','TOOL-22','ORDER-03','DONE-07','TOOL-24','TOOL-25','REUSE-04','BR-10','MEM-15','MEM-16'}:
+                    'AUTH-02','AUTH-03','BR-08','TOOL-20','TOOL-17','BR-09','DONE-06','TOOL-22','ORDER-03','DONE-07','TOOL-24','TOOL-25','REUSE-04','BR-10','DIFF-05','MEM-15','MEM-16'}:
                 problems.append(f"{i.get('session')}/{i.get('turn')} {i['code']} {i['reason']}。{i['fix']}")
         if not problems:
             from export_platform import project,_check_projection

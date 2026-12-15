@@ -148,6 +148,56 @@ class Production(unittest.TestCase):
         self.t['tool_policy']['calls'][1]['result']={'success':True}
         self.assertIn('END-01',' '.join(feedback(self.doc,self.plan)))
 
+    def test_draft_cannot_substitute_success_or_target(self):
+        cases=[
+            ('SRC-06',lambda c,t,a:t['points']['reply'][0].pop('evidence')),
+            ('ARG-07',lambda c,t,a:a[1]['arguments'].update(expected_revision=1,reminder_id='fixed')),
+            ('ARG-08',lambda c,t,a:a[2]['arguments'].update(reminder_id='unrelated')),
+            ('ARG-09',lambda c,t,a:a[1]['arguments'].update(text='别的事项')),
+            ('TIME-02',lambda c,t,a:t.update(reply='已经改到五分钟后。')),
+            ('TIME-02',lambda c,t,a:t['points']['tools'][1].__setitem__(0,'modify_reminder 改到五分钟后。')),
+            ('GROUP-05',lambda c,t,a:t['tool_score_groups'][0].update(requirement='调整 adjust_volume 音量。')),
+            ('END-04',lambda c,t,a:c['completion'].update(required_checks=['auto_args_1'])),
+            ('DIFF-05',lambda c,t,a:t.update(normal=[0],difficulty='低'))]
+        for code,mutate in cases:
+            with self.subTest(code=code):
+                doc=deepcopy(self.doc)
+                c=doc['cases'][0]
+                t=c['turns'][0]
+                mutate(c,t,t['tool_policy']['calls'])
+                self.assertIn(code,' '.join(feedback(doc,self.plan)))
+
+    def test_readback_distinguishes_actual_from_target(self):
+        from production import author_alignment
+        calls=[dict(name='adjust_volume',arguments=dict(action='set',value=25))]
+        t=dict(points={},text='设到 25%。',reply='目标是 25%，实际读到 20%。',
+               branches=[dict(id='end',requirement='实际音量必须为 25%')])
+        case=dict(completion=dict(required_checks=[],required_branches=['end']))
+        def check():
+            return ' '.join(author_alignment(case,t,1,calls))
+        self.assertEqual(check(),'')
+        t.update(reply='设到 30% 了。')
+        t['branches'][0].update(requirement='实际音量必须为 36%')
+        self.assertIn('ARG-10',check())
+        self.assertIn('END-05',check())
+
+    def test_duplicate_credit_is_not_missing_evidence(self):
+        from semantic_memory import root_code
+        item=dict(field='checks.intent.1.positive',reason='未完成口播会被重复归责，影响独立证据评分。')
+        self.assertEqual(root_code(item),'OBS-02')
+
+    def test_spoken_constraints(self):
+        from production import response_alignment
+        t=dict(task='表演互动',text='说一句介绍，再问我一句。',
+               points=dict(reply=[['以第一人称介绍自己并提出问题。','未提问。']]))
+        self.assertEqual({x.split()[0] for x in response_alignment(t)},{'FORM-01','FORM-03'})
+        t['points']['reply'][0][0]='用角色语气介绍一句，向听众提问一句。'
+        self.assertFalse(list(response_alignment(t)))
+        t.update(task='交互控制',text='请按顺序把两句说完。')
+        self.assertIn('FORM-02',' '.join(response_alignment(t)))
+        t['points']['reply'][0][0]='两句按指定次序说完，允许自然停顿。'
+        self.assertFalse(list(response_alignment(t)))
+
     def test_projection(self):
         grid=make_grid(self.doc)
         path=main_table(self.path,grid)

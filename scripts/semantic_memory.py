@@ -18,10 +18,11 @@ SAFE = {
 def root_code(issue):
     field=str(issue.get('field','')).lower()
     reason=str(issue.get('reason',''))
-    if re.search('checks|points|判据|意图',field) and re.search('不可见|独立证据|独立证明|无法观察|无法验证|隐含过程|计算方法',reason):
-        return 'OBS-01'
-    if re.search('checks|points|判据|意图',field) and re.search('重复归责|重复扣分|同一.{0,16}归责',reason):
-        return 'OBS-02'
+    if re.search('checks|points|判据|意图',field):
+        if re.search('重复归责|重复扣分|同一.{0,16}归责',reason):
+            return 'OBS-02'
+        if re.search('不可见|独立证据|独立证明|无法观察|无法验证|隐含过程|计算方法',reason):
+            return 'OBS-01'
     if re.search('原始委托|建集要求|指定场景|偏离委托',reason):
         return 'BRIEF-01'
     if re.search('branch|condition|predicate|分支|条件',field) and re.search('唯一|恰好一条|数量阈值|匹配数',reason):
