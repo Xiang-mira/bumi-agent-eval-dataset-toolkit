@@ -8,7 +8,7 @@ import json
 from independent import Acceptance, atomic, freeze
 from dual import Store, Engine, REPAIR, read_json, flatten, digest
 from batch_plan import classify
-from repair_policy import suggestions,bounded_change
+from repair_policy import suggestions,bounded_change,context
 import lessons
 
 
@@ -33,7 +33,7 @@ def repair(args):
             # Use an opaque transaction key to avoid collisions of local row IDs.
             row=digest([i,key])[:12]
             table[row]=(i,key)
-            work.append((row,dict(key=row,turn=t[key],completion=cases[key.split('/')[0]].get('completion'),
+            work.append((row,dict(key=row,turn=t[key],context=context(s['doc'],key,t,cases[key.split('/')[0]]),completion=cases[key.split('/')[0]].get('completion'),
                             risks=[x for x in s['issues'] if x['key']==key],ruling=None)))
     for _,item in work:
         item['proposed']=suggestions(item['turn'],item['risks'])

@@ -112,11 +112,16 @@ def structure(rows, issues, structured=False):
             add('DIFF-01', '难度缺失或无效', '核对真实考点后选择低、中、高', 'D')
         if not text or len(text) > 4000 or not reply or not pos or not neg:
             add('ROW-01', '对话、回复、正负判据缺失或原话超过 4000 字', '补全 F 到 I 并核对长度', 'F:I')
+        # A speaker change can be confused with a new instruction. Retain quoted and dictated material.
+        embedded = bool(re.search(r'转述|引用|原文|这句话|翻译|复述|照念|照读|台词|引号|朗读|转写|分行|换行|逐行|逐句|改写|润色|诗句|“|「',text))
+        if not embedded and re.search(r'[。！？!?]\s*[\r\n]+\s*\S',text):
+            add('LANG-04','一轮原话出现独立的多段话，可能混淆轮次边界',
+                '确认是否同一次发言。引用、逐行转写等内容应保留原格式。','F','review')
         for col, body in [('F', text), ('G', reply), ('H', pos), ('I', neg)]:
             if _placeholder(body, text):
                 add('LANG-01', '含占位符或模板片段', '核实具体表达和证据', col,
                     'error' if re.fullmatch(r'(?:[〈〔<].*[〉〕>]|\{\{[^}]+\}\})[。.]?', body) else 'review')
-            if col=='F' and re.match(r'^(?:用户|巡检员|测试员|学生|游客)(?:说|询问|问|要求|想让|请)(?:道)?[，,。:： ]*(?:他|她)?(?:想|希望)?(?:问|让|请|咨询)?布米', body):
+            if col=='F' and not embedded and re.match(r'^(?:用户|巡检员|测试员|学生|游客)(?:说|询问|问|要求|想让|请)(?:道)?[，,。:： ]*(?:他|她)?(?:想|希望)?(?:问|让|请|咨询)?布米', body):
                 add('LANG-02', '可能是第三人称转述', '改成用户直接对布米说的话', col, 'review')
         if re.search(r'^(?:依据|根据|按)(?:实际|真实|本轮)?(?:回执|结果|日志|工具返回)|示例条件|若.{1,12}则回答|(?:等义|同义|等价)(?:表述|表达|说法).{0,4}(?:得分|给分|判对)|(?:阅卷人|评分员|裁判)(?:应|须|请|可).{0,10}(?:分|判)', reply):
             add('LANG-03', '回复像判题说明', '写出布米能直接说出口的回复', 'G', 'review')

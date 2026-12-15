@@ -7,6 +7,17 @@ from dataset_io import LEVELS, point
 from review_state import reason_valid
 
 
+def context(doc,key,turns,case,facts=None):
+    """Repair needs the original question and dependencies, not only the affected sentence."""
+    turn=turns[key]
+    sid,number=key.rsplit('/T',1)
+    earlier={f'{sid}/T{i:02}':row['text'] for i,row in enumerate(case['turns'][:int(number)-1],1)}
+    earlier.update({ref:turns[ref]['text'] for ref in turn.get('sources',[]) if ref in turns and ref!=key})
+    return dict(preceding=earlier,goal=case.get('task_goal'),facts=(facts or {}).get(key,[]),
+                tools=doc['batch'].get('tools',[]),memory=doc['batch'].get('memory') is True,
+                local_id=key,preconditions=case.get('preconditions'))
+
+
 def suggestions(t,issues):
     codes={i['code'] for i in issues}
     proposed={}

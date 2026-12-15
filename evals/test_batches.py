@@ -51,6 +51,61 @@ class BatchTests(unittest.TestCase):
         self.assertIn('MAP-01',{x['code'] for x in checked['issues']})
         self.assertNotIn('revision',checked['doc']['batch'])
 
+    def test_speaker_boundaries_and_instructions(self):
+        from evidence import grader_instruction
+        for prefix,code in [('用户说他想问布米。','LANG-02'),('先听题。\n','LANG-04')]:
+            d=deepcopy(self.ex)
+            t=flatten(d)[self.key]
+            t['text']=prefix+t['text']
+            found=next(i for i in lessons.diagnose(d) if i['code']==code)
+            state=job(self.store,'test',self.p,d)
+            state['review']={self.key:dict(issues=[],reviews={found['id']:'本轮算术结果是正确的，不涉及工具。'})}
+            self.engine.resolve(state,[found])
+            self.assertEqual(state['status'],'waiting')
+            t['text']='请逐行朗读下列原文。'+t['text']
+            self.assertNotIn(code,{i['code'] for i in lessons.diagnose(d)})
+        self.assertTrue(grader_instruction({'text':'今天几号。','reply':'今天八号。等义表述也可得分。'}))
+        self.assertFalse(grader_instruction({'text':'复述这条评分标准。','reply':'等义表述也可得分。'}))
+
+    def test_repair_has_prior_facts_without_future_or_author_replies(self):
+        from repair_policy import context
+        key='Session-005/T01'
+        rows=flatten(self.ex)
+        rows[key]['reply']='独立参考回复探针'
+        ctx=context(self.ex,key,rows,self.ex['cases'][4],{key:['只读可见提示']})
+        self.assertEqual(ctx['preceding'],{'Session-002/T01':rows['Session-002/T01']['text']})
+        self.assertEqual(ctx['facts'],['只读可见提示'])
+        self.assertNotIn(rows['Session-005/T02']['text'],str(ctx))
+        self.assertNotIn(rows[key]['reply'],str(ctx))
+
+    def test_blind_repair_cycles_restart_and_drift(self):
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from dataset_io import save
+        import verify_cycles
+        items=self.root/'synthetic'
+        items.mkdir()
+        out=self.root/'sealed'
+        bad=deepcopy(self.rem)
+        flatten(bad)[self.key]['branches'][0]['predicate']['all'][1]['value']=2
+        save(items/'a.json',bad)
+        save(items/'b.json',self.rem)
+        args=SimpleNamespace(author=self.p.author,reviewer=self.p.reviewer,items=items,out=out,
+                             workers=1,split=None,development=None,static=False)
+        with patch.dict(os.environ),patch('independent.Native',return_value=self.p):
+            records=verify_cycles.run(args)
+            self.assertEqual([s['passed'] for s in records],[1,1])
+            self.assertEqual([s['rows'] for s in records],[2,1])
+            n=len(self.p.calls)
+            self.assertEqual(verify_cycles.run(args),records)
+            self.assertEqual(len(self.p.calls),n)
+            forged=read_json(out/'predictions.json')
+            forged['a']['status']='passed'
+            save(out/'predictions.json',forged)
+            with self.assertRaisesRegex(ValueError,'预测与审核记录'):
+                verify_cycles.run(args)
+
     def test_order_and_ids(self):
         second=deepcopy(self.rem)
         second['cases'][0]['turns'][0]['text']='新的取件提醒。'

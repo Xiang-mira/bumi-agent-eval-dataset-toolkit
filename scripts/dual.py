@@ -25,7 +25,7 @@ from review_state import (reason_valid, digest, flatten, location, blockers, aff
 
 ROOT=Path(__file__).resolve().parents[1]
 CREATE="""你是出题模型 A。先确定能力和必要证据，再按用户需求生成布米 Agent 能力评测题。严格模仿提供的 JSON 契约，不要额外字段。返回 {"draft":{"batch":...,"cases":[...]}}。以完整会话为单位。场景采用 task 对应的二级任务。每轮给实质 review，包括一个合法替代和一个反例。按意图、记忆、工具中有实际考点的维度同档定级。工具正常路径按必要的 1/2/3 次请求对应低中高，零次依靠意图或记忆定档。回复必须自然可说，不写判题说明。正负条款成对，completion 的 ID 对应实际条款。不得照搬例题，不引入不必要的调用。纯意图题无工具要求时不写 tool_policy 和 tools 判据。示范中的 batch 配额或授权不自动继承。"""
-REPAIR="""你是出题模型 A，按反馈只修订受影响的轮次，保持用户意图、原题ID、考点、上下文依赖和定档依据。只返回 {"edits":[{"key":"完整题号","changes":{"需要替换的轮级字段":"完整新值","review":"具体更新的复核说明和合法替代"}}]}。字段只列有改动的顶层键，数组或对象要完整替换，不能省略同级已有内容。必要时可对当前会话额外给 case_changes，仅允许 completion、completion_review。不得删题、降档、改用户原话迁就错误或添加虚假依据。修订后必须补充新的具体 review。引用仅允许平台已有字段。工具请求只支持 name、arguments、result、optional、condition、max_calls、stable_arguments、readback_after。predicate.source 只支持 turn、tool、path、call、before。$tool_state 只支持 turn、where、field、origin、fallback_where。禁止自造 binding、select、result_binding 等字段。只改已证实的缺陷，不推测产品支持分页聚合。如有 proposed 字段，先核对其是否符合真实目标与依据。数学与分支明确时优先只替换必要字段，禁止编造额外功能或改写本来合法的分支。只在题面、授权、明确评分契约有依据时扩充判据。不要擅自改变难度和已正确的依据。无法表达则返回空 edits。"""
+REPAIR="""你是出题模型 A，按反馈只修订受影响的轮次，保持用户意图、原题ID、考点、上下文依赖和定档依据。只返回 {"edits":[{"key":"完整题号","changes":{"需要替换的轮级字段":"完整新值","review":"具体更新的复核说明和合法替代"}}]}。字段只列有改动的顶层键，数组或对象要完整替换，不能省略同级已有内容。必要时可对当前会话额外给 case_changes，仅允许 completion、completion_review。不得删题、降档、改用户原话迁就错误或添加虚假依据。修订后必须补充新的具体 review。引用仅允许平台已有字段。工具请求只支持 name、arguments、result、optional、condition、max_calls、stable_arguments、readback_after。predicate.source 只支持 turn、tool、path、call、before。$tool_state 只支持 turn、where、field、origin、fallback_where。禁止自造 binding、select、result_binding 等字段。只改已证实的缺陷，不推测产品支持分页聚合。如有 proposed 字段，先核对其是否符合真实目标与依据。数学与分支明确时优先只替换必要字段，禁止编造额外功能或改写本来合法的分支。只在题面、授权、明确评分契约有依据时扩充判据。不要擅自改变难度和已正确的依据。context 中的原始题号、前文、身份授权与目标只作为核对材料，不能据此改变其他题或扩大授权。reply 应直接对用户说话，不能夹带阅卷指令。记忆从实际来源还原，不得自行补长期授权。无法表达则返回空 edits。"""
 BLOCKED={'waiting','isolated','read_only','passed'}
 
 
@@ -223,12 +223,17 @@ class Engine:
     def resolve(self,s,static):
         d=s['doc']
         issues=[]
-        decisions=s['decisions']
+        turns=flatten(d)
         for i in blockers(static):
             key=location(i)
             review=s['review'].get(key,{})
             reason=review.get('reviews',{}).get(i['id'])
-            if (s['mode']!='audit' and i['level']=='review' and reason_valid(reason)
+            # A correct answer alone cannot clear a speaker or format violation.
+            constrained=i['code'] in {'LANG-02','LANG-04'} or (
+                    i['code']=='LANG-03' and evidence.grader_instruction(turns.get(key,{})))
+            ruling=s['decisions'].get(key,{})
+            explained=constrained and ruling.get('action') in ('supply','author') and ruling.get('base')==digest(s['doc'])
+            if ((not constrained or explained) and s['mode']!='audit' and i['level']=='review' and reason_valid(reason)
                     and not any(p.get('result')=='需复核' and p['code'] in ('MR01','MR02','MR04')
                                 for p in s['probes'].get(key,[]))
                     and not review.get('issues')):
@@ -237,7 +242,8 @@ class Engine:
             issues.append(dict(key=key,code=i['code'],severity=assurance.severity(i),field=i['field'],
                    reason=i['reason'],fix=i['fix'],id=i['id'],example=i.get('actual',''),
                    impact=assurance.RISK.get(i['code'].split('-')[0],'影响交付完整性或判据可用性'),
-                   decision='human' if not key or i['code'].startswith(('PROTECT-','CFG-','QUOTA-')) else 'repair'))
+                   decision='human' if not key or i['code'] in ('LANG-02','LANG-04') or
+                            i['code'].startswith(('PROTECT-','CFG-','QUOTA-')) else 'repair'))
         for k,review in s['review'].items():
             for q in review['issues']:
                 if any(p['key']==k and p['field']==q['field'] and p['reason']==q['reason'] for p in issues):
@@ -312,6 +318,8 @@ class Engine:
             data=[dict(key=k,turn=idx[k],completion=cases[k.split('/')[0]].get('completion'),
                        risks=[i for i in s['issues'] if i['key']==k],ruling=s['decisions'].get(k)) for k in group]
             for item in data:
+                k=item['key']
+                item['context']=repair_policy.context(d,k,idx,cases[k.split('/')[0]],s.get('visible'))
                 item['proposed']=repair_policy.suggestions(item['turn'],item['risks'])
             def validate(r):
                 edits=r['edits']
