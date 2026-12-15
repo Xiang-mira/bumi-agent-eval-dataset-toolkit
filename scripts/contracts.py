@@ -1,5 +1,6 @@
 """Per-turn design contracts and response binding. No dataset answers enter the blind view."""
 import re
+import qa_contract
 from copy import deepcopy
 
 from dataset_io import PARENT, point
@@ -8,6 +9,7 @@ from review_state import digest, reason_valid
 BIND = """ 每项结果必须逐字回传输入的 ref 和 stamp，禁止合并、遗漏或凭顺序猜题。"""
 PLAN = """ 在写题前只设计，不得提前写具体题面或参考答复。每项另给 task（一个允许的二级任务）和 anchors 数组（本轮必须体现的指定对象或场景，摘抄建集要求里的原词；无指定则为空）。列出允许的等价做法和无此能力也能通过的反例。证据必须是答复、原话、授权、上下文或允许的工具回执可验证的事实。禁止把必须猜测的心算过程作为硬性条件。"""
 REVIEW = """ 每个结果另给 quote（逐字摘录本轮用户原话中至少8个连续字符，短则全文，优先选独有的对象或数字），alignment 对象含 met 布尔值和 basis 具体对照依据。按 brief 的原始委托、分组目标、配额及冻结的 evidence_plan 核查，不将草稿自述当作要求。偏题或遗漏设 met=false。未附额外需求时按题面目标核对。另给 observations 对象，键严格等于 draft.checks 的每个键，每个值包含 source（能独立证明或反驳此判据的具体事实）、observable 布尔值、duplicate_of（重复归责时填另一判据键，否则空串）。同源日志可以证明不同事实，不能把同一次答错直接归为多项失败。只需数值时不能要求不可见的推理过程。缺证、重复或偏题要如实报告。不要在 basis 中混入其他题的算式。"""
+REVIEW += qa_contract.REVIEW
 REPAIR = """ 以 brief 和 evidence_plan 为边界，不得把题目改成另一种能力或自行放宽授权。要消除重复归责，保留原目标，改为不同的可观察检查。"""
 
 
@@ -51,6 +53,8 @@ def alignment(row,answer):
                 or not reason_valid(note.get('source')) or note.get('duplicate_of') not in ('',*checks)
                 or note['duplicate_of']==key):
             raise ValueError('考点核对需提供可观察依据和有效的重复项引用')
+    if 'clauses' in row['visible']:
+        qa_contract.validate(row,answer)
     verify_calculation(row,answer['basis'])
 
 

@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import assurance
 import contracts
+import qa_contract as qa
 import batch_plan
 import sqlite3
 import bumi
@@ -36,7 +37,7 @@ def chunks(data,n):
 
 
 def job(store,name,provider,doc=None,request='',mode='revise',columns=None,visible=None,
-        purpose='production',limit=10,turns=None,parts=None,quotas=None):
+        purpose='production',limit=10,turns=None,parts=None,quotas=None,tool_contract=None,sheet_issues=None):
     if purpose not in ('production','development','holdout','demo') or mode not in ('create','revise','audit'):
         raise ValueError('任务用途或模式无效')
     if mode=='audit' and columns:
@@ -63,7 +64,12 @@ def job(store,name,provider,doc=None,request='',mode='revise',columns=None,visib
         make_grid(doc)
         if len(flatten(doc))!=sum(len(c['turns']) for c in doc['cases']):
             raise ValueError('原始编号不唯一，请先核对题稿')
-    frozen=dict(provider='custom' if getattr(provider,'external',False) else 'native',
+    if sheet_issues is not None and mode!='audit':
+        raise ValueError('Excel 直接导入仅支持只读审校')
+    custom=qa.profile(tool_contract)
+    if custom and doc and doc['batch'].get('revision') not in (qa.REV,qa.REV[:7]):
+        raise ValueError('题稿版本和工具契约版本无法对齐')
+    frozen=dict(tool_contract=custom,sheet_issues=sheet_issues,provider='custom' if getattr(provider,'external',False) else 'native',
                 rules=store.rules() if purpose=='production' else [],tips=store.tips() if purpose=='production' else [],
                 author=provider.author,reviewer=provider.reviewer,
                 protocol=protocol())
@@ -76,7 +82,7 @@ def job(store,name,provider,doc=None,request='',mode='revise',columns=None,visib
 
 
 def protocol():
-    resources=['scripts/contracts.py','scripts/quality_store.py','scripts/semantic_memory.py','scripts/lessons.py','scripts/dual.py','scripts/repair_policy.py','scripts/native_session.py','scripts/evidence.py','scripts/assurance.py','scripts/design_checks.py',
+    resources=['scripts/bumi.py','scripts/dataset_io.py','scripts/qa_contract.py','scripts/contracts.py','scripts/quality_store.py','scripts/semantic_memory.py','scripts/lessons.py','scripts/dual.py','scripts/repair_policy.py','scripts/native_session.py','scripts/evidence.py','scripts/assurance.py','scripts/design_checks.py',
                'scripts/check_dependencies.py','scripts/check_structure.py','scripts/rulebook.py',
                'scripts/batch_plan.py','references/tools.md','references/scoring.md']
     return digest({k:hashlib.sha256((ROOT/k).read_bytes().replace(b'\r\n',b'\n')).hexdigest() for k in resources})
@@ -118,6 +124,9 @@ class Engine:
         def validate(obj):
             ordered=contracts.order(rows,obj['items'])
             result=parse({'items':ordered},len(rows))
+            if role=='blind':
+                for r,a in zip(rows,result,strict=True):
+                    qa.targets(r,a)
             if role=='review':
                 for r,a in zip(rows,result,strict=True):
                     contracts.alignment(r,a)
@@ -171,7 +180,7 @@ class Engine:
             instructions=dict(request=s['request'],part=part,group=index,groups=len(plan),turns=volume,
                  blueprint=blueprint,quotas=s.get('quotas'),
                  environment=context,previous=[t['text'] for x in parts[-2:] for t in flatten(x).values()][-16:],
-                 examples=examples,tasks=PARENT,tips=selected,tools=evidence.tool_contract())
+                 examples=examples,tasks=PARENT,tips=selected,tools=evidence.tool_contract(),deployment=s['frozen'].get('tool_contract'),baseline=qa.FACTS)
             output=self.invoke(s,'author',CREATE+' 按冻结的 blueprint 顺序逐轮构题，不得改变指定场景、考点或必需证据。只要求数值时允许等价方法，不能用心算步骤作为硬判据。若意图与回复共用最终答案，意图只查明确答非所问等独立错误，数值或格式错误只计一次。每个分组包含完整会话与来源。严格使用本组 turns 数量，分组内从 Session-001 开始。若有 environment 请原样沿用其中所有批次前提。',instructions,valid)
             # Only a fresh draft can inherit the local import contract. Preserve the raw model receipt.
             output=deepcopy(output)
@@ -211,9 +220,10 @@ class Engine:
 
     def inspect(self,s):
         d=s['doc']
-        details=evidence.bundles(d)
+        details=evidence.bundles(d,s['frozen'].get('tool_contract'))
         limit=s['limit']
         keys=list(details)
+        position={k:n for n,k in enumerate(keys)}
         if len(keys)!=s['target']:
             raise ValueError('实际数量与目标数量不一致')
         plans={}
@@ -246,7 +256,9 @@ class Engine:
             raise Unavailable('盲审回执没有覆盖所有轮次')
         s['seals']=seals
         self.store.save(s,'盲审封存',dict(hash=digest(seals)))
-        static=lessons.diagnose(d)
+        static=s['frozen'].get('sheet_issues')
+        if static is None:
+            static=lessons.diagnose(d)
         facts=defaultdict(list)
         for issue in blockers(static):
             facts[location(issue)].append(issue)
@@ -259,9 +271,9 @@ class Engine:
             data=[]
             for k in group:
                 t=details[k]['turn']
-                data.append(dict(key=k,visible=views[k],blind=seals[k]['value'],draft=details[k],
+                data.append(dict(key=k,**qa.records(views[k],seals[k]['value'],details[k]),
                     brief=s['briefs'].get(k) or ({'request':s['request']} if s['request'] else None),
-                    evidence_plan=plans.get(k),sources={q:details[q]['turn']['text'] for q in t.get('sources',[]) if q in details},
+                    evidence_plan=plans.get(k),sources={q:details[q]['turn']['text'] for q in t.get('sources',[]) if q in position and position[q]<position[k]},
                     risks=facts[k],probes=probes[k],ruling=s['decisions'].get(k),
                     tips=contracts.select_tips(s['frozen']['tips'],{t['task']},t['text'])))
             result=self.items(s,'review',evidence.REVIEW+contracts.REVIEW,data,evidence.parse_review)
@@ -290,7 +302,7 @@ class Engine:
                 if fields!={'difficulty','review'}:
                     continue
                 review=s['review'].get(k,{})
-                if (review.get('issues')!=[] or
+                if (any(q['category']!='advice' for q in review.get('issues',[])) or
                     not all(reason_valid(review.get(f)) for f in ('basis','fair','counterexample'))):
                     continue
                 note='。'.join(review[f].rstrip('。') for f in ('basis','fair','counterexample'))+'。'
@@ -314,7 +326,7 @@ class Engine:
             if ((not constrained or explained) and s['mode']!='audit' and i['level']=='review' and reason_valid(reason)
                     and not any(p.get('result')=='需复核' and p['code'] in ('MR01','MR02','MR04')
                                 for p in s['probes'].get(key,[]))
-                    and not review.get('issues')):
+                    and not any(q.get('category')!='advice' for q in review.get('issues',[]))):
                 d['batch'].setdefault('resolutions',{})[i['id']]=reason
                 continue
             issues.append(dict(key=key,code=i['code'],severity=assurance.severity(i),field=i['field'],
@@ -327,6 +339,16 @@ class Engine:
                 if any(p['key']==k and p['field']==q['field'] and p['reason']==q['reason'] for p in issues):
                     continue
                 issues.append(dict(q,key=k,code='SEM-01',id=digest([k,q])[:24],impact=q['reason']))
+        catalog=evidence.bundles(d,s['frozen'].get('tool_contract'))
+        for k,review in s['review'].items():
+            if k not in s['seals']:
+                issues.append(qa.finding(k,'REQ-03','requirements','缺少盲审封存，无法核对要求。',
+                                         '本轮没有独立要求清单','完成独立盲审并重新核验。','missing'))
+                continue
+            seal=s['seals'][k]
+            initial=seal.get('value',seal)
+            view=dict(user=turns[k]['text'],clauses=qa.clauses(turns[k]['text']))
+            issues.extend(qa.gaps(k,view,initial,review,catalog[k]))
         recorded={(q['key'],q['code'],q['field']) for q in issues}
         for k,t in turns.items():
             checks=contracts.issues(k,t,s['review'].get(k,{}),s.get('briefs',{}).get(k) or s['request'],
@@ -344,12 +366,17 @@ class Engine:
                         fix='核对该变化是否适用于本题，确认触发条件。',example=p['evidence'],impact=p['invariant']))
         from rulebook import check_rules
         issues+=check_rules(s['doc'],s['frozen']['rules'])
+        if s['frozen'].get('sheet_issues') is not None:
+            for q in issues:
+                if q['code']=='DIFF-02':
+                    q['contract_note']='仅按 Skill 定档规则提示。请对照题库自身评分准则，不能直接认定题目错误。'
+        issues,s['advice']=qa.route(issues,s['review'],catalog,{v['id']:v['level'] for v in blockers(static)})
         issues=semantic_memory.merge_findings(issues)
         # A semantic correction is not a style waiver. Do not silently repair facts the author cannot know.
         protected=set(d['batch'].get('protect',[]))
         for isolated in s.get('isolated',[]):
             if not any(i['key']==isolated for i in issues):
-                issues.append(dict(key=isolated,code='C2-01',id=digest(['isolated',isolated])[:24],
+                issues.append(dict(key=isolated,code='C2-01',category='dispute',id=digest(['isolated',isolated])[:24],
                     reason='尚未解除人工隔离',example='',decision='human',severity='P1',field='本次裁决',
                     fix='补充依据并重新核对。',impact='未处理的人工隔离不得自动发放'))
         for i in issues:
@@ -402,6 +429,9 @@ class Engine:
                 k=item['key']
                 item['brief']=s.get('briefs',{}).get(k) or s['request']
                 item['evidence_plan']=s['plans'].get(k)
+                item['contract']=qa.contract(d['batch'],cases[k.split('/')[0]],idx[k],s['frozen'].get('tool_contract'))
+                item['coverage']=s['review'].get(k,{}).get('coverage',{})
+                item['requirements']=s['seals'].get(k,{}).get('value',{}).get('requirements',{})
                 item['context']=repair_policy.context(d,k,idx,cases[k.split('/')[0]],s.get('visible'))
                 item['proposed']=repair_policy.suggestions(item['turn'],item['risks'])
             data=contracts.bind(data,[s['id'],s['cycle'],digest(data)],'repair')
@@ -492,7 +522,7 @@ class Engine:
                 changes.append(dict(key=a['sample_id'],before=prev,after=updated))
         s['revisions'].append(dict(changes=changes,prior=before,reasons=s['issues'],linked=sorted(linked)))
         s.update(changed=sorted(set(s['changed'])|changed),doc=edited,cycle=s['cycle']+1,
-                 status='pending',stalled=sorted(stalled),seals={},review={},issues=[],plans={})
+                 status='pending',stalled=sorted(stalled),seals={},review={},issues=[],advice=[],plans={})
         self.store.save(s,'修订并撤销过期复核',dict(diff=changes,linked=sorted(linked)))
 
     def run(self,k):
@@ -551,7 +581,7 @@ def _adjudicate(store,k,version,key,action,reason):
         restored=revision['prior']
         remaining={k for k,t in flatten(restored).items() if t!=flatten(s['source'])[k]}
         s.update(doc=restored,status='pending',cycle=s['cycle']+1,changed=sorted(remaining),
-                 issues=[],seals={},review={},learned=None,decisions={},plans={})
+                 issues=[],advice=[],seals={},review={},learned=None,decisions={},plans={})
         return store.save(s,'撤销并撤回相关经验',dict(reason=reason),retract=retract)
     if s['status'] not in ('waiting','isolated') or action not in (
             'author','reviewer','custom','regenerate','isolate','supply'):
@@ -584,6 +614,7 @@ def snapshot(store,k):
     s=store.get(k)
     h=store.history(k)
     idx=flatten(s['doc']) if s['doc'] else {}
+    current_protocol=s['frozen']['protocol']==protocol()
     mapping=defaultdict(int)
     for t in idx.values():
         mapping[t['task']]+=1
@@ -591,6 +622,11 @@ def snapshot(store,k):
                 purpose=s['purpose'],cycle=s['cycle'],history=h,issues=s['issues'],
                 summary=batch_plan.summary(s['doc'],s['issues'],s['changed']) if s['doc'] else {},
                 sample=s.get('sample'),coverage=mapping,target=s['target'],turns=len(idx),changed=s['changed'],
+                advice=s.get('advice',[]),categories=qa.CATEGORIES,
+                requirement_map={k:qa.targets(dict(clauses=qa.clauses(idx[k]['text'])),seal.get('value',seal))
+                                 for k,seal in s['seals'].items() if current_protocol and k in idx
+                                 and 'requirements' in seal.get('value',seal)},
+                contracts={key:item['contract'] for key,item in evidence.bundles(s['doc'],s['frozen'].get('tool_contract')).items()} if s['doc'] and current_protocol else {},
                 rows=idx,blind=s['seals'],plans=s['plans'],briefs=s.get('briefs',{}),request=s['request'],review=s['review'],decisions=s['decisions'],
                 receipts=store.receipts(k),probes=s.get('probes',{}),error=s.get('error',''),
                 models=[s['frozen']['author'],s['frozen']['reviewer']],undo=bool(s['revisions']))
@@ -648,6 +684,24 @@ def deliver(store,k,out,repo=None):
     return s['status']
 
 
+def audit_sheet(path,revision=None,custom=None):
+    rows=bumi.read_grid(path)
+    issues=[]
+    bumi.check(None,rows,issues)
+    if any(i['code'] in ('ID-01','ID-02') for i in issues):
+        raise ValueError('请先核对会话及轮次编号，避免回执错位')
+    doc=bumi.extract(rows)
+    if [bumi.key(r) for _,r in rows]!=list(flatten(doc)):
+        raise ValueError('提取后的题号与原表不一致')
+    if revision:
+        if revision not in (qa.REV,qa.REV[:7]):
+            raise ValueError('未确认的工具基线版本')
+        doc['batch']['revision']=revision
+    if custom:
+        qa.profile(custom)  # A deployment description does not grant a session permission.
+    return doc,issues
+
+
 def cli():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--root',required=True,type=Path)
@@ -664,6 +718,8 @@ def cli():
     init.add_argument('--plan',type=Path)
     init.add_argument('--quotas',type=Path)
     init.add_argument('--columns')
+    init.add_argument('--revision',help='仅用于 Excel 只读核对，明确指定平台基线')
+    init.add_argument('--tool-contract',type=Path)
     init.add_argument('--visible',type=Path)
     init.add_argument('--purpose',choices=['production','demo','development'],default='production')
     init.add_argument('--limit',type=int,default=10)
@@ -684,16 +740,24 @@ def cli():
     args=p.parse_args()
     st=Store(args.root,args.project)
     if args.cmd=='start':
-        s=job(st,args.name,Native(args.author,args.reviewer),read_json(args.draft) if args.draft else None,
+        custom=read_json(args.tool_contract) if args.tool_contract else None
+        sheet=None
+        if args.draft and args.draft.suffix.lower() in ('.xlsx','.xlsm'):
+            doc,sheet=audit_sheet(args.draft,args.revision,custom)
+        else:
+            if args.revision:
+                raise ValueError('结构化稿件请沿用批次版本')
+            doc=read_json(args.draft) if args.draft else None
+        s=job(st,args.name,Native(args.author,args.reviewer),doc,
               args.request,args.mode,args.columns,read_json(args.visible) if args.visible else None,
               args.purpose,args.limit,args.turns,read_json(args.plan) if args.plan else None,
-              read_json(args.quotas) if args.quotas else None)
+              read_json(args.quotas) if args.quotas else None,custom,sheet)
         result={'id':s['id'],'status':s['status']}
     elif args.cmd=='run':
         s=st.get(args.job)
         provider=Native(s['frozen']['author'],s['frozen']['reviewer'],args.timeout)
         s=Engine(st,provider).run(args.job)
-        result=dict(id=args.job,status=s['status'],cycle=s['cycle'],issues=s['issues'])
+        result=dict(id=args.job,status=s['status'],cycle=s['cycle'],issues=s['issues'],advice=s.get('advice',[]))
     elif args.cmd=='list':
         result=st.list_jobs()
     elif args.cmd=='show':

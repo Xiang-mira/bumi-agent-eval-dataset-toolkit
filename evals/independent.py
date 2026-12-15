@@ -19,7 +19,7 @@ from dataset_io import read_json,save
 from dual import Engine, job, Store, Native
 from review_state import digest,flatten,location,blockers
 from assurance import severity
-import evidence,lessons,contracts
+import evidence,lessons,contracts,qa_contract as qa
 
 
 def freeze():
@@ -151,6 +151,8 @@ class Acceptance:
             else:
                 ordered=contracts.order(payload,output['items'])
                 items=fn(dict(items=ordered),len(rows))
+                if role=='blind':
+                    for entry,a in zip(payload,items,strict=True):qa.targets(entry,a)
                 if role=='review':
                     for entry,a in zip(payload,items,strict=True):
                         contracts.alignment(entry,a)
@@ -193,20 +195,21 @@ class Acceptance:
         blind={}
         for items in levels.values():
             blind.update(self.run_phase('blind',evidence.BLIND,sorted(items.items()),
-                         lambda x,n:evidence.validate_items(x,n,['expect','alternative','unknown']),28,35000))
+                         lambda x,n:evidence.validate_items(x,n,['expect','alternative','unknown']),12,35000))
         atomic(self.out/'seals.json',{k:digest([unique[k],v]) for k,v in blind.items()})
         from assurance import probes,contrast
         for i,d in self.docs.items():
             index=evidence.bundles(d)
+            position={k:n for n,k in enumerate(index)}
             for k,t in index.items():
                 view=maps[i,k]
                 row=t['turn']
-                records[i,k]=dict(key=k,visible=unique[view],blind=blind[view],draft=t,
-                    brief=None,evidence_plan=None,sources={q:index[q]['turn']['text'] for q in row.get('sources',[]) if q in index},
+                records[i,k]=dict(key=k,**qa.records(unique[view],blind[view],t),
+                    brief=None,evidence_plan=None,sources={q:index[q]['turn']['text'] for q in row.get('sources',[]) if q in position and position[q]<position[k]},
                     risks=[a for a in blockers(static[i]) if location(a)==k],
                     probes=probes(row,int(k.rsplit('T',1)[1]))+list(contrast(row)),ruling=None,tips=[])
         checks=self.run_phase('review',evidence.REVIEW,sorted(records.items(),key=lambda x:digest(x[0])),
-                                evidence.parse_review,22,55000)
+                                evidence.parse_review,8,50000)
         result={}
         store=Store(self.out/'isolated','holdout')
         engine=Engine(store,self.provider)
@@ -218,7 +221,7 @@ class Acceptance:
             if i in self.prior:
                 s['revisions']=[self.prior[i]]
             engine.resolve(s,static[i])
-            result[i]=dict(status=s['status'],issues=s['issues'],job=s['id'])
+            result[i]=dict(status=s['status'],issues=s['issues'],advice=s.get('advice',[]),job=s['id'])
         if store.tips() or store.rules(False) or freeze()!=self.fingerprint:
             raise ValueError('冻结状态发生变化')
         atomic(self.out/'predictions.json',result)

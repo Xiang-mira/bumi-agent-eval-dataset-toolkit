@@ -47,7 +47,9 @@ function qaChanges(entry){
 }
 function qualityRender() {
   const r=qualityState,j=r.current;
+  const kinds=j.categories||{}, notes=j.advice||[], allFindings=[...j.issues,...notes];
   let keys=[...new Set([...j.issues.map(i=>i.key),...Object.keys(j.rows)])];
+  if(Object.hasOwn(kinds,qualityFilter)) keys=keys.filter(k=>allFindings.some(q=>q.key===k&&q.category===qualityFilter));
   if (qualityFilter==='issues') keys=keys.filter(k=>j.issues.some(i=>i.key===k));
   if (qualityFilter==='changed') keys=keys.filter(k=>j.changed.includes(k));
   if(qualityFilter==='isolated') keys=keys.filter(k=>j.isolated.includes(k));
@@ -84,6 +86,7 @@ function qualityRender() {
     <div class="apart"><div><span class="qaOver">双模型任务　/　${e(({production:'正式项目',demo:'演示',development:'开发验证',holdout:'独立验收'})[j.purpose])}</span><h1>${e(j.title)}</h1></div>
     <div class="actions"><select aria-label="切换批次" id="qaJob">${r.jobs.map(x=>opt(x.id,j.id,x.title+' · '+x.id.slice(0,6))).join('')}</select>${qaBtn('refresh','刷新')}</div></div>
     <div class="qaCounters">${[['当前状态',status],['本批轮数 / 目标',j.turns+' / '+(j.target??'待定')],['有问题的轮次',num],['修订涉及',j.changed.length+' 轮'],['问题记录',j.issues.length+' 项']].map(([label,v])=>`<div>${e(label)}<strong>${e(v)}</strong></div>`).join('')}</div>
+    <div class="qaSummary">${Object.entries(kinds).map(([c,n])=>e(n)+' '+allFindings.filter(x=>x.category===c).length+' 项').join('　')}　优化建议不阻断交付</div>
     <div class="qaSummary">${e(j.models.join('　/　'))}　·　版本 ${j.version}　·　${e(Object.entries(j.coverage).map(([x,n])=>x+' '+n).join('　'))}</div>
     <div class="qaSummary">已整批核准 ${active} 轮　·　当前隔离 ${j.isolated.length} 项　·　历史隔离 ${actions('isolate')} 项　·　申请重出 ${actions('regenerate')} 轮</div>
     <div class="qaSummary">本批规则　${e(rules)}　·　实现版本 ${e(j.protocol.slice(0,12))}</div>
@@ -94,14 +97,14 @@ function qualityRender() {
     ${canRun?`<div class="actions">${r.native?qaBtn('resume','继续原生任务','primary'):'等待原生任务继续处理。使用相同项目执行 dual.py run '+e(j.id)}<span>裁决保存后仍需复检。</span></div>`:''}
   </section>
   <div class="qaGrid"><aside class="card qaBlock">
-    <h3>逐题核对</h3><select id="qaFilter" aria-label="筛选轮次">${[['','全部轮次'],['issues','有问题'],['changed','已修订'],['human','需人工判断'],['isolated','当前隔离']].map(([v,n])=>opt(v,qualityFilter,n)).join('')}</select>
+    <h3>逐题核对</h3><select id="qaFilter" aria-label="筛选轮次">${[['','全部轮次'],['issues','有问题'],...Object.entries(kinds),['changed','已修订'],['human','需人工判断'],['isolated','当前隔离']].map(([v,n])=>opt(v,qualityFilter,n)).join('')}</select>
     <select id="qaScene" aria-label="筛选场景">${opt('',qualityScene,'全部场景')}${opts([...new Set(Object.values(j.scope))],qualityScene)}</select>
     <div class="qaKeys">${keys.map(x=>qaBtn('key',(x||'批次问题')+(j.issues.some(y=>y.key===x)?' · 待查':''),x===k?'primary':'line',x)).join('')||'没有匹配项'}</div></aside>
     <section class="card qaBlock"><div class="qaOver">${e(k||'批次')}　/　${e(row.task||'工作记录')}</div>
     <h2>${e(row.text||(k===''?'查看批次任务':'当前筛选没有对应题目'))}</h2>
     ${k?qaInfo('可见上下文与会话目标',evidence):''}
     ${impact.length?'<p>同会话及直接关联轮次</p><div class="actions">'+impact.map(x=>qaBtn('related',x,'line',x)).join('')+'</div>':''}
-    ${risks.map(q=>`<div class="qaCall"><strong>${e(q.severity+' · '+q.code+' · '+q.field)}</strong><p>${e(q.reason)}</p>${q.impact!==q.reason?('影响　'+e(q.impact)+'<br>'):''}反例或实值　${e(typeof q.example==='string'?q.example:JSON.stringify(q.example))}<br>建议　${e(q.fix)}</div>`).join('')}
+    ${[...risks,...notes.filter(q=>q.key===k)].map(q=>`<div class="qaCall"><strong>${e((kinds[q.category]||'原记录')+' · '+q.severity+' · '+q.code+' · '+q.field)}</strong><p>${e(q.reason)}</p>${q.contract_note?'<p>'+e(q.contract_note)+'</p>':''}${q.impact!==q.reason?('影响　'+e(q.impact)+'<br>'):''}反例或实值　${e(typeof q.example==='string'?q.example:JSON.stringify(q.example))}<br>建议　${e(q.fix)}</div>`).join('')}
     <div class="qaPair"><div><h3>A　出题依据</h3>${e(a.claim||row.review||'暂无设计')}<p>${e(a.evidence)}</p>${e(a.alternative)}</div>
     <div><h3>B　质检依据</h3>${e(j.blind[k]?.value?.expect||'尚未封存')}<p>${e(b.counterexample)}</p>${e(b.fair)}<p>${e(b.basis)}</p></div></div>
     ${reason}
@@ -112,8 +115,14 @@ function qualityRender() {
     ${j.briefs?.[k]||j.request?qaInfo('原始建集要求与分组目标',j.briefs?.[k]||j.request):''}
     ${a.claim?qaInfo(j.mode==='create'?'出题前冻结的考点和证据':'本轮能力与证据',a):''}
     ${b.alignment?'<p class="qaHint"><b>需求对照 · '+(b.alignment.met?'符合':'待处理')+'</b>　'+e(b.alignment.basis)+'</p>':''}
+    ${j.contracts?.[k]?qaInfo('工具契约、版本与权限',j.contracts[k]):''}
+    ${b.coverage?'<details><summary>原话要求与判据对应（'+Object.keys(b.coverage).length+'）</summary>'+Object.entries(b.coverage).map(([id,v])=>{
+        const g=j.requirement_map?.[k]?.[id];
+        const status={covered:'有对应项',gap:'遗漏或冲突',missing:'缺少材料',dispute:'业务争议'};
+        return '<div class="qaHint"><b>'+e(id)+'　「'+e(g?.quote)+'」 '+e(g?.goal)+'　'+e(status[v.status])+'</b><p>'+e(v.behavior)+'</p>'+e(v.checks.join('、')||'没有对应判据')+'　'+e(v.basis)+'</div>';
+    }).join('')+'</details>':''}
     ${b.observations?'<details><summary>逐条证据与重复归责检查</summary>'+Object.entries(b.observations).map(([id,o])=>
-        '<div class="qaHint"><b>'+e(id)+' · '+(o.observable?'可观察':'缺少独立证据')+'</b>　'+e(o.source)+(o.duplicate_of?'　与 '+e(o.duplicate_of)+' 重复':'')+'</div>').join('')+'</details>':''}
+        '<div class="qaHint"><b>'+e(id)+' · '+(o.observable?'可观察':o.missing?'待补材料':'不可独立判断')+'</b>　'+e(o.source)+(o.duplicate_of?'　与 '+e(o.duplicate_of)+' 重复':'')+'</div>').join('')+'</details>':''}
     ${risks.some(v=>v.corroboration)?qaInfo('同一问题的其他发现依据',risks.flatMap(v=>v.corroboration||[])):''}
     ${qaInfo('完整题稿与判据',row)}${qaInfo('独立初审与反例',j.blind[k])}${qaInfo('条件变换',j.probes[k])}</section></div>
   <div class="qaBlock card"><div class="apart"><h2>修订与复检</h2>

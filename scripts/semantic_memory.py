@@ -20,7 +20,7 @@ def root_code(issue):
     reason=str(issue.get('reason',''))
     if re.search('checks|points|判据|意图',field) and re.search('不可见|独立证据|独立证明|无法观察|无法验证|隐含过程|计算方法',reason):
         return 'OBS-01'
-    if re.search('checks|points|判据|意图',field) and re.search('重复归责|重复扣分',reason):
+    if re.search('checks|points|判据|意图',field) and re.search('重复归责|重复扣分|同一.{0,16}归责',reason):
         return 'OBS-02'
     if re.search('原始委托|建集要求|指定场景|偏离委托',reason):
         return 'BRIEF-01'
@@ -47,7 +47,8 @@ def merge_findings(issues):
         code=root_code(q) if q['code']=='SEM-01' else None
         matches=static.get((q['key'],code),[])
         if code in ('OBS-01','OBS-02'):
-            matches=[x for x in matches if x['field'] in q['field']]
+            matches=[x for x in matches if re.search(r'(?<![a-zA-Z0-9_])'+re.escape(x['field'])+r'(?![a-zA-Z0-9_])',q['field'])]
+        matches=[m for m in matches if m.get('category')==q.get('category')]
         if len(matches)!=1:
             result.append(q)
             continue
@@ -88,7 +89,7 @@ def distill(state,existing):
     for rev in state['revisions']:
         for issue in rev['reasons']:
             k=issue['key']
-            if (issue['code']!='SEM-01' or k not in before or k not in after
+            if (issue.get('category','defect')!='defect' or issue['code']!='SEM-01' or k not in before or k not in after
                     or same_question(before[k],after[k]) or not any(x['key']==k for x in rev['changes'])):
                 continue
             if (after[k]['task'],root_code(issue)) in used:

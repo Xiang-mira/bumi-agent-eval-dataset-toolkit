@@ -68,7 +68,14 @@ class Fixture:
         if 'items' in result:
             for source,reply in zip(data,result['items'],strict=True):
                 reply.update(ref=source['ref'],stamp=source['stamp'])
+                if role=='blind':
+                    reply['requirements']={k:[dict(kind='condition',goal='核实本轮要求及限制')] for k in source['clauses']}
                 if role=='review':
+                    for defect in reply['issues']:
+                        defect['category']='dispute'
+                    refs=list(source['draft']['checks']) or list(source['draft']['controls'])
+                    reply['coverage']={k:dict(status='covered' if refs else 'missing',checks=refs[:1],
+                        behavior='按实际授权执行相应操作',basis='用本轮对应的依据核对要求') for k in source['targets']}
                     reply.update(quote=source['visible']['user'][:32],
                         alignment=dict(met=True,basis='已逐项对照用户要求和当前题面。'),
                         observations={name:dict(observable=True,source='检查本轮对应事实和指定限制。',duplicate_of='')
