@@ -326,6 +326,20 @@ def _check_evidence(entries, history, n, err):
                     '只能引用本会话当前或更早的工具及其明确字段，核查调用边界', 'evidence', actual=ref)
 
 
+def _ordered_pairs(text):
+    # Compare two explicit items only. A three-step procedure is not a binary choice.
+    pairs=set()
+    for sentence in re.split('[。！？；\n]',text):
+        if len(re.findall('再|然后|最后|接着',sentence))!=1:
+            continue
+        match=re.search(r'先([^，、。；！？\s]{2,16})[，、\s]*(?:再|然后)([^，、。；！？\s]{2,16})',sentence)
+        if match:
+            pair=tuple(re.sub(r'^(?:经过|检查|过|去|看|到|核对)(?=.{2,})','',x) for x in match.groups())
+            if pair[0]!=pair[1]:
+                pairs.add(pair)
+    return pairs
+
+
 def _check_memory(row, cfg, seen, refs, previous, evidence, err, previous_points=()):
     if len(set(refs)) != len(refs):
         err('REF-05', '重复关联同一来源', '按唯一来源轮列出引用', 'sources')
@@ -360,7 +374,14 @@ def _check_memory(row, cfg, seen, refs, previous, evidence, err, previous_points
         if leak:
             err('MEM-09', '题面与来源及示范回复包含相同片段',
                 '确认这段是必要的提问对象还是待召回的答案，若为答案请移出问题', 'F', 'review', leak)
+    ordered=_ordered_pairs(row[6])
     for origin, body in previous:
+        if (re.search('例外|临时|仅限|只给这场',body) and
+                any((b,a) in _ordered_pairs(body) and any(a in fact and b in fact for fact in originals)
+                    for a,b in ordered)):
+            err('MEM-20','仅反转本会话两项临时顺序即可命中长期答案',
+                '改用无法反推的独立事实，或固定临时安排并改变长期答案做成对核验','K','review',origin)
+            break
         leak = _possible_leak(body, row[6], positive, originals)
         if leak:
             err('MEM-10', '本会话前文或业务记录已出现可能的记忆答案',

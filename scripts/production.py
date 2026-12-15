@@ -7,7 +7,7 @@ from dataset_io import HEAD, DIM, CTX, LEVELS, TOOLS, make_grid, point, iter_tur
 from review_state import flatten, reason_valid
 import tool_contracts as tools
 
-AUTHOR = """ 只返回 {"draft":{"batch":...,"cases":[...]}}。batch.schema="v3"，batch.revision="51139b7" 为平台版本，agent_revision 仅用于查参数，不得填入底稿。看图识物须通过当轮视觉工具取得输入，case.preconditions 仅支持 memoryContains 文本数组。跨会话题同时引用本会话和其他会话时，混合证据项显式用 {"yes":"…","no":"…","contextScope":"both"}。每轮按已冻结的顺序、任务、原意和配额完成，不复制示例。review 给出合法替代和能暴露错误的反例。逐个对应用户明确提出的数量、语序、角色、比较对象与禁止动作。数量按可观察的交付核对，不能靠标点机械分句。除非用户指定，不加人称、措辞、解释步骤等要求。意图只判独立决策，不能把未完成的回复再扣一次。模型只填底稿字段，16列由程序生成。仅回复题用 basis.reply=[难度,具体关键判断]，只给真正独立的意图、记忆项各自同格式 basis。工具不写 basis.tools。不同维度难度不同时用 primary 指定一个真实主考点(intent/context_memory/tools/reply)，整轮据它定档。正常路径 1/2/3 次工具对应工具低中高，另行统计。普通承接不打记忆标签。只有记忆管理、记忆检索有 context_memory，必须有对应的 context 和早于本轮的 sources、证据。新会话 T01 不得标同一会话或引用自身。不能把当前直接给出的答案当成召回。跨会话准备身份、记忆授权和送达顺序。
+AUTHOR = """ 只返回 {"draft":{"batch":...,"cases":[...]}}。batch.schema="v3"，batch.revision="51139b7" 为平台版本，agent_revision 仅用于查参数，不得填入底稿。看图识物须通过当轮视觉工具取得输入，case.preconditions 仅支持 memoryContains 文本数组。跨会话题同时引用本会话和其他会话时，混合证据项显式用 {"yes":"…","no":"…","contextScope":"both"}。每轮按已冻结的顺序、任务、原意和配额完成，不复制示例。review 给出合法替代和能暴露错误的反例。逐个对应用户明确提出的数量、语序、角色、比较对象与禁止动作。数量按可观察的交付核对，不能靠标点机械分句。除非用户指定，不加人称、措辞、解释步骤等要求。意图只判独立决策，不能把未完成的回复再扣一次。模型只填底稿字段，16列由程序生成。仅回复题用 basis.reply=[难度,具体关键判断]，只给真正独立的意图、记忆项各自同格式 basis。工具不写 basis.tools。不同维度难度不同时用 primary 指定一个真实主考点(intent/context_memory/tools/reply)，整轮据它定档。正常路径 1/2/3 次工具对应工具低中高，另行统计。普通承接不打记忆标签。只有记忆管理、记忆检索有 context_memory，必须有对应的 context 和早于本轮的 sources、证据。新会话 T01 不得标同一会话或引用自身。不能把当前直接给出的答案当成召回。跨会话准备身份、记忆授权和送达顺序。临时例外明确开始和失效边界，长期答案不可仅靠反转当前两项顺序推得。区分明确要求保存和仅允许环境保存。时间属于硬约束时须有可比较的事件证据。
 工具按 parameter_catalog 的真实参数和验收证据。只允许 batch.tools 内入口；web_search 还需 case.allow_web_search=true。不能让模型调 set_output_light。每个工具正项写明真实工具名及关键参数。多条工具判据须逐条 tool_score_groups 关联真实请求下标和来源行。需要工具结果的回复用 evidence 按当前轮、工具、真实字段或 paths=["$"] 绑定，同名调用用 call=0、1 等或 "last" 区分。条件动作必须用 condition 指向以实际前置结果取证的分支，normal 为成功基准路径的调用下标，必要顺序 rules.orderedTools=true。视觉和检索题要对答分点绑定当轮结果，并核对来源是否能证明结论。写入和状态目标还需独立的结果分支和完成证据，不把调用当成功。readback_after 只能用于提醒写后 get_reminders。completion 的 verification_turns 默认空，仅用于带非空 result 的无条件必调提醒或时钟查询。动态动作枚举和非空 cues 必须有操作者提供的 deployment 授权，不能猜动作名或可用灯效。每条写入成功需有对应回执的完成分支。严禁照抄示例的工具或权限。若有 rejection，按其中的错误返回完整修正版，不改变需求和考点、不能删题、降难或通过删除失败路径规避。"""
 
 def guide():
@@ -322,7 +322,7 @@ def feedback(doc,blueprint,custom=None,*,recheck=False):
             if i['code']=='MAP-01' and any(reason.startswith('MAP-01') for reason in problems):
                 continue
             if i['level'] in ('error','pending') or i['code'] in {
-                    'AUTH-02','AUTH-03','BR-08','TOOL-20','TOOL-17','BR-09','DONE-06','TOOL-22','ORDER-03','DONE-07','TOOL-24','TOOL-25','REUSE-04','BR-10','DIFF-05','MEM-15','MEM-16'}:
+                    'AUTH-02','AUTH-03','BR-08','TOOL-20','TOOL-17','BR-09','DONE-06','TOOL-22','ORDER-03','DONE-07','TOOL-24','TOOL-25','REUSE-04','BR-10','DIFF-05','MEM-15','MEM-16','MEM-20'}:
                 problems.append(f"{i.get('session')}/{i.get('turn')} {i['code']} {i['reason']}。{i['fix']}")
         if not problems:
             from export_platform import project,_check_projection

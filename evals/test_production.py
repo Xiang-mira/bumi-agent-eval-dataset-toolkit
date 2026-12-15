@@ -198,6 +198,12 @@ class Production(unittest.TestCase):
         t['points']['reply'][0][0]='两句按指定次序说完，允许自然停顿。'
         self.assertFalse(list(response_alignment(t)))
 
+    def test_binary_order_shortcut(self):
+        from check_dependencies import _ordered_pairs
+        self.assertIn(('入口','前台'),_ordered_pairs('平时先过入口，再过前台。'))
+        self.assertIn(('前台','入口'),_ordered_pairs('临时先前台、再入口。'))
+        self.assertFalse(_ordered_pairs('先入口，再前台，最后到仓库。'))
+
     def test_projection(self):
         grid=make_grid(self.doc)
         path=main_table(self.path,grid)
