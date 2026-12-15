@@ -1,0 +1,23 @@
+flowchart TB
+    H[(历史出题经验)] -. 下次出题前读取 .-> A("① 出题角色<br/>设计题目与判据")
+    A -->|初版数据集| Q("② 质检角色<br/>逐题审查，整批核验")
+    Q --> D{还有问题吗？}
+    D -->|有| F("反馈给出题角色<br/>指出问题，给出建议")
+    F --> R("修正当批数据集<br/>同步更新关联题目")
+    R -->|整批复检| Q
+    D -->|无| S([交付数据集])
+    S -. 本批有修订时 .-> L("确认并提炼出题经验<br/>只记录实际修正且复检通过的问题")
+    L -. 保存 .-> H
+
+    classDef role fill:#075843,stroke:#075843,color:#fff,stroke-width:2px,font-weight:bold
+    classDef decision fill:#fff6de,stroke:#b67a23,color:#69440b,stroke-width:1.5px
+    classDef fix fill:#fffaf0,stroke:#c48d3a,color:#734918,stroke-width:1.5px
+    classDef memory fill:#ecf8ef,stroke:#47966f,color:#17543c,stroke-width:1.5px
+    classDef done fill:#c8f2d9,stroke:#197851,color:#124732,stroke-width:2px,font-weight:bold
+    class A,Q role
+    class D decision
+    class F,R fix
+    class H,L memory
+    class S done
+    linkStyle default stroke:#52816d,stroke-width:2px
+    linkStyle 3,4,5 stroke:#bd812b,stroke-width:2px

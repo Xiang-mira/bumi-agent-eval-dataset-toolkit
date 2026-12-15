@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="488" viewBox="0 0 1120 488" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">布米题库出题与质检流程</title>
+  <desc id="desc">出题角色读取历史经验，设计初版数据集。质检发现问题时反馈给出题角色，修正当批数据集后整批复检。无遗留问题即可交付。只把确实修正且复检通过的问题提炼为经验，供下次出题前读取。</desc>
+  <defs>
+    <style>
+      text { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif; fill:#153d35; text-anchor:middle }
+      .heading { font-size:23px; font-weight:700 }
+      .role { fill:#fff; font-size:25px; font-weight:700 }
+      .sub { fill:#d3f4e8; font-size:18px }
+      .label { font-size:18px; font-weight:600 }
+      .detail { font-size:17px; fill:#345c50 }
+      .ochre { fill:#89500e }
+      .muted { fill:#286755 }
+      .edge { stroke-linecap:round; stroke-linejoin:round; stroke-width:2.8; fill:none }
+      .main { stroke:#146250; marker-end:url(#green) }
+      .fix { stroke:#b96a18; marker-end:url(#orange) }
+      .history { stroke:#318367; marker-end:url(#teal); stroke-dasharray:7 7 }
+    </style>
+    <marker id="green" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="4.8" markerHeight="4.8" orient="auto"><path d="M0 0L12 6 0 12 3 6Z" fill="#146250"/></marker>
+    <marker id="orange" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="4.8" markerHeight="4.8" orient="auto"><path d="M0 0L12 6 0 12 3 6Z" fill="#b96a18"/></marker>
+    <marker id="teal" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="4.8" markerHeight="4.8" orient="auto"><path d="M0 0L12 6 0 12 3 6Z" fill="#318367"/></marker>
+  </defs>
+  <rect x="1" y="1" width="1118" height="486" rx="22" fill="#fcfefc" stroke="#d5e5dd" stroke-width="2"/>
+  <rect x="20" y="354" width="1080" height="114" rx="18" fill="#eaf6ef"/>
+  <!-- Main path -->
+  <g class="edge main">
+    <path d="M262 98H388"/>
+    <path d="M608 98H659"/>
+    <path d="M862 98H918"/>
+  </g>
+  <text x="325" y="82" class="label">初版数据集</text>
+  <text x="889" y="81" class="label">无</text>
+  <g id="author">
+    <rect x="38" y="46" width="224" height="104" rx="16" fill="#075441"/>
+    <circle cx="88" cy="82" r="15" fill="#cef5d8"/>
+    <text x="88" y="89" class="label">1</text>
+    <text x="166" y="91" class="role">出题角色</text>
+    <text x="150" y="126" class="sub">设计题目与判据</text>
+  </g>
+  <g id="reviewer">
+    <rect x="392" y="46" width="216" height="104" rx="16" fill="#075441"/>
+    <circle cx="438" cy="82" r="15" fill="#cef5d8"/>
+    <text x="438" y="89" class="label">2</text>
+    <text x="516" y="91" class="role">质检角色</text>
+    <text x="500" y="126" class="sub">逐题审查，整批核验</text>
+  </g>
+  <path d="M750 31Q760 24 770 31L855 91Q865 98 855 105L770 165Q760 172 750 165L665 105Q655 98 665 91Z" fill="#f1f9ef" stroke="#397d60" stroke-width="2.5"/>
+  <text x="760" y="106" font-size="21" font-weight="700">还有问题吗？</text>
+  <rect x="922" y="64" width="162" height="68" rx="34" fill="#cdf2d7" stroke="#347958" stroke-width="2"/>
+  <path d="M940 98l7 7 13-15" stroke="#166046" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="1016" y="106" font-size="21" font-weight="700">交付数据集</text>
+
+  <!-- Recheck every revision, including related questions -->
+  <g class="edge fix">
+    <path d="M760 170V226"/>
+    <path d="M650 276H612"/>
+    <path d="M500 230V154"/>
+  </g>
+  <text x="784" y="205" class="label ochre">有</text>
+  <text x="444" y="199" class="label ochre">整批复检</text>
+  <g fill="#fff5e6" stroke="#d59b51" stroke-width="2">
+    <rect x="650" y="230" width="220" height="92" rx="14"/>
+    <rect x="392" y="230" width="216" height="92" rx="14"/>
+  </g>
+  <text x="760" y="270" class="heading ochre">反馈给出题角色</text>
+  <text x="760" y="300" class="detail ochre">指出问题，给出建议</text>
+  <text x="500" y="270" class="heading ochre">修正当批数据集</text>
+  <text x="500" y="300" class="detail ochre">同步更新关联题目</text>
+
+  <!-- Only confirmed and rechecked corrections feed the next batch -->
+  <g class="edge history">
+    <path d="M1003 135V390Q1003 411 982 411H784"/>
+    <path d="M480 411H263"/>
+    <path d="M150 374V154"/>
+  </g>
+  <text x="895" y="394" class="label muted">本批有修订时</text>
+  <text x="245" y="270" class="label muted">下次出题前读取</text>
+  <rect x="480" y="370" width="300" height="82" rx="13" fill="#fff" stroke="#80b99d" stroke-width="2"/>
+  <text x="630" y="405" class="heading">确认并提炼出题经验</text>
+  <text x="630" y="433" class="detail">只记录实际修正且复检通过的问题</text>
+  <rect x="40" y="377" width="220" height="68" rx="13" fill="#fff" stroke="#80b99d" stroke-width="2"/>
+  <g fill="#e1f4e6" stroke="#23654e" stroke-width="2">
+    <path d="M61 400V422C61 429 89 429 89 422V400"/>
+    <ellipse cx="75" cy="400" rx="14" ry="5"/>
+    <path d="M61 411C61 418 89 418 89 411" fill="none"/>
+  </g>
+  <text x="170" y="419" class="heading">历史出题经验</text>
+</svg>
