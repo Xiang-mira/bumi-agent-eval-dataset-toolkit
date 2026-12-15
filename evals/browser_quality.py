@@ -13,9 +13,23 @@ from dual import job,Engine,Store,adjudicate,read_json,flatten
 from inspector import Server
 
 
+class AdjudicationSample(Fixture):
+    def call(self,role,prompt,data):
+        from review_state import digest
+        obj,receipt=super().call(role,prompt,data)
+        if role=='review':
+            for row in obj['items']:
+                for item in row['issues']:
+                    item.update(field='branches',reason='需要确认一次查询是否能取得全部候选，才能判断唯一。',
+                                example='若只返回第一页的一条记录，下一页可能还有同名提醒。',
+                                fix='补充查询结果的完整性约定，未核实前不得修改。')
+            receipt['output']=digest(obj)
+        return obj,receipt
+
+
 def test_browser(out):
     with tempfile.TemporaryDirectory() as root, sync_playwright() as pw:
-        p=Fixture(dispute=True)
+        p=AdjudicationSample(dispute=True)
         st=Store(root,'demo')
         draft=read_json(ROOT/'assets/reminder-draft.json')
         k=job(st,'提醒管理 · 条件授权审核',p,draft,purpose='demo')['id']
@@ -42,6 +56,10 @@ def test_browser(out):
             mobile=opened(390)
             for page,name in [(desk,'desktop'),(mobile,'mobile')]:
                 page.locator('#qaReason').wait_for()
+                page.locator('#qaScene').select_option(label='行动与办事')
+                page.get_by_text('可见上下文与会话目标',exact=True).click()
+                assert page.get_by_text('可见上下文与会话目标',exact=True).is_visible()
+                page.get_by_text('可见上下文与会话目标',exact=True).click()
                 assert page.evaluate("document.body.scrollWidth<=innerWidth+1")
                 assert page.locator('.qaCall').first.inner_text().find('P1')>=0
                 if out:
@@ -52,7 +70,7 @@ def test_browser(out):
             mobile.locator('[data-id="supply"]').click()
             mobile.locator('#toast').filter(has_text='版本').wait_for(state='attached')
             assert st.get(k)['status']=='isolated'
-            desk.locator('#qaReason').fill('上一条规定有效，本次已明确唯一匹配才修改。')
+            desk.locator('#qaReason').fill('工具约定本题成功查询返回完整列表。失败或缺失时不能据此修改。')
             desk.locator('[data-id="supply"]').click()
             desk.get_by_text('待原生任务',exact=True).wait_for()
             assert st.get(k)['status']=='pending'

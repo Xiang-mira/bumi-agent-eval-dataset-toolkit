@@ -1,5 +1,5 @@
 'use strict';
-let qualityState, qualityKey, qualityFilter='', qualityTimer;
+let qualityState, qualityKey, qualityFilter='', qualityScene='', qualityTimer;
 const statusNames={pending:'待原生任务',repair:'待修订',waiting:'待人工裁决',isolated:'已隔离',
   passed:'已通过复检',read_only:'只读报告',paused:'技术暂停',active:'已启用',observing:'观察中',
   suspended:'已暂停',failed:'验证失败'};
@@ -13,6 +13,9 @@ async function qualityLoad(values={}) {
   try {
     const answer=await api('quality',values);
     if($('#quality')!==host) return;
+    if(answer.current?.id!==qualityState?.current?.id){
+      qualityKey=null;qualityScene='';qualityFilter=''
+    }
     qualityState=answer;
     host.className='quality';
     if(!answer.configured) {
@@ -47,11 +50,29 @@ function qualityRender() {
   let keys=[...new Set([...j.issues.map(i=>i.key),...Object.keys(j.rows)])];
   if (qualityFilter==='issues') keys=keys.filter(k=>j.issues.some(i=>i.key===k));
   if (qualityFilter==='changed') keys=keys.filter(k=>j.changed.includes(k));
+  if(qualityFilter==='isolated') keys=keys.filter(k=>j.isolated.includes(k));
+  if(qualityFilter==='human') keys=keys.filter(k=>j.issues.some(x=>x.key===k&&x.decision==='human'));
+  if(qualityScene) keys=keys.filter(k=>j.scope[k]===qualityScene);
   if(!keys.includes(qualityKey)) qualityKey=keys[0];
   const k=qualityKey, row=j.rows[k]||{}, a=j.plans[k]||{}, b=j.review[k]||{},
     risks=j.issues.filter(x=>x.key===k),decided=j.decisions[k],
     reviewable=!r.running&&['waiting','isolated'].includes(j.status)&&risks.length>0;
-  const num=new Set(j.issues.filter(i=>i.key).map(i=>i.key)).size;
+  const num=j.summary.affected??0;
+  const batchRisk=j.issues.some(q=>!q.key);
+  const related=new Set(row.sources||[]), history=[];
+  const sid=k?.split('/')[0];
+  for(const [id,item] of Object.entries(j.rows)){
+    if(item.sources?.includes(k)) related.add(id);
+    if(sid&&id.split('/')[0]===sid&&id!==k){
+      related.add(id);
+      if(Number(id.split('/T')[1])<Number(k.split('/T')[1])) history.push(item.text)
+    }
+  }
+  const impact=[...related].filter(x=>x in j.rows);
+  const evidence={此前用户原话:history,本轮提供的可见事实:j.visible[k]||[],会话判定依据:j.goals[sid]||{}};
+  const actions=type=>new Set(j.history.filter(h=>h.action==='裁决已记录，尚未复检'&&h.change.action===type).map(h=>h.change.scope)).size;
+  const active=j.status==='passed'?j.turns:0;
+  const rules=j.rules.map(r=>r.id+' v'+r.version).join('、')||'未加载附加规则';
   const reason=decided?`<div class="qaCall">已记录　${e(decided.reason)} · 仅本次</div>`:'';
   const status=r.running?'处理中':statusNames[j.status];
   const canRun=!r.running&&['pending','repair','paused'].includes(j.status);
@@ -64,16 +85,22 @@ function qualityRender() {
     <div class="actions"><select aria-label="切换批次" id="qaJob">${r.jobs.map(x=>opt(x.id,j.id,x.title+' · '+x.id.slice(0,6))).join('')}</select>${qaBtn('refresh','刷新')}</div></div>
     <div class="qaCounters">${[['当前状态',status],['本批轮数 / 目标',j.turns+' / '+(j.target??'待定')],['有问题的轮次',num],['修订涉及',j.changed.length+' 轮'],['问题记录',j.issues.length+' 项']].map(([label,v])=>`<div>${e(label)}<strong>${e(v)}</strong></div>`).join('')}</div>
     <div class="qaSummary">${e(j.models.join('　/　'))}　·　版本 ${j.version}　·　${e(Object.entries(j.coverage).map(([x,n])=>x+' '+n).join('　'))}</div>
+    <div class="qaSummary">已整批核准 ${active} 轮　·　当前隔离 ${j.isolated.length} 项　·　历史隔离 ${actions('isolate')} 项　·　申请重出 ${actions('regenerate')} 轮</div>
+    <div class="qaSummary">本批规则　${e(rules)}　·　实现版本 ${e(j.protocol.slice(0,12))}</div>
+    ${batchRisk?'<div class="qaCall">存在批次级问题，当前影响全批交付。</div>':''}
     ${qaInfo('场景、难度、配额与受影响轮次',j.summary)}
     ${j.sample?'<p>首组样本　'+e(j.sample)+'</p>':''}
     ${j.error?`<p class="qaCall">${e(j.error)}</p>`:''}
     ${canRun?`<div class="actions">${r.native?qaBtn('resume','继续原生任务','primary'):'等待原生任务继续处理。使用相同项目执行 dual.py run '+e(j.id)}<span>裁决保存后仍需复检。</span></div>`:''}
   </section>
   <div class="qaGrid"><aside class="card qaBlock">
-    <h3>逐题核对</h3><select id="qaFilter" aria-label="筛选轮次">${[['','全部轮次'],['issues','有问题'],['changed','已修订']].map(([v,n])=>opt(v,qualityFilter,n)).join('')}</select>
+    <h3>逐题核对</h3><select id="qaFilter" aria-label="筛选轮次">${[['','全部轮次'],['issues','有问题'],['changed','已修订'],['human','需人工判断'],['isolated','当前隔离']].map(([v,n])=>opt(v,qualityFilter,n)).join('')}</select>
+    <select id="qaScene" aria-label="筛选场景">${opt('',qualityScene,'全部场景')}${opts([...new Set(Object.values(j.scope))],qualityScene)}</select>
     <div class="qaKeys">${keys.map(x=>qaBtn('key',(x||'批次问题')+(j.issues.some(y=>y.key===x)?' · 待查':''),x===k?'primary':'line',x)).join('')||'没有匹配项'}</div></aside>
     <section class="card qaBlock"><div class="qaOver">${e(k||'批次')}　/　${e(row.task||'工作记录')}</div>
-    <h2>${e(row.text||'查看批次任务')}</h2>
+    <h2>${e(row.text||(k===''?'查看批次任务':'当前筛选没有对应题目'))}</h2>
+    ${k?qaInfo('可见上下文与会话目标',evidence):''}
+    ${impact.length?'<p>同会话及直接关联轮次</p><div class="actions">'+impact.map(x=>qaBtn('related',x,'line',x)).join('')+'</div>':''}
     ${risks.map(q=>`<div class="qaCall"><strong>${e(q.severity+' · '+q.code+' · '+q.field)}</strong><p>${e(q.reason)}</p>${q.impact!==q.reason?('影响　'+e(q.impact)+'<br>'):''}反例或实值　${e(typeof q.example==='string'?q.example:JSON.stringify(q.example))}<br>建议　${e(q.fix)}</div>`).join('')}
     <div class="qaPair"><div><h3>A　出题依据</h3>${e(a.claim||row.review||'暂无设计')}<p>${e(a.evidence)}</p>${e(a.alternative)}</div>
     <div><h3>B　质检依据</h3>${e(j.blind[k]?.value?.expect||'尚未封存')}<p>${e(b.counterexample)}</p>${e(b.fair)}<p>${e(b.basis)}</p></div></div>
@@ -95,19 +122,22 @@ function qualityRender() {
 }
 document.addEventListener('change',ev=>{
   if(ev.target.id==='qaJob'){qualityKey=null;qualityFilter='';qualityLoad({job:ev.target.value})}
+  if(ev.target.id==='qaScene'){qualityScene=ev.target.value;qualityRender()}
   if(ev.target.id==='qaFilter'){qualityFilter=ev.target.value;qualityRender()}
 });
 document.addEventListener('click',ev=>{
   const el=ev.target.closest('[data-qa]');
   if(!el||!qualityState?.current)return;
   const {qa,id}=el.dataset, j=qualityState.current, data={job:j.id,revision:j.version};
+  if(qa==='related'){qualityScene='';qualityFilter='';qualityKey=id;qualityRender();return}
   if(qa==='key'){qualityKey=id;qualityRender();return}
   if(qa==='refresh'){qualityLoad(data);return}
   if(qa==='resume'){qualityLoad({...data,op:'resume'});return}
   if(qa==='decide'||qa==='undo'){
     const reason=qa==='undo'?prompt('撤销后将重新核验，请说明原因'):$('#qaReason').value;
     if(!reason)return toast('请先填写依据');
-    if(!confirm('确认对 '+(qualityKey||'本批')+' 执行“'+el.textContent+'”？'))return;
+    const linked=qa==='undo'?'将撤销最近一版修改。':('本题和依赖项须重新核验，所在批次包含 '+j.turns+' 轮。');
+    if(!confirm(linked+'确认对 '+(qualityKey||'本批')+' 执行“'+el.textContent+'”？'))return;
     qualityLoad({...data,op:'decide',key:qualityKey,choice:qa==='undo'?'undo':id,reason});return
   }
   const rule=qualityState.rules.find(x=>x.id===id),reason=prompt('请说明规则调整依据');

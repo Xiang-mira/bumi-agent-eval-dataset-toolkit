@@ -132,8 +132,21 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=resume,daemon=True).start()
         elif op!='show':
             raise ValueError('未知质量工作区操作')
+        current=snapshot(store,k) if k else None
+        if current:
+            from dataset_io import PARENT
+            state=store.get(k)
+            if current['version']!=state['version']:
+                raise ValueError('数据刚刚更新，请刷新后查看')
+            current['scope']={key:PARENT.get(row.get('task'),'未定场景') for key,row in current['rows'].items()}
+            current['visible']=state.get('visible',{})
+            current['rules']=[dict(id=r['id'],version=r['version']) for r in state['frozen']['rules']]
+            current['protocol']=state['frozen']['protocol']
+            current['isolated']=state.get('isolated',[])
+            current['goals']={c['sample_id']:{key:c[key] for key in ('task_goal','preconditions','completion') if key in c}
+                              for c in (state.get('doc') or {}).get('cases',[])}
         return dict(configured=True,jobs=store.list_jobs(),native=self.server.native,
-                    running=k in self.server.running,current=snapshot(store,k) if k else None,
+                    running=k in self.server.running,current=current,
                     rules=store.rules(False),versions=store.all_versions(),tips=store.tips())
 
     def do_POST(self):

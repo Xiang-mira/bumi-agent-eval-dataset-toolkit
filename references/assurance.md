@@ -42,3 +42,18 @@ python -B -X utf8 evals/independent.py --items 隔离题稿 --out 独立验收�
 ~~~
 
 这会发起真实原生模型调用。--static 仅统计静态检测。审核阶段不能根据独立标注调参。任何用于修正本系统的样本都应整族退出独立集。记录 P0 与所有已标注问题的逐项检出、合法样本误报、自动修复正确且无新增缺陷的比例及分母。不能把转人工视为自动修好，未测项目明确标注。
+
+### 修订验收的复跑方法
+
+先按题族切分，锁定原始标注和可自动修复范围，始终使用同版脚本和模型。初始预测输出后，按下列命令进行一轮修订和独立复检。输出目录与上文对应。若预测使用 --split，则修订也传入相同清单。无修订稿时不运行空目录的复检。
+
+~~~sh
+python -B -X utf8 evals/repair_independent.py --items 隔离题稿 --out 独立验收目录 --author 出题型号 --reviewer 质检型号 --workers 2
+python -B -X utf8 evals/independent.py --items 独立验收目录/auto-revised --out 重新盲审目录 --author 出题型号 --reviewer 质检型号 --workers 2
+python -B -X utf8 evals/score_quality.py --key 预标注.json --split 题族分组.json --predictions 独立验收目录/predictions.json --links 逐项匹配.json --fixes 修订核验.json --out 统计.json
+~~~
+
+- 只有最后一条离线统计命令接触预标注。预标注数组每行含 id、family、issues。每项缺陷含 turn、severity、fixable。分组对象列出互斥的 eligible_ids、excluded_ids。
+- 逐项匹配数组记录 id、label、finding、basis，两个序号从零起算。先独立复核位置和原因，关联轮另记 dependency。不能让一条告警重复得分。
+- 修订核验数组记录 id、label、basis、automatic、changed、correct、no_new、rechecked。原问题修对、无新增、未裁决并完成复检才算成功。多轮接续仍按初始缺陷计数，保留历史与次数，最多三次。禁止用正确稿指导修订。
+- 独立验收用于验证题库质检与修复能力。模拟回执仅用于功能验收，不能填入原生语义指标。新模型、提示或规则要用未参与调整的材料重新验证。
