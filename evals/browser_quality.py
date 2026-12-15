@@ -32,7 +32,7 @@ def test_browser(out):
         p=AdjudicationSample(dispute=True)
         st=Store(root,'demo')
         draft=read_json(ROOT/'assets/reminder-draft.json')
-        k=job(st,'提醒管理 · 条件授权审核',p,draft,purpose='demo')['id']
+        k=job(st,'提醒管理 · 条件授权审核',p,draft,purpose='demo',request='核对提醒唯一匹配条件和复查证据。')['id']
         state=Engine(st,p).run(k)
         assert state['status']=='waiting'
         def server():
@@ -56,6 +56,12 @@ def test_browser(out):
             mobile=opened(390)
             for page,name in [(desk,'desktop'),(mobile,'mobile')]:
                 page.locator('#qaReason').wait_for()
+                page.get_by_text('原始建集要求与分组目标',exact=True).click()
+                assert page.get_by_text('核对提醒唯一匹配条件和复查证据。',exact=False).first.is_visible()
+                page.get_by_text('原始建集要求与分组目标',exact=True).click()
+                page.get_by_text('逐条证据与重复归责检查',exact=True).click()
+                assert page.get_by_text('检查本轮对应事实和指定限制。',exact=False).first.is_visible()
+                page.get_by_text('逐条证据与重复归责检查',exact=True).click()
                 page.locator('#qaScene').select_option(label='行动与办事')
                 page.get_by_text('可见上下文与会话目标',exact=True).click()
                 assert page.get_by_text('可见上下文与会话目标',exact=True).is_visible()

@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 STATUS = 'get_robot_status'
 CLOCK = 'get_reminder_clock'
 RISK = {
+    'OBS': '缺少独立证据，或用同一个错误重复扣分',
+    'BRIEF': '偏离用户要求的场景、考点或任务边界',
     'AUTH': '允许越权操作，或错误禁止合法查询',
     'SRC': '条款读不到判断事实所需的证据',
     'DONE': '任务完成状态可能与真实目标不符',

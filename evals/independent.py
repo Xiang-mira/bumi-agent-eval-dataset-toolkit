@@ -19,7 +19,7 @@ from dataset_io import read_json,save
 from dual import Engine, job, Store, Native
 from review_state import digest,flatten,location,blockers
 from assurance import severity
-import evidence,lessons
+import evidence,lessons,contracts
 
 
 def freeze():
@@ -117,25 +117,45 @@ class Acceptance:
 
     def run_phase(self,role,prompt,entries,fn,limit,budget):
         work=list(batches(entries,limit,budget))
+        prompt+=contracts.BIND
+        if role=='review':
+            prompt+=contracts.REVIEW
         processed=0
         responses={}
         def run(rows):
             payload=[v for k,v in rows]
+            payload=contracts.bind(payload,[digest(self.record),digest([k for k,v in rows])],role)
             key=digest([self.record['implementation'],role,prompt,payload])
             p=self.cache/(key+'.json')
             if p.exists():
                 data=read_json(p)
+                output,receipt=data['response'],data['receipt']
                 if digest(data['items'])!=data['checksum']:
                     raise ValueError('验收缓存不完整')
-                return dict(zip([k for k,v in rows],data['items'],strict=True))
-            output,receipt=self.provider.call(role,prompt,payload)
-            items=fn(output,len(rows))
+            else:
+                output,receipt=self.provider.call(role,prompt,payload)
+            from native_session import verify
+            verify(receipt,dict(role=role,instructions=prompt,data=payload),
+                   self.args.author if role=='repair' else self.args.reviewer)
+            if receipt.get('output')!=digest(output):
+                raise ValueError('回执与内容不一致')
             if role=='repair':
+                ordered=contracts.order(payload,output['edits'])
+                if any(x['key']!=z['key'] for x,z in zip(ordered,payload,strict=True)):
+                    raise ValueError('修订行与原始任务不匹配')
+                items=fn(dict(edits=ordered),len(rows))
                 by_key={item['key']:item for item in items}
                 if set(by_key)!={k for k,v in rows}:
                     raise ValueError('修订响应包含其他组或遗漏题号')
                 items=[by_key[k] for k,v in rows]
-            atomic(p,dict(receipt=receipt,items=items,checksum=digest(items)))
+            else:
+                ordered=contracts.order(payload,output['items'])
+                items=fn(dict(items=ordered),len(rows))
+                if role=='review':
+                    for entry,a in zip(payload,items,strict=True):
+                        contracts.alignment(entry,a)
+            if not p.exists():
+                atomic(p,dict(receipt=receipt,items=items,checksum=digest(items),response=output))
             return dict(zip([k for k,v in rows],items,strict=True))
         with ThreadPoolExecutor(max_workers=self.args.workers) as pool:
             pending={pool.submit(run,rows):rows for rows in work}
@@ -182,7 +202,7 @@ class Acceptance:
                 view=maps[i,k]
                 row=t['turn']
                 records[i,k]=dict(key=k,visible=unique[view],blind=blind[view],draft=t,
-                    evidence_plan=None,sources={q:index[q]['turn']['text'] for q in row.get('sources',[]) if q in index},
+                    brief=None,evidence_plan=None,sources={q:index[q]['turn']['text'] for q in row.get('sources',[]) if q in index},
                     risks=[a for a in blockers(static[i]) if location(a)==k],
                     probes=probes(row,int(k.rsplit('T',1)[1]))+list(contrast(row)),ruling=None,tips=[])
         checks=self.run_phase('review',evidence.REVIEW,sorted(records.items(),key=lambda x:digest(x[0])),

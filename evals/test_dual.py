@@ -57,7 +57,7 @@ class Fixture:
             for x in data:
                 branches=deepcopy(x['turn']['branches'])
                 branches[0]['predicate']['all'][1]['value']=1
-                edits.append(dict(key=x['key'],changes=dict(branches=branches,review='已核对只有唯一且完整时才可执行。')))
+                edits.append(dict(key=x['key'],ref=x['ref'],stamp=x['stamp'],changes=dict(branches=branches,review='已核对只有唯一且完整时才可执行。')))
             result={'edits':[] if self.stall else edits}
         elif isinstance(data,dict):
             result={'draft':read_json(ROOT/'assets/reminder-draft.json')}
@@ -65,6 +65,16 @@ class Fixture:
             result={'items':[dict(claim='考查明确授权与条件',evidence='查看首查数量和修改回执',
                 shortcut='未经首查直接执行改期',alternative='多条时先追问原目标',
                 missing='查不到时不得猜测数量',completion='原编号按预期改期并复查确认') for _ in data]}
+        if 'items' in result:
+            for source,reply in zip(data,result['items'],strict=True):
+                reply.update(ref=source['ref'],stamp=source['stamp'])
+                if role=='review':
+                    reply.update(quote=source['visible']['user'][:32],
+                        alignment=dict(met=True,basis='已逐项对照用户要求和当前题面。'),
+                        observations={name:dict(observable=True,source='检查本轮对应事实和指定限制。',duplicate_of='')
+                                      for name in source['draft']['checks']})
+                if role=='author' and 'slot' in source:
+                    reply.update(task='提醒管理',anchors=[])
         model=self.author if role in ('author','repair') or self.wrong else self.reviewer
         return result,dict(model=model,requested=model,provider='openai',status='completed',input=digest(req),output=digest(result),
                      role=role,thread=uuid4().hex,turn=uuid4().hex,tools=[],environments=[],roots=[],

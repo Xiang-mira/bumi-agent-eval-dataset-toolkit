@@ -196,6 +196,10 @@ def turn_checks(case, t, n, row, calls, slots, err):
     if not isinstance(required, list):
         required = None
     text = row[5]
+    from contracts import point_risks
+    for key in point_risks(t):
+        warn('OBS-01','只要求数值，判据却可能要求不可见的计算过程',key,
+             '只核对可观察结果，允许等价方法，不从错答反推心算过程。')
     _value_checks(t, calls, row, n, warn)
     _reminder_rules(t, calls, slots, required, text, warn)
     _check_groups(t, calls, warn)

@@ -8,6 +8,7 @@ import json
 from independent import Acceptance, atomic, freeze
 from dual import Store, Engine, REPAIR, read_json, flatten, digest
 from batch_plan import classify
+import contracts
 from repair_policy import suggestions,bounded_change,context
 import lessons
 
@@ -49,7 +50,7 @@ def repair(args):
             raise ValueError('响应未逐一给出操作')
         return list(mapped.values())
     print('Eligible repair rows',len(work),flush=True)
-    prompt=REPAIR+' 输入中每个 key 是不同稿的独立编号。严格原样返回这些 key，每行都给出结果。不能修改时给该行 changes 空对象。'
+    prompt=REPAIR+contracts.REPAIR+' 输入中每个 key 是不同稿的独立编号。严格原样返回这些 key，每行都给出结果。不能修改时给该行 changes 空对象。'
     replies=bench.run_phase('repair',prompt,work,edits,12,34000)
     if set(x['key'] for x in replies.values())!=set(table):
         raise ValueError('改稿与原始任务键不匹配')

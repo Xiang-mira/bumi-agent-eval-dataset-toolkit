@@ -6,7 +6,7 @@ import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from review_state import digest
+from review_state import digest,signature
 
 
 def dump(x):
@@ -32,7 +32,20 @@ class Store:
               CREATE TABLE IF NOT EXISTS calls(job TEXT,key TEXT,receipt TEXT,result TEXT,PRIMARY KEY(job,key));
               CREATE TABLE IF NOT EXISTS rules(id TEXT,version INTEGER,state TEXT,rule TEXT,PRIMARY KEY(id,version));
               CREATE TABLE IF NOT EXISTS tips(event TEXT PRIMARY KEY,item TEXT);
+              CREATE TABLE IF NOT EXISTS tip_refs(event TEXT,job TEXT,revision INTEGER,
+                       PRIMARY KEY(event,job),FOREIGN KEY(event) REFERENCES tips(event));
+              CREATE INDEX IF NOT EXISTS tip_jobs ON tip_refs(job);
+              CREATE TABLE IF NOT EXISTS metadata(name TEXT PRIMARY KEY,value TEXT);
             """)
+
+        # Upgrade old project files without discarding existing lesson IDs or histories.
+        with self.connect() as db:
+            if not db.execute("SELECT 1 FROM metadata WHERE name='tip_refs'").fetchone():
+                for k,v,raw in db.execute("SELECT id,version,state FROM jobs WHERE json_extract(state,'$.learned') IS NOT NULL"):
+                    s=json.loads(raw)
+                    if s.get('status')=='passed' and s.get('purpose')=='production' and s.get('learned'):
+                        self._reference(db,signature(s['source']),s['learned']['tips'],k,v)
+                db.execute("INSERT INTO metadata VALUES('tip_refs','1')")
 
     @contextmanager
     def connect(self):
@@ -82,7 +95,7 @@ class Store:
             raise ValueError('未找到本项目的任务')
         return json.loads(row[0])
 
-    def save(self,state,kind,detail=None):
+    def save(self,state,kind,detail=None,*,record_tips=False,retract=False):
         k=state['id']
         v=state.get('version',0)
         now=time.time()
@@ -91,6 +104,14 @@ class Store:
             current,prev=row or (0,'')
             if current!=v:
                 raise ValueError('任务已更新，请刷新后重新确认')
+            if record_tips:
+                if state['purpose']!='production' or state['status']!='passed' or not state['changed']:
+                    raise ValueError('仅通过复核的实际改稿可写入经验')
+                learned=state['learned']
+                self._reference(db,signature(state['source']),learned['tips'],k,v+1)
+                learned['rules']=self._propose(db,learned['tips'])
+            if retract:
+                detail=dict(detail or {},removed=self._withdraw(db,k))
             body=dict(state,version=v+1)
             record={'state':digest(body),'change':detail or {},'status':state['status']}
             h=digest([k,v+1,kind,now,record,prev])
@@ -137,11 +158,52 @@ class Store:
             return [dict(id=k,version=v,state=st,**json.loads(raw)) for k,v,st,raw in db.execute(
                 'SELECT id,version,state,rule FROM rules ORDER BY rowid DESC')]
 
-    def learn(self,original,items):
-        with self.connect() as db:
-            for item in items:
-                db.execute('INSERT OR IGNORE INTO tips VALUES(?,?)',(digest([original,item]),dump(item)))
-            return db.total_changes
+    @staticmethod
+    def _reference(db,original,items,owner,revision):
+        for tip in items:
+            event=digest([original,tip])
+            db.execute('INSERT OR IGNORE INTO tips VALUES(?,?)',(event,dump(tip)))
+            db.execute('INSERT OR REPLACE INTO tip_refs VALUES(?,?,?)',(event,owner,revision))
+
+    @staticmethod
+    def _propose(db,items):
+        from rulebook import CATALOG,transition
+        created=[]
+        for tip in items:
+            code=tip['code']
+            spec=CATALOG.get(code)
+            if not spec or tip['task']!=spec['task'] or db.execute('SELECT 1 FROM rules WHERE id=?',(code,)).fetchone():
+                continue
+            candidate=transition(dict(id=code,spec=spec),'propose','已确认的问题，经复检消除。',[])
+            state=candidate.pop('state')
+            db.execute('INSERT INTO rules VALUES(?,?,?,?)',(code,1,state,dump(candidate)))
+            created.append(dict(id=code,version=1,state=state,**candidate))
+        return created
+
+    @staticmethod
+    def _withdraw(db,owner):
+        from rulebook import CATALOG
+        prior=db.execute('SELECT event,item FROM tips JOIN tip_refs USING(event) WHERE job=?',(owner,)).fetchall()
+        db.execute('DELETE FROM tip_refs WHERE job=?',(owner,))
+        removed=[]
+        for event,raw in prior:
+            if db.execute('SELECT 1 FROM tip_refs WHERE event=?',(event,)).fetchone():
+                continue
+            db.execute('DELETE FROM tips WHERE event=?',(event,))
+            tip=json.loads(raw)
+            code=tip['code']
+            removed.append(code)
+            if code not in CATALOG or CATALOG[code]['task']!=tip['task']:
+                continue
+            if db.execute("SELECT 1 FROM tips WHERE json_extract(item,'$.code')=? AND json_extract(item,'$.task')=?",
+                          (code,tip['task'])).fetchone():
+                continue
+            latest=db.execute('SELECT version,state,rule FROM rules WHERE id=? ORDER BY version DESC LIMIT 1',(code,)).fetchone()
+            if latest and latest[1] in ('active','observing'):
+                prior_rule=json.loads(latest[2])
+                prior_rule['reason']='最后一份有效来源已撤销，等待重新验证。'
+                db.execute('INSERT INTO rules VALUES(?,?,?,?)',(code,latest[0]+1,'suspended',dump(prior_rule)))
+        return removed
 
     def tips(self):
         with self.connect() as db:

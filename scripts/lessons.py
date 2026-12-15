@@ -14,6 +14,7 @@ from review_state import (blockers, digest, flatten, location, mark_followups,
 
 # Safe summaries for recurring diagnostic families. Never copy text from a handoff.
 TIPS = {
+    'OBS': ('拆分可观察的目标、答案与格式限制，分别写出错解。','等价方法都可接受，同一错误不重复归责。'),
     'DIFF': ('先列正常成功路径的必要请求，再核对定档理由。', '多候选时可以少调，不能为凑难度增加调用。'),
     'BR': ('对照唯一、多条、空表、缺证分支，逐个检查触发方向。', '必要回查不能漏，未授权写入时只追问。'),
     'DONE': ('让任务目标、终态证据和所有必需条件能同时成立。', '如实说明失败与实际办成是两个结果。'),

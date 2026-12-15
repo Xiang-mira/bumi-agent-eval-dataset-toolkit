@@ -109,6 +109,12 @@ function qualityRender() {
     <textarea id="qaReason" maxlength="1500" rows="3" placeholder="说明适用的原话、业务条件及应保留的合法例外"></textarea>
     <div class="actions">${options.map(([v,n])=>qaBtn('decide',n,'line',v)).join('')}</div>
     <small>本次决定绑定当前版本，不能跳过明确错误或覆盖受保护内容。新业务规则另行确认。</small>`:''}
+    ${j.briefs?.[k]||j.request?qaInfo('原始建集要求与分组目标',j.briefs?.[k]||j.request):''}
+    ${a.claim?qaInfo(j.mode==='create'?'出题前冻结的考点和证据':'本轮能力与证据',a):''}
+    ${b.alignment?'<p class="qaHint"><b>需求对照 · '+(b.alignment.met?'符合':'待处理')+'</b>　'+e(b.alignment.basis)+'</p>':''}
+    ${b.observations?'<details><summary>逐条证据与重复归责检查</summary>'+Object.entries(b.observations).map(([id,o])=>
+        '<div class="qaHint"><b>'+e(id)+' · '+(o.observable?'可观察':'缺少独立证据')+'</b>　'+e(o.source)+(o.duplicate_of?'　与 '+e(o.duplicate_of)+' 重复':'')+'</div>').join('')+'</details>':''}
+    ${risks.some(v=>v.corroboration)?qaInfo('同一问题的其他发现依据',risks.flatMap(v=>v.corroboration||[])):''}
     ${qaInfo('完整题稿与判据',row)}${qaInfo('独立初审与反例',j.blind[k])}${qaInfo('条件变换',j.probes[k])}</section></div>
   <div class="qaBlock card"><div class="apart"><h2>修订与复检</h2>
   ${j.undo&&!r.running&&['passed','waiting','isolated'].includes(j.status)?qaBtn('undo','撤销上次修订'):''}</div>

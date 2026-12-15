@@ -9,6 +9,7 @@ import sys
 from uuid import uuid4
 
 import assurance
+import contracts
 import batch_plan
 import sqlite3
 import bumi
@@ -70,12 +71,12 @@ def job(store,name,provider,doc=None,request='',mode='revise',columns=None,visib
         request=request,parts=parts,quotas=quotas,columns=columns,visible=visible or {},purpose=purpose,limit=limit,
         target=turns if turns is not None else (len(flatten(doc)) if doc else None),
         frozen=frozen,cycle=0,issues=[],seals={},review={},plans={},decisions={},rounds={},
-        changed=[],revisions=[],seen=[],attempt=0)
+        changed=[],revisions=[],seen=[],attempt=0,briefs={},blueprints=[])
     return store.save(state,'建立批次',dict(frozen=digest(frozen)))
 
 
 def protocol():
-    resources=['scripts/dual.py','scripts/repair_policy.py','scripts/native_session.py','scripts/evidence.py','scripts/assurance.py','scripts/design_checks.py',
+    resources=['scripts/contracts.py','scripts/quality_store.py','scripts/semantic_memory.py','scripts/lessons.py','scripts/dual.py','scripts/repair_policy.py','scripts/native_session.py','scripts/evidence.py','scripts/assurance.py','scripts/design_checks.py',
                'scripts/check_dependencies.py','scripts/check_structure.py','scripts/rulebook.py',
                'scripts/batch_plan.py','references/tools.md','references/scoring.md']
     return digest({k:hashlib.sha256((ROOT/k).read_bytes().replace(b'\r\n',b'\n')).hexdigest() for k in resources})
@@ -111,6 +112,18 @@ class Engine:
             self.store.remember(s['id'],key,result,receipt)
         return parsed
 
+    def items(self,s,role,prompt,data,parse):
+        scope=[s['id'],s['cycle'],digest(data)]
+        rows=contracts.bind(data,scope,role)
+        def validate(obj):
+            ordered=contracts.order(rows,obj['items'])
+            result=parse({'items':ordered},len(rows))
+            if role=='review':
+                for r,a in zip(rows,result,strict=True):
+                    contracts.alignment(r,a)
+            return result
+        return self.invoke(s,role,prompt+contracts.BIND,rows,validate)
+
     def create(self,s):
         examples=[read_json(ROOT/'assets'/name) for name in ('example.json','reminder-draft.json')]
         if not any(k in s['request'] for k in ('提醒','改期')):
@@ -127,14 +140,39 @@ class Engine:
         from check_dependencies import REV
         plan=batch_plan.plan(s['target'],s['limit'],s.get('parts'))
         parts=[]
+        designs=[]
+        briefs=[]
         for index,part in enumerate(plan,1):
             volume=part['turns']
             context={k:v for k,v in parts[0]['batch'].items() if k not in (
                 'sessions','turns','quotas','purpose','execution','notes')} if parts else {}
+            brief=contracts.brief(s,part,index)
+            planned=s['blueprints']
+            if len(planned)<index:
+                tasks=contracts.scope(part.get('request','')) or contracts.scope(s['request'])
+                design_input=[dict(slot=n+1,brief=brief,tasks=PARENT,
+                              tips=contracts.select_tips(s['frozen']['tips'],tasks,part.get('request') or s['request'])) for n in range(volume)]
+                def preflight(obj,count):
+                    entries=evidence.validate_items(obj,count,evidence.LABELS)
+                    return [contracts.validate_blueprint(entry,brief) for entry in entries]
+                blueprint=self.items(s,'author',evidence.DESIGN+contracts.PLAN,design_input,preflight)
+                planned.append(dict(brief=deepcopy(brief),plan=deepcopy(blueprint)))
+                self.store.save(s,'出题前冻结能力与证据',dict(group=index,contract=digest(planned[-1])))
+            frozen=planned[index-1]
+            if frozen['brief']!=brief:
+                raise ValueError('分组目标与已冻结的原始任务不一致')
+            blueprint=frozen['plan']
+            designs.extend(blueprint)
+            briefs.extend([brief]*volume)
+            targets={b['task'] for b in blueprint}
+            requested=contracts.scope(part.get('request','')) or contracts.scope(s['request'])
+            selected=contracts.select_tips(s['frozen']['tips'],targets & requested if requested else targets,
+                                           part.get('request') or s['request'])
             instructions=dict(request=s['request'],part=part,group=index,groups=len(plan),turns=volume,
+                 blueprint=blueprint,quotas=s.get('quotas'),
                  environment=context,previous=[t['text'] for x in parts[-2:] for t in flatten(x).values()][-16:],
-                 examples=examples,tasks=PARENT,tips=s['frozen']['tips'],tools=evidence.tool_contract())
-            output=self.invoke(s,'author',CREATE+' 每个分组包含完整会话与来源。严格使用本组 turns 数量，分组内从 Session-001 开始。若有 environment 请原样沿用其中所有批次前提。',instructions,valid)
+                 examples=examples,tasks=PARENT,tips=selected,tools=evidence.tool_contract())
+            output=self.invoke(s,'author',CREATE+' 按冻结的 blueprint 顺序逐轮构题，不得改变指定场景、考点或必需证据。只要求数值时允许等价方法，不能用心算步骤作为硬判据。若意图与回复共用最终答案，意图只查明确答非所问等独立错误，数值或格式错误只计一次。每个分组包含完整会话与来源。严格使用本组 turns 数量，分组内从 Session-001 开始。若有 environment 请原样沿用其中所有批次前提。',instructions,valid)
             # Only a fresh draft can inherit the local import contract. Preserve the raw model receipt.
             output=deepcopy(output)
             cfg=output['batch']
@@ -149,6 +187,8 @@ class Engine:
                 first=deepcopy(s)
                 first.update(doc=output,source=output,target=volume,id=uuid4().hex,version=0,
                              name=s['name']+' · 首组样本',purpose='demo')
+                first.update(blueprints=[deepcopy(frozen)],plans=dict(zip(flatten(output),blueprint,strict=True)),
+                             briefs=dict.fromkeys(flatten(output),brief))
                 if s.get('sample'):
                     first=self.store.get(s['sample'])
                 else:
@@ -165,7 +205,8 @@ class Engine:
         d=batch_plan.merge(parts,s.get('quotas')) if len(parts)>1 else parts[0]
         if s.get('quotas'):
             d['batch']['quotas']=s['quotas']
-        s.update(source=deepcopy(d),doc=d,target=len(flatten(d)))
+        s.update(source=deepcopy(d),doc=d,
+                 plans=dict(zip(flatten(d),designs,strict=True)),briefs=dict(zip(flatten(d),briefs,strict=True)))
         self.store.save(s,'出题完成',dict(content=signature(d)))
 
     def inspect(self,s):
@@ -176,11 +217,18 @@ class Engine:
         if len(keys)!=s['target']:
             raise ValueError('实际数量与目标数量不一致')
         plans={}
-        if s['mode']!='audit' and s['purpose']!='holdout':
+        if s['mode']=='create':
+            frozen=[entry for group in s['blueprints'] for entry in group['plan']]
+            plans=dict(zip(keys,frozen,strict=True))
+            original=[group['brief'] for group in s['blueprints'] for _ in group['plan']]
+            if s['briefs']!=dict(zip(keys,original,strict=True)) or any(b['request']!=s['request'] for b in original):
+                raise ValueError('原始要求或分组映射在生成后改变')
+        elif s['mode']!='audit' and s['purpose']!='holdout':
             for group in chunks(keys,limit):
-                data=[dict(key=k,**details[k]) for k in group]
-                plans.update(zip(group,self.invoke(s,'author',evidence.DESIGN,data,
-                           lambda r:evidence.validate_items(r,len(group),evidence.LABELS))))
+                data=[dict(key=k,request=s['request'],**details[k]) for k in group]
+                ordered=self.items(s,'author',evidence.DESIGN,data,
+                        lambda obj,n:evidence.validate_items(obj,n,evidence.LABELS))
+                plans.update(zip(group,ordered,strict=True))
         s['plans']=plans
         if s.get('visible') and not set(s['visible'])<=set(keys):
             raise ValueError('存在无法对应当前题号的可见事实')
@@ -189,8 +237,8 @@ class Engine:
         seals={}
         for group in evidence.blind_groups(d,s['visible'],limit):
             batch=[v for k,v in group]
-            output=self.invoke(s,'blind',evidence.BLIND,batch,
-                lambda r:evidence.validate_items(r,len(group),['expect','alternative','unknown']))
+            output=self.items(s,'blind',evidence.BLIND,batch,
+                lambda r,n:evidence.validate_items(r,n,['expect','alternative','unknown']))
             for (k,v),item in zip(group,output):
                 views[k]=v
                 seals[k]=dict(value=item,input=digest(v),seal=digest([v,item]))
@@ -212,11 +260,12 @@ class Engine:
             for k in group:
                 t=details[k]['turn']
                 data.append(dict(key=k,visible=views[k],blind=seals[k]['value'],draft=details[k],
+                    brief=s['briefs'].get(k) or ({'request':s['request']} if s['request'] else None),
                     evidence_plan=plans.get(k),sources={q:details[q]['turn']['text'] for q in t.get('sources',[]) if q in details},
                     risks=facts[k],probes=probes[k],ruling=s['decisions'].get(k),
-                    tips=[tip for tip in s['frozen']['tips'] if tip.get('task')==t['task']]))
-            result=self.invoke(s,'review',evidence.REVIEW,data,lambda r:evidence.parse_review(r,len(group)))
-            checks.update(zip(group,result))
+                    tips=contracts.select_tips(s['frozen']['tips'],{t['task']},t['text'])))
+            result=self.items(s,'review',evidence.REVIEW+contracts.REVIEW,data,evidence.parse_review)
+            checks.update(zip(group,result,strict=True))
         s.update(review=checks,probes=probes)
         self.resolve(s,static)
 
@@ -258,7 +307,7 @@ class Engine:
             review=s['review'].get(key,{})
             reason=review.get('reviews',{}).get(i['id'])
             # A correct answer alone cannot clear a speaker or format violation.
-            constrained=i['code'] in {'LANG-02','LANG-04'} or (
+            constrained=i['code'] in {'LANG-02','LANG-04','OBS-01'} or (
                     i['code']=='LANG-03' and evidence.grader_instruction(turns.get(key,{})))
             ruling=s['decisions'].get(key,{})
             explained=constrained and ruling.get('action') in ('supply','author') and ruling.get('base')==digest(s['doc'])
@@ -278,6 +327,11 @@ class Engine:
                 if any(p['key']==k and p['field']==q['field'] and p['reason']==q['reason'] for p in issues):
                     continue
                 issues.append(dict(q,key=k,code='SEM-01',id=digest([k,q])[:24],impact=q['reason']))
+        recorded={(q['key'],q['code'],q['field']) for q in issues}
+        for k,t in turns.items():
+            checks=contracts.issues(k,t,s['review'].get(k,{}),s.get('briefs',{}).get(k) or s['request'],
+                                    s['plans'].get(k,{}))
+            issues.extend(q for q in checks if (q['key'],q['code'],q['field']) not in recorded)
         for k,relations in s.get('probes',{}).items():
             for p in relations:
                 if p.get('result')!='需复核' or p['code'] not in ('MR01','MR02','MR04'):
@@ -290,6 +344,7 @@ class Engine:
                         fix='核对该变化是否适用于本题，确认触发条件。',example=p['evidence'],impact=p['invariant']))
         from rulebook import check_rules
         issues+=check_rules(s['doc'],s['frozen']['rules'])
+        issues=semantic_memory.merge_findings(issues)
         # A semantic correction is not a style waiver. Do not silently repair facts the author cannot know.
         protected=set(d['batch'].get('protect',[]))
         for isolated in s.get('isolated',[]):
@@ -321,21 +376,18 @@ class Engine:
                     eligible={k for k in eligible if k.split('/')[0] not in ids}
             s['eligible']=sorted(eligible) if '' not in human else []
             s['status']='repair' if s['eligible'] else 'waiting'
-        s['checkedVersion']=digest([d,s['frozen'],s['seals'],s['review']])
+        s['checkedVersion']=contracts.version(s)
         self.store.save(s,'全批复检' if s['cycle'] else '对抗质检',dict(issues=issues,review=digest(s['review']),renewed=renewed))
 
     def capture(self,s):
         if s['purpose']!='production' or not s['changed'] or s['mode']=='audit' or s.get('learned'):
             return
-        from rulebook import propose
         tips=lessons.candidates(s['source'],s['doc'])
         semantic,deferred=semantic_memory.distill(s,tips)
         tips+=semantic
-        self.store.learn(signature(s['source']),tips)
-        rules=propose(self.store,tips)
         s.pop('error',None)
-        s['learned']=dict(tips=tips,rules=rules,deferred=deferred)
-        self.store.save(s,'保存已复检经验',s['learned'])
+        s['learned']=dict(tips=tips,rules=[],deferred=deferred)
+        self.store.save(s,'保存已复检经验',s['learned'],record_tips=True)
 
     def repair(self,s):
         d=s['doc']
@@ -348,17 +400,21 @@ class Engine:
                        risks=[i for i in s['issues'] if i['key']==k],ruling=s['decisions'].get(k)) for k in group]
             for item in data:
                 k=item['key']
+                item['brief']=s.get('briefs',{}).get(k) or s['request']
+                item['evidence_plan']=s['plans'].get(k)
                 item['context']=repair_policy.context(d,k,idx,cases[k.split('/')[0]],s.get('visible'))
                 item['proposed']=repair_policy.suggestions(item['turn'],item['risks'])
+            data=contracts.bind(data,[s['id'],s['cycle'],digest(data)],'repair')
             def validate(r):
-                edits=r['edits']
+                edits=contracts.order(data,r['edits'],partial=True)
                 if not isinstance(edits,list) or len(set(x['key'] for x in edits))!=len(edits):
                     raise ValueError('修订结果必须按题号列出')
                 for e in edits:
-                    if e['key'] not in group or not isinstance(e['changes'],dict):
+                    if (not any(x['key']==e['key'] and x['ref']==e['ref'] for x in data)
+                            or not isinstance(e['changes'],dict)):
                         raise ValueError('返稿超出授权题号')
                 return edits
-            prompt=REPAIR
+            prompt=REPAIR+contracts.REPAIR+contracts.BIND
             if any(x['ruling'] and x['ruling']['action']=='regenerate' for x in data):
                 prompt+=' 对指定重出的题可更改原话。按原考点、难度、需求和覆盖补题，保留题号并重新核验。'
             edits=self.invoke(s,'repair',prompt,data,validate)
@@ -491,19 +547,12 @@ def _adjudicate(store,k,version,key,action,reason):
         if not s['revisions'] or s['status'] not in ('passed','waiting','isolated'):
             raise ValueError('没有可撤销的修订')
         revision=s['revisions'].pop()
-        if s.get('learned'):
-            origin=signature(s['source'])
-            with store.connect() as db:
-                for tip in s['learned']['tips']:
-                    db.execute('DELETE FROM tips WHERE event=?',(digest([origin,tip]),))
-            for rule in s['learned']['rules']:
-                latest=next(x for x in store.rules(False) if x['id']==rule['id'])
-                store.rule_save(latest,'suspend','来源修订撤销，等待重新验证。',latest['version'])
+        retract=bool(s.get('learned'))
         restored=revision['prior']
         remaining={k for k,t in flatten(restored).items() if t!=flatten(s['source'])[k]}
         s.update(doc=restored,status='pending',cycle=s['cycle']+1,changed=sorted(remaining),
                  issues=[],seals={},review={},learned=None,decisions={},plans={})
-        return store.save(s,'撤销并撤回相关经验',dict(reason=reason))
+        return store.save(s,'撤销并撤回相关经验',dict(reason=reason),retract=retract)
     if s['status'] not in ('waiting','isolated') or action not in (
             'author','reviewer','custom','regenerate','isolate','supply'):
         raise ValueError('当前状态不允许该处理')
@@ -542,7 +591,7 @@ def snapshot(store,k):
                 purpose=s['purpose'],cycle=s['cycle'],history=h,issues=s['issues'],
                 summary=batch_plan.summary(s['doc'],s['issues'],s['changed']) if s['doc'] else {},
                 sample=s.get('sample'),coverage=mapping,target=s['target'],turns=len(idx),changed=s['changed'],
-                rows=idx,blind=s['seals'],plans=s['plans'],review=s['review'],decisions=s['decisions'],
+                rows=idx,blind=s['seals'],plans=s['plans'],briefs=s.get('briefs',{}),request=s['request'],review=s['review'],decisions=s['decisions'],
                 receipts=store.receipts(k),probes=s.get('probes',{}),error=s.get('error',''),
                 models=[s['frozen']['author'],s['frozen']['reviewer']],undo=bool(s['revisions']))
 
@@ -567,7 +616,7 @@ def deliver(store,k,out,repo=None):
             raise ValueError('当前版本尚未满足正式交付要求')
         if len(rows)!=s['target'] or set(s['review'])!=set(flatten(d)) or set(s['seals'])!=set(s['review']):
             raise ValueError('缺少逐轮复检或题量不符')
-        if s.get('checkedVersion')!=digest([d,s['frozen'],s['seals'],s['review']]):
+        if s.get('checkedVersion')!=contracts.version(s):
             raise ValueError('当前稿或独立结论与审核摘要不一致')
         if not store.audit_calls(k):
             raise ValueError('缺少模型收据')
