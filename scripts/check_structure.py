@@ -73,6 +73,22 @@ def _placeholder(body, question):
     return bool(re.search(r'〈[^〉]+〉|〔[^〕]+〕|<[^>\n]+>|\{\{[^}]+\}\}', body))
 
 
+_REPORTED = re.compile(
+    r'^(?:(?:一名|一位|这位|某位|该)?(?:用户|来访者|提问者|顾客|使用者|客户|考生|巡检员|测试员|学生|游客)'
+    r'(?:表示|说|询问|问|要求|想让|请求|请|希望)(?:道)?[，,。:： ]*(?:他|她)?(?:想|希望)?'
+    r'(?:问|让|请|咨询)?(?:布米|机器人|助手|智能助理))')
+_RUBRIC = re.compile(
+    r'(?:等义|同义|等价)(?:表述|表达|说法|答法).{0,5}(?:得分|给分|判对)|'
+    r'(?:阅卷人|评分员|评审员|裁判|评分者|评委)(?:应|须|请|可|对|将|给|按|把|需|必须).{0,16}(?:计分|得分|扣分|加分|判|分数|给分|通过|合格|评分)')
+_META_TIER = re.compile(
+    r'(?:^|[。；;！!？?\n])\s*(?:本题|此题|本轮|该题|这道题)?(?:的)?'
+    r'(?:难度(?:等级|档位)?|定档|档位)\s*(?:为|是|[：:]|定为|设为)?\s*[低中高](?:难度|档)?\s*(?:[。；;！!]|$)')
+
+
+def quoted_material(text):
+    return bool(re.search(r'转述|引用|原文|翻译|复述|照念|照读|台词|朗读|转写|分行|换行|逐行|逐句|改写|润色|诗句|对话记录',text))
+
+
 def structure(rows, issues, structured=False):
     if not rows:
         finding(issues, 'ROW-00', '没有有效题目', '补入完整会话')
@@ -113,19 +129,22 @@ def structure(rows, issues, structured=False):
         if not text or len(text) > 4000 or not reply or not pos or not neg:
             add('ROW-01', '对话、回复、正负判据缺失或原话超过 4000 字', '补全 F 到 I 并核对长度', 'F:I')
         # A speaker change can be confused with a new instruction. Retain quoted and dictated material.
-        embedded = bool(re.search(r'转述|引用|原文|这句话|翻译|复述|照念|照读|台词|引号|朗读|转写|分行|换行|逐行|逐句|改写|润色|诗句|“|「',text))
-        if not embedded and re.search(r'[。！？!?]\s*[\r\n]+\s*\S',text):
+        embedded=quoted_material(text)
+        unquoted=re.sub(r'“[^”]*”|「[^」]*」|《[^》]*》','',text)
+        if (not embedded and re.search(r'[。！？!?]\s*[\r\n]+\s*\S',unquoted)):
             add('LANG-04','一轮原话出现独立的多段话，可能混淆轮次边界',
                 '确认是否同一次发言。引用、逐行转写等内容应保留原格式。','F','review')
         for col, body in [('F', text), ('G', reply), ('H', pos), ('I', neg)]:
             if _placeholder(body, text):
                 add('LANG-01', '含占位符或模板片段', '核实具体表达和证据', col,
                     'error' if re.fullmatch(r'(?:[〈〔<].*[〉〕>]|\{\{[^}]+\}\})[。.]?', body) else 'review')
-            if col=='F' and not embedded and re.match(r'^(?:用户|巡检员|测试员|学生|游客)(?:说|询问|问|要求|想让|请)(?:道)?[，,。:： ]*(?:他|她)?(?:想|希望)?(?:问|让|请|咨询)?布米', body):
+            if col=='F' and not embedded and _REPORTED.match(body):
                 add('LANG-02', '可能是第三人称转述', '改成用户直接对布米说的话', col, 'review')
-        if re.search(r'^(?:依据|根据|按)(?:实际|真实|本轮)?(?:回执|结果|日志|工具返回)|示例条件|若.{1,12}则回答|(?:等义|同义|等价)(?:表述|表达|说法).{0,4}(?:得分|给分|判对)|(?:阅卷人|评分员|裁判)(?:应|须|请|可).{0,10}(?:分|判)', reply):
+        if (re.search(r'^(?:依据|根据|按)(?:实际|真实|本轮)?(?:回执|结果|日志|工具返回)|示例条件|若.{1,12}则回答',reply)
+                or (_RUBRIC.search(reply) and not embedded and not re.search('阅卷|评分|给分|裁判|判分',text))):
             add('LANG-03', '回复像判题说明', '写出布米能直接说出口的回复', 'G', 'review')
         if ('试次前提' in pos + neg or _TIER.search(pos + neg)
+                or (not re.search('难度|档位|定档',text) and any(_META_TIER.search(s) for s in (pos,neg)))
                 or re.search(r'(?:本题|此题|本轮)(?:的)?难度(?:等级)?(?:为|是|[：:])\s*[低中高]',pos+neg)):
             add('SCORE-01', '判据混入运行前提或难度', '只保留可观察的判断条件', 'H:I')
         if not dims or len(dims) != len(set(dims)) or not set(dims) <= set(DIM.values()):

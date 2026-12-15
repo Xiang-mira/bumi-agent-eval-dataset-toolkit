@@ -25,6 +25,14 @@ def suggestions(t,issues):
     calls=p.get('calls',[])
     if not isinstance(calls,list) or not all(isinstance(c,dict) for c in calls):
         return {}
+    if 'DIFF-02' in codes and t.get('difficulty') in LEVELS and 'DIFF-03' not in codes:
+        basis=deepcopy(t.get('basis',{}))
+        if isinstance(basis,dict):
+            for field,value in basis.items():
+                if (field in ('intent','context_memory') and t['points'].get(field) and
+                    isinstance(value,list) and len(value)==2 and value[0] not in LEVELS and reason_valid(value[1])):
+                    value[0]=t['difficulty']
+                    proposed['basis']=basis
     if {'DIFF-01','DIFF-03'} & codes:
         tiers=set()
         for key in ('intent','context_memory'):

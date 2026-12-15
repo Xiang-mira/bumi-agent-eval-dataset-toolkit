@@ -439,7 +439,11 @@ def dependencies(doc, rows, issues):
                     err('DIM-03', '定档维度没有考点', '核实是否误加定档依据', 'J')
                 continue
             value = b.get(d)
-            if not isinstance(value, list) or len(value) != 2 or value[0] not in LEVELS or not reason_valid(value[1]) or _PLACEHOLDER.fullmatch(value[1].strip()):
+            if not isinstance(value, list) or len(value)!=2:
+                err('DIFF-02', DIM[d] + ' 缺少完整的档位及定档理由', '依次提供低中高档位和实际判断依据', 'D')
+            elif value[0] not in LEVELS:
+                err('DIFF-02', DIM[d] + ' 的定档依据使用无效档名', '保留有据的说明，按该能力使用低、中或高', 'D', actual=value[0])
+            elif not reason_valid(value[1]) or _PLACEHOLDER.fullmatch(value[1].strip()):
                 err('DIFF-02', DIM[d] + ' 缺少定档理由', '为真实考点注明档位和必需的判断', 'D')
             elif value[0] != row[3]:
                 err('DIFF-03', DIM[d] + ' 的依据与本轮档位冲突', '重审任务和各参与定档的维度', 'D', actual=value[0] + ' / ' + row[3])

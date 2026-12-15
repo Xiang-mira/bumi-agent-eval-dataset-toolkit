@@ -106,6 +106,35 @@ class BatchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'预测与审核记录'):
                 verify_cycles.run(args)
 
+    def test_missing_reason_is_not_an_invalid_tier(self):
+        from repair_policy import suggestions
+        t=flatten(self.ex)[self.key]
+        level,reason=t['basis']['intent']
+        t['basis']['intent'][0]='普通'
+        failure=next(x for x in lessons.diagnose(self.ex) if x['code']=='DIFF-02')
+        self.assertIn('无效档名',failure['reason'])
+        self.assertEqual(suggestions(t,[failure])['basis']['intent'],[level,reason])
+        t['basis']['intent']=[level,'']
+        self.assertTrue(any('缺少定档理由' in x['reason'] for x in lessons.diagnose(self.ex)))
+
+    def test_case_completion_contract_only_after_blind(self):
+        from evidence import blind_groups,bundles
+        t=flatten(self.ex)[self.key]
+        t['tool_policy']=dict(mode='forbidden',calls=[])
+        c=bundles(self.ex)
+        self.assertIn('auto_tools_1',c[self.key]['case_outline'][0]['checks'])
+        self.assertIn('t2_context_memory_1',c['Session-005/T01']['case_outline'][1]['checks'])
+        self.assertNotIn('auto_tools_1',str(list(blind_groups(self.ex))))
+        self.assertNotIn('case_outline',str(list(blind_groups(self.ex))))
+
+    def test_evaluation_metadata_has_contextual_exceptions(self):
+        t=flatten(self.ex)[self.key]
+        t['reply']+='请评委对等价说法给分。'
+        t['points']['reply'][0][0]+='难度定为低。'
+        self.assertTrue({'LANG-03','SCORE-01'}<={x['code'] for x in lessons.diagnose(self.ex)})
+        t['text']='请朗读给评委的评分说明，难度定为低。'
+        self.assertFalse({'LANG-03','SCORE-01'}&{x['code'] for x in lessons.diagnose(self.ex)})
+
     def test_order_and_ids(self):
         second=deepcopy(self.rem)
         second['cases'][0]['turns'][0]['text']='新的取件提醒。'
