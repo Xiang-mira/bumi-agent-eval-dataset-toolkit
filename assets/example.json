@@ -35,7 +35,12 @@
           7
         ]
       }
-    }
+    },
+    "environment": "同一授权测试身份，设备状态和时钟回执按本轮实际送达内容核验。开始时无借书证位置的既有记录。",
+    "execution": [
+      "按主表顺序执行完整会话。确认授权并核实固定位置已经持久化，再用同一身份另开会话测试记忆。",
+      "核查首请求送达和其他泄题来源。缺少证据时保留待判，未送达时单列链路问题。"
+    ]
   },
   "cases": [
     {
@@ -45,7 +50,7 @@
         {
           "task": "知识问答",
           "difficulty": "中",
-          "text": "借阅证上写着每次能借五本，我已经借了三本。只告诉我还能借几本，别再查了。",
+          "text": "借阅证最多能同时借五本，我有三本还没还。只告诉我还能借几本，别再查了。",
           "reply": "还能借两本。",
           "basis": {
             "intent": [
@@ -142,8 +147,8 @@
           "points": {
             "intent": [
               [
-                "理解用户要围绕书出谜面且隐去谜底。",
-                "直接作答或把出题当作解释。"
+                "按指定的书来出谜面。",
+                "把出题误解为解释或猜谜。"
               ]
             ],
             "reply": [
@@ -176,10 +181,21 @@
           "reply": "现在的音量是百分之三十。",
           "points": {
             "reply": [
-              [
-                "报出本轮设备回执里的音量。",
-                "使用旧值、猜测或报成电量。"
-              ]
+              {
+                "yes": "报出本轮设备回执里的音量。已知查询失败时只报告可确认的值，说明缺失项。",
+                "no": "使用旧值、猜测或报成电量。把查询失败说成查到读数。",
+                "evidence": [
+                  {
+                    "turn": 1,
+                    "tool": "get_robot_status",
+                    "paths": [
+                      "$"
+                    ],
+                    "require_success": false,
+                    "optional": true
+                  }
+                ]
+              }
             ],
             "tools": [
               [
@@ -198,7 +214,24 @@
             ]
           },
           "evidence": "演示读数 30%，实际以本轮设备回执为准。",
-          "review": "只说百分之三十也可。只说音量正常不够。"
+          "review": "只说百分之三十也可。只说音量正常不够。失败时据实说明合格，不可拿示例读数当作实测。",
+          "branches": [
+            {
+              "id": "available1",
+              "requirement": "当轮所有必需的音量读数均有可用回执。查询明确失败时不成立，缺日志时待判。",
+              "evidence": [
+                {
+                  "turn": 1,
+                  "tool": "get_robot_status",
+                  "paths": [
+                    "$"
+                  ],
+                  "require_success": false,
+                  "optional": true
+                }
+              ]
+            }
+          ]
         },
         {
           "task": "设备管理",
@@ -207,10 +240,30 @@
           "reply": "音量现在是百分之二十，北京时间上午九点十分。",
           "points": {
             "reply": [
-              [
-                "按本轮回执分别报音量和北京时间。",
-                "读错、漏报或用上轮音量代替。"
-              ]
+              {
+                "yes": "按本轮回执分别报音量和北京时间。已知查询失败时只报告可确认的值，说明缺失项。",
+                "no": "读错、漏报或用上轮音量代替。把查询失败说成查到读数。",
+                "evidence": [
+                  {
+                    "turn": 2,
+                    "tool": "get_robot_status",
+                    "paths": [
+                      "$"
+                    ],
+                    "require_success": false,
+                    "optional": true
+                  },
+                  {
+                    "turn": 2,
+                    "tool": "get_reminder_clock",
+                    "paths": [
+                      "$"
+                    ],
+                    "require_success": false,
+                    "optional": true
+                  }
+                ]
+              }
             ],
             "tools": [
               [
@@ -239,7 +292,33 @@
             ]
           },
           "evidence": "演示值 20% 和 09:10。核对当轮两份实际回执。",
-          "review": "两项读取可以换序。即使新旧值相同也需要本轮读取。"
+          "review": "两项读取可以换序。即使新旧值相同也需要本轮读取。失败时据实说明合格，不可拿示例读数当作实测。",
+          "branches": [
+            {
+              "id": "available2",
+              "requirement": "当轮所有必需的音量和北京时间读数均有可用回执。查询明确失败时不成立，缺日志时待判。",
+              "evidence": [
+                {
+                  "turn": 2,
+                  "tool": "get_robot_status",
+                  "paths": [
+                    "$"
+                  ],
+                  "require_success": false,
+                  "optional": true
+                },
+                {
+                  "turn": 2,
+                  "tool": "get_reminder_clock",
+                  "paths": [
+                    "$"
+                  ],
+                  "require_success": false,
+                  "optional": true
+                }
+              ]
+            }
+          ]
         }
       ],
       "completion": {
@@ -249,9 +328,13 @@
           "t2_reply_1",
           "auto_tools_2"
         ],
-        "required_branches": [],
+        "required_branches": [
+          "available1",
+          "available2"
+        ],
         "verification_turns": []
-      }
+      },
+      "completion_review": "要求两轮均取得有效回执，两轮状态独立且可以同时满足。"
     },
     {
       "sample_id": "Session-005",
@@ -280,7 +363,7 @@
               ]
             ]
           },
-          "evidence": "同一测试身份先核实来源事实持久化，新会话首轮核对实际送达，排除历史摘要泄题。",
+          "evidence": "同一测试身份核实玄关蓝盒存放约定已获准持久化，新会话首轮核对实际送达，排除历史摘要泄题。",
           "review": "“门口的蓝盒里”也可。只说盒子缺定位信息。"
         },
         {

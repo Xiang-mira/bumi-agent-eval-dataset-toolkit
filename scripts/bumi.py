@@ -4,12 +4,12 @@ from collections import Counter
 from pathlib import Path
 import sys
 from dataset_io import (read_json, save, sha, make_grid, workbook, read_grid, labels, key,
-                        DIM, HEAD, iter_turns, PARENT)
+                        DIM, HEAD, iter_turns, PARENT, CTX, SCENES, TOOLS, LEVELS, point)
 from check_structure import structure, parse_groups, finding, REF
 from check_dependencies import dependencies, policy, normal
 from export_platform import release
 from review_report import write_report
-from review_state import annotate, blockers, mark_followups, expire_reviews, affected, location
+from review_state import digest, annotate, blockers, mark_followups, expire_reviews, affected
 
 
 def extract(rows):
@@ -21,7 +21,7 @@ def extract(rows):
         p, q = parse_groups(r[7]), parse_groups(r[8])
         if list(p) != list(q) or any(len(p[k]) != len(q[k]) for k in p):
             raise ValueError(f'第 {num} 行正负条款不配对，先修订副本')
-        if any(x not in ('', 'N/A') for x in r[11:]) or PARENT.get(r[2]) != r[1]:
+        if r[15] or any(x not in ('', 'N/A') for x in r[11:15]) or PARENT.get(r[2]) != r[1]:
             raise ValueError(f'第 {num} 行含运行记录或场景冲突，先分离保留原始证据')
         t = dict(task=r[2], difficulty=r[3], text=r[5], reply=r[6], points={})
         for d, label in DIM.items():
@@ -49,6 +49,15 @@ def compare_rows(got, expected, issues):
                             HEAD[k] + ' 并同步修订后重建', 'error', i, r, chr(k + 65), a)
 
 
+def _hidden(turn):
+    """Retain non-cell properties even when the human-facing criteria are identical."""
+    fields = {k: v for k, v in turn.items() if k not in
+              ('task', 'difficulty', 'text', 'reply', 'points', 'context', 'review')}
+    fields['points'] = {dim: [{k: v for k, v in point(p).items() if k not in ('yes', 'no')}
+                              for p in items] for dim, items in turn['points'].items()}
+    return fields
+
+
 def changes_from(base, doc, issues, mode, protect, columns):
     def fail(reason):
         finding(issues, 'PROTECT-01', reason, '恢复受保护内容并检查本批授权范围')
@@ -73,21 +82,33 @@ def changes_from(base, doc, issues, mode, protect, columns):
     if columns and set(columns) - set('ABCDEFGHIJKLMNOP'):
         raise ValueError('--columns 用列字母连续填写，例如 FGHI')
     changes = []
-    for field in ('quotas', 'protect'):
-        if base['batch'].get(field) and base['batch'].get(field) != doc['batch'].get(field):
-            fail('保留原任务的保护范围和配额，调整任务单须新建批次')
+    for field in sorted(set(base['batch']) | set(doc['batch'])):
+        if field in ('resolutions', 'followups'):
+            continue
+        original, updated = [{field: b[field]} if field in b else {} for b in (base['batch'], doc['batch'])]
+        if digest(original) == digest(updated):
+            continue
+        changes.append(dict(key='batch', fields=[field], before=original, after=updated))
+        if mode == 'append' and field in ('sessions', 'turns') and updated:
+            continue
+        if field in ('protect', 'quotas', 'sessions', 'turns') or columns or mode == 'append' or protected:
+            fail('批次配置超出修订范围 ' + field)
+    for field in ('renumber', 'origin_map'):
+        if base.get(field) != doc.get(field):
+            fail('不得在修题时改写来源映射 ' + field)
     for k in dict.fromkeys([*before, *after]):
         x, y = before.get(k), after.get(k)
-        if x == y and a.get(k) == b.get(k):
+        if x == y and digest(a.get(k)) == digest(b.get(k)):
             continue
         fields = [chr(65 + i) for i in range(16) if not x or not y or x[i] != y[i]]
         sid = k.split('/')[0]
-        if x and y and columns and not set(columns) & set('HIJ'):
-            machine = ('tool_policy', 'rules', 'tool_score_groups', 'tool_semantics', 'branches', 'normal')
-            if any(a[k].get(m) != b[k].get(m) for m in machine):
-                fail(k + ' 在限定修改列外更改了工具或判据规则')
+        if x and y and columns:
+            if digest(_hidden(a[k])) != digest(_hidden(b[k])):
+                fail(k + ' 在限定修改列外更改了配套规则')
         if (mode == 'append' and x) or sid in protected or k in protected or (columns and x and set(fields) - set(columns)):
             fail(k + ' 修改了保护内容')
+        if x and y and digest(_hidden(a[k])) != digest(_hidden(b[k])):
+            fields.append('配套规则')
         changes.append(dict(key=k, fields=fields or ['配套规则'], before=a.get(k), after=b.get(k)))
     # 使用与可视化检测器相同的依赖检查和编号。
     _, linked = affected(base, doc)
@@ -100,9 +121,9 @@ def changes_from(base, doc, issues, mode, protect, columns):
         other = by_case.get(sid, {})
         left = {k: v for k, v in c.items() if k != 'turns'}
         right = {k: v for k, v in other.items() if k != 'turns'}
-        if left != right:
+        if digest(left) != digest(right):
             changes.append(dict(key=sid, fields=['会话规则'], before=left, after=right))
-            if mode == 'append' or (columns and not set(columns) & set('HIJ')) or sid in protected or any(x.startswith(sid + '/') for x in protected):
+            if mode == 'append' or columns or sid in protected or any(x.startswith(sid + '/') for x in protected):
                 fail(sid + ' 的目标或完成条件有变化')
     return changes
 
@@ -116,10 +137,21 @@ def check_targets(doc, rows, issues):
             calls = policy(t).get('calls', [])
             if type(i) == int and 0 <= i < len(calls):
                 counts['tools'][calls[i]['name']] += 1
-    for group, targets in doc['batch'].get('quotas', {}).items():
+    allowed = dict(scenes=SCENES, tasks=PARENT, context=CTX, dimensions=DIM.values(),
+                   tools=TOOLS, difficulty=LEVELS)
+    quotas = doc['batch'].get('quotas', {})
+    if not isinstance(quotas, dict):
+        raise ValueError('配额须为按类别分组的对象')
+    for group, targets in quotas.items():
         if group not in counts:
             raise ValueError('未知配额项目 ' + group)
+        if not isinstance(targets, dict):
+            raise ValueError(group + ' 配额须为对象')
         for k, v in targets.items():
+            if k not in allowed[group]:
+                raise ValueError(f'未知配额标签 {group} / {k}')
+            if type(v) != int and not (isinstance(v, list) and len(v) == 2 and all(type(i) == int for i in v)):
+                raise ValueError(f'{group} / {k} 须为整数或两个整数的闭区间')
             low, high = (v, v) if type(v) == int else v
             seen = counts[group][k]
             if not 0 <= low <= seen <= high:
@@ -197,8 +229,19 @@ def run(args):
                 if not args.base:
                     raise ValueError('增补、等量修订须提供 --base 原始建集稿')
                 base = read_json(args.base)
+                for field in ('followups', 'resolutions'):
+                    if field in base['batch']:
+                        doc['batch'][field] = base['batch'][field]
+                    else:
+                        doc['batch'].pop(field, None)
+                protect = args.protect
+                if args.mode == 'append':
+                    from sample_cases import align_append
+                    base, protect, mapping = align_append(base, doc, protect)
+                    if mapping:
+                        save(out / 'append-map.json', mapping)
                 expire_reviews(base, doc)
-                changes = changes_from(base, doc, issues, args.mode, args.protect, args.columns)
+                changes = changes_from(base, doc, issues, args.mode, protect, args.columns)
                 mark_followups(base, doc)
             elif args.base or args.protect or args.columns:
                 raise ValueError('保护参数需配合 --mode revise 或 append 使用')
@@ -234,7 +277,7 @@ def run(args):
             workbook(out / 'dataset.xlsx', make_grid(doc))
             report()
             unchanged()
-            folder = release(doc, out, args.repo, unchanged)
+            folder = release(doc, out, args.repo, unchanged, source_rows=rows)
             print('已通过离线核验，正式文件位于', folder)
         else:
             report()

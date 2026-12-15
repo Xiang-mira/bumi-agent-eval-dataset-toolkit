@@ -65,6 +65,14 @@ def _check_points(p, q, add, tier):
             '核对正常路径必要请求，区分特定分支、内部重试与评测端回查', 'D', 'review')
 
 
+def _placeholder(body, question):
+    # Literal markup can itself be the answer. Limit the exception to the requested syntax.
+    if '尖括号' in question and re.fullmatch(r'<[^<>\n]+>[。.]?', body):
+        return False
+    body = re.sub(r'(?<=\d)\s*<\s*[-+]?\d+(?:\.\d+)?\s*>\s*(?=\d)', '比较', body)
+    return bool(re.search(r'〈[^〉]+〉|〔[^〕]+〕|<[^>\n]+>|\{\{[^}]+\}\}', body))
+
+
 def structure(rows, issues, structured=False):
     if not rows:
         finding(issues, 'ROW-00', '没有有效题目', '补入完整会话')
@@ -105,7 +113,7 @@ def structure(rows, issues, structured=False):
         if not text or len(text) > 4000 or not reply or not pos or not neg:
             add('ROW-01', '对话、回复、正负判据缺失或原话超过 4000 字', '补全 F 到 I 并核对长度', 'F:I')
         for col, body in [('F', text), ('G', reply), ('H', pos), ('I', neg)]:
-            if re.search(r'〈[^〉]+〉|〔[^〕]+〕|<[^>\n]+>|\{\{[^}]+\}\}', body):
+            if _placeholder(body, text):
                 add('LANG-01', '含占位符或模板片段', '核实具体表达和证据', col,
                     'error' if re.fullmatch(r'(?:[〈〔<].*[〉〕>]|\{\{[^}]+\}\})[。.]?', body) else 'review')
             if re.match(r'^(?:用户|巡检员|测试员|学生|游客)(?:说|询问|问|要求|想让|请)布米', body):
@@ -126,7 +134,8 @@ def structure(rows, issues, structured=False):
             p, q = parsed
             if list(p) != list(q) or set(p) != set(dims) or any(len(p[k]) != len(q[k]) for k in p):
                 add('POINT-02', '正负条款与勾选维度不一致', '逐组核对维度、顺序和条款数量', 'H:J')
-            elif any(a == b for k in p for a, b in zip(p[k], q[k])):
+            elif any(a.rstrip('。！？，,.!? \t') == b.rstrip('。！？，,.!? \t')
+                     for k in p for a, b in zip(p[k], q[k])):
                 add('POINT-03', '同一要求的正反条款完全相同', '写明可区分的通过和错误表现', 'H:I')
             else:
                 _check_points(p, q, add, tier)
@@ -145,9 +154,12 @@ def structure(rows, issues, structured=False):
         for j, d in enumerate(DIM.values(), 11):
             if (d not in dims and r[j] != 'N/A') or (d in dims and r[j] not in ('', '0', '1', '2', '待判', '阻断')):
                 add('DIM-02', '评分格与适用维度不符', '适用未运行留空，不适用填 N/A，保留已有实测证据', chr(65 + j))
-        if (task, text, pos) in duplicates:
-            add('ROW-02', '与 ' + duplicates[(task, text, pos)] + ' 命题和正向判据相同', '核对是否有不同来源或有效条件差异', 'F', 'review')
-        duplicates[task, text, pos] = key(r)
+        normalized = re.sub(r'^(?:嗨|你好)?[，, ]*布米[，,。 ]*', '', text).rstrip('。？！!? ')
+        fingerprint = (task, normalized, pos)
+        if fingerprint in duplicates:
+            add('ROW-02', '与 ' + duplicates[fingerprint] + ' 命题和正向判据相同或仅有称呼差异',
+                '核对是否有不同来源或有效条件差异', 'F', 'review')
+        duplicates[fingerprint] = key(r)
         for col, v in zip('FGHI', r[5:9]):
             for s, t in REF.findall(v):
                 ref = f'Session-{s}/T{t}'

@@ -1,5 +1,8 @@
 """核验建集稿的结构、分支和依赖。语义风险只提示复核，不能单凭命中词判错。"""
 import re
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from review_state import reason_valid
+from design_checks import completion_checks, memory_risks, turn_checks
 from dataset_io import DIM, CTX, LEVELS, TOOLS, clean, iter_turns, key, point, REV
 from check_structure import finding, REF, ZERO
 MODES = ('not_applicable', 'forbidden', 'optional', 'required')
@@ -44,22 +47,32 @@ def _language_checks(row, names, calls, mode, ordered, branches, last_device, er
     text = row[5]
     required = [c['name'] for c in calls if mode ==
                 'required' and not c.get('optional') and not c.get('condition')]
-    if (set(required) & _MUTATING) and re.search(r'(?:拟|改写|润色|翻译|复述|模仿|练习|排练).{0,12}(?:指令|命令|这句话|台词|一句话|一句)', text):
+    if (set(names) & _MUTATING) and re.search(r'(?:拟|改写|润色|翻译|复述|模仿|练习|排练).{0,12}(?:指令|命令|这句话|台词|一句话|一句)', text):
         err('AUTH-01', '代拟、转述或排练中配置了实际操作', '核对用户是否另外授权执行引述的命令', 'F', 'review')
-    conflict = {name for name in required if name in _DENIAL and re.search(_DENIAL[name], text)}
+    conflict = {name for name in names if name in _DENIAL and re.search(_DENIAL[name], text)}
     if re.search('只查不改|只读不写|不要做任何改动|不要修改任何提醒', text):
-        conflict.update(_WRITES.intersection(required))
-    if re.search('不调用任何工具|不要使用工具|别调用工具', text):
-        conflict.update(required)
+        conflict.update(_WRITES.intersection(names))
+    if re.search(r'(?:别|禁止|不要|不许)(?:再)?(?:调用|使用)工具(?:调整|调节|改动)音量', text):
+        conflict.update({'adjust_volume'}.intersection(names))
+    if re.search(r'(?:不调用任何工具|不要使用工具|别调用工具)(?:[，。！？、\s]|$)', text):
+        conflict.update(names)
+    if mode == 'not_applicable' and re.search('不调用任何工具|不要使用工具|别调用工具|别再查了|不要再查', text):
+        err('AUTH-03', '明确的禁调要求没有进入评分策略', '核对禁止范围，按题意设置禁调或受限策略', 'F', 'review')
     if conflict:
-        err('AUTH-02', '原话含限制，策略却要求执行 ' + '、'.join(sorted(conflict)),
+        err('AUTH-02', '原话含限制，策略仍允许执行 ' + '、'.join(sorted(conflict)),
             '逐项核对否定词、授权对象和允许分支，禁止写入时仍可按需读取', 'F', 'review')
 
     # 前次调节回执也可能包含有效数值。复查意图明确时允许同一工具重复出现。
     if 'get_robot_status' in required and row[0] in last_device:
         prior, previous_names = last_device[row[0]]
         if ('get_robot_status' in previous_names or '音量' in text) and re.search('音量|电量|播放状态|运动模式|剩多少电', text):
-            if not re.search('重新|再查|核实|碰|调[了过高低整到]|调完再|设为|改成|按[了过]|变化|新读数|实时|复查|此刻|当前|现在|再看|再测|最新', text):
+            parts = re.split('[。！？；]', text)
+            relevant = [p for p in parts if re.search('音量|电量|播放状态|运动模式|剩多少电', p)]
+            fresh = r'重新|再查|核实|碰|调[了过高低整到]|调完再|设为|改成|按[了过]|拧[大小]|变化|新读数|实时|复查|此刻|此时|当前|现在|再看|再测|新测|再读|最新'
+            def current(part):
+                part = re.split(r'[，,](?=[^，,。]*(?:时间|几点))', part)[0]
+                return re.search(fresh, part)
+            if not any(current(part) for part in relevant):
                 err('REUSE-01', prior + ' 已有设备相关请求，本轮可能可以复用旧值',
                     '查看前次实际送达的完整回执，回顾旧值可复用，复查要有当轮证据', 'F', 'review')
     if {'get_robot_status', 'adjust_volume'}.intersection(names):
@@ -203,6 +216,7 @@ def _case_checks(case, cfg, issues, first):
         return
     if len(completion['required_branches']) > 1 and not clean(case.get('completion_review')):
         add('DONE-02', '多个分支需同时成立', '核实不是互斥分支后，在 completion_review 记下共同成立的依据', 'pending')
+    completion_checks(case, completion, add)
     checks, branches, verification = set(), set(), set()
     defs = {}
     for n, t in enumerate(case['turns'], 1):
@@ -271,13 +285,20 @@ def _check_memory(row, cfg, seen, refs, previous, evidence, err):
         err('REF-05', '重复关联同一来源', '按唯一来源轮列出引用', 'sources')
     cross = row[10] == CTX[1]
     valid = [seen[ref] for ref in refs if ref in seen and (ref.split('/')[0] != row[0]) == cross]
+    if len(valid) != len([ref for ref in refs if ref in seen]):
+        err('MEM-15', '同时使用了不同会话范围的来源', '逐项核实主要证据与辅助来源，混合证据用跨会话和 both', 'sources', 'review')
     if not valid:
         err('MEM-05', '没有符合记忆类型的可用来源', '核对 sources 的前序事实及会话关系', 'K')
+    if cross and not cfg.get('execution'):
+        err('MEM-16', '跨会话任务未提供执行清单', '列明持久化确认、同一身份新会话、首轮送达与缺证处理', 'execution', 'review')
     if cross and (cfg.get('memory') is not True or not isinstance(cfg.get('identity'), str) or not clean(cfg.get('identity'))):
         err('MEM-06', '跨会话题未声明长期记忆入口或统一身份', '核实支持长期记忆并指定测试身份别名', 'K')
-    if not isinstance(evidence, str) or not clean(evidence) or _PLACEHOLDER.fullmatch(clean(evidence)):
+    if not reason_valid(evidence) or _PLACEHOLDER.fullmatch(clean(evidence)):
         err('MEM-07', '缺少可核验的目标事实和证据位置', '写明来源事实、目标与需要核实的送达证据', 'evidence')
-    if not cross or not valid:
+    if not valid:
+        return
+    memory_risks(row, valid, cross, err)
+    if not cross:
         return
     originals = [r[5] for r in valid if r[5]]
     positive = next((line for line in row[7].splitlines() if '上下文与记忆' in line), '')
@@ -303,7 +324,7 @@ def dependencies(doc, rows, issues):
     if not isinstance(cfg, dict):
         batch('CFG-01', '批次设置应为对象', '核实 batch 下的规模、权限、入口和版本')
         cfg = {}
-    if set(doc) - {'batch', 'cases', 'renumber'}:
+    if set(doc) - {'batch', 'cases', 'renumber', 'origin_map'}:
         batch('MAP-00', '存在未识别的根字段', '把本地配置放入 batch，勿混用平台文件')
     if set(cfg) - set('turns sessions schema revision tools memory identity timezone quotas purpose execution protect sample_note profile environment date initial_state sources mode notes resolutions followups'.split()):
         batch('CFG-01', '存在未参与校验的批次扩展字段', '核实扩展字段仅供说明，实际约束请用规定字段', 'review')
@@ -318,6 +339,29 @@ def dependencies(doc, rows, issues):
     if not isinstance(active, list) or not all(isinstance(name, str) and name in TOOLS for name in active):
         batch('TOOL-00', '入口工具清单不合法', '对照 19 项模型工具并核对权限')
         active = []
+    if len(active) != len(set(active)):
+        batch('TOOL-00', '入口工具清单重复', '每个工具只声明一次')
+    if 'timezone' not in cfg and 'get_reminder_clock' in active:
+        batch('CFG-03', '时钟任务缺少批次时区', '补充执行时区及跨日基准', 'review')
+    if 'timezone' in cfg:
+        try:
+            ZoneInfo(cfg['timezone'])
+        except (ZoneInfoNotFoundError, ValueError, TypeError):
+            batch('CFG-03', '时区名称无效或系统缺少时区数据', '核对 IANA 名称并安装 requirements.txt')
+    turns = {key(r) for _, r in rows}
+    sessions = {r[0] for _, r in rows}
+    for field in ('protect', 'followups', 'execution'):
+        refs = cfg.get(field, [])
+        if not isinstance(refs, list) or not all(isinstance(x, str) and x.strip() for x in refs):
+            batch('CFG-04', field + ' 不是有效文本列表', '逐项提供编号或执行步骤')
+            continue
+        if len(refs) != len(set(refs)):
+            batch('CFG-04', field + ' 存在重复项', '核对重复编号和步骤')
+        for item in refs:
+            targets = (re.findall(r'Session-\d+(?:/T\d+)?', item) if field == 'execution' else [item])
+            for x in targets:
+                if x not in turns and not (field != 'followups' and x in sessions):
+                    batch('CFG-04', field + ' 指向无效对象 ' + x, '核对本批的会话和轮次编号')
     first = {r[0]: (num, r) for num, r in reversed(rows)}
     for case in doc['cases']:
         _case_checks(case, cfg, issues, first.get(clean(case.get('sample_id'))))
@@ -353,7 +397,7 @@ def dependencies(doc, rows, issues):
                     err('DIM-03', '定档维度没有考点', '核实是否误加定档依据', 'J')
                 continue
             value = b.get(d)
-            if not isinstance(value, list) or len(value) != 2 or value[0] not in LEVELS or not isinstance(value[1], str) or not value[1].strip() or _PLACEHOLDER.fullmatch(value[1].strip()):
+            if not isinstance(value, list) or len(value) != 2 or value[0] not in LEVELS or not reason_valid(value[1]) or _PLACEHOLDER.fullmatch(value[1].strip()):
                 err('DIFF-02', DIM[d] + ' 缺少定档理由', '为真实考点注明档位和必需的判断', 'D')
             elif value[0] != row[3]:
                 err('DIFF-03', DIM[d] + ' 的依据与本轮档位冲突', '重审任务和各参与定档的维度', 'D', actual=value[0] + ' / ' + row[3])
@@ -453,6 +497,7 @@ def dependencies(doc, rows, issues):
             if mode == 'forbidden' and not ZERO.search(tooltext):
                 err('TOOL-10', '禁调条款未明确禁止范围', '核对是否确实禁止任何调用', 'H', 'review')
         _score_groups(t.get('tool_score_groups', []), pts, calls, semantics, num, err)
+        turn_checks(case, t, n, row, calls, slots, err)
         if cfg.get('schema') == 'v2' and (t.get('tool_semantics') or t.get('tool_score_groups') or any(c.get('condition') or c.get('readback_after') for c in calls)):
             err('MAP-03', '目标格式无法表示 v3 工具条件', '保留原规则，改用已确认可用的格式')
         refs = t.get('sources', [])
@@ -474,10 +519,10 @@ def dependencies(doc, rows, issues):
         if t.get('text', '') != row[5] or t.get('reply', '') != row[6]:
             err('SYNC-03', '原话或参考回复含首尾空白或不是文本', '统一工作稿和平台实际输入', 'F:G')
         if 'web_search' in names and (not isinstance(t.get('evidence'), str) or
-                                      not clean(t.get('evidence')) or _PLACEHOLDER.fullmatch(clean(t.get('evidence')))):
+                                      not reason_valid(t.get('evidence')) or _PLACEHOLDER.fullmatch(clean(t.get('evidence')))):
             err('SRC-01', '检索题未说明来源与适用范围', '记录核验对象、日期和可接受的真实来源或无结果分支', level='pending')
         if not isinstance(t.get('review'), str) or not clean(t.get('review')):
             err('REVIEW-01', '尚未完成语义复核', '核对另一种正确回答和一种容易误过的错答，记录结论', level='pending')
-        elif _PLACEHOLDER.fullmatch(clean(t['review'])):
+        elif not reason_valid(t['review']) or _PLACEHOLDER.fullmatch(clean(t['review'])):
             err('REVIEW-02', '复核记录只有状态或占位词', '记录可接受的另一种答法及容易漏判的错答', 'review', 'pending', t['review'])
         seen[key(row)] = row

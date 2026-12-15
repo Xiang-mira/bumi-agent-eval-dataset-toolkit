@@ -2,7 +2,7 @@
 
 ## 本地运行
 
-使用 Python 3.11 或更高版本，安装 scripts/requirements.txt 中的 openpyxl。离线平台验证另需 Git、Node.js 22 或更高版本，以及已核对版本的本地平台仓库。无需启动平台、语音服务或裁判服务。
+使用 Python 3.11 或更高版本，安装 scripts/requirements.txt 中的 openpyxl 与 tzdata。离线平台验证另需 Git、Node.js 22 或更高版本，以及已核对版本的本地平台仓库。无需启动平台、语音服务或裁判服务。
 
 Windows 若 python 指向商店占位程序，改用 py -3 或 Codex 自带的 `$HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe`。PowerShell 用调用运算符 & 执行带空格的路径。脚本接受绝对路径。以下命令从技能根目录运行，各 --out 必须是尚不存在的目录。不要在原题库、平台源码或其他已有项目中建临时文件。
 
@@ -21,6 +21,8 @@ python -B -X utf8 scripts/bumi.py export out/new/dataset.xlsx --spec out/new/dra
 - build 可用 --template 指定同列位的空白 XLSX。默认模板深绿表头、白底、细框线、可筛选。J 列用逗号连接多个维度，按包含文字筛选。Excel 本地表不模拟飞书多选控件。
 - --base 取修订前的建集稿。--protect 可列多个完整会话或轮次。--columns 限制原题主表可改列，仍须复核配套规则。抽测按原顺序重编号，renumber 留对照，单独核对抽测覆盖。
 - 返回码 2 表示有阻断或调用失败。仅在导出时，尚未给出复核依据的风险也会阻止放行。检查 report.json 和 report.md。已确认的错误、尚未补全的必需信息都会阻止导出。review 是语义复核线索，逐一判断后再执行导出，不能用 review 注释豁免明确错误。
+
+新旧文件差异、原始行号、定向修订和执行清单的处理方式见[检查与迁移](validation.md)。
 
 ## 建集稿
 

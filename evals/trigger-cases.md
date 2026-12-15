@@ -21,6 +21,7 @@
 python -B -X utf8 -m unittest discover -s evals -v
 python -I -B -X utf8 evals/replay.py --repo 平台源码目录
 python -I -B -X utf8 evals/replay_memory.py --repo 平台源码目录
+python -I -B -X utf8 evals/replay_device.py --repo 平台源码目录
 ```
 
 

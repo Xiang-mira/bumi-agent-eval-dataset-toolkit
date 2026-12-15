@@ -13,7 +13,7 @@ from openpyxl import load_workbook
 
 import bumi
 from check_structure import structure
-from dataset_io import HEAD, clean, iter_turns, key, labels, make_grid, pairs, point
+from dataset_io import grid_rows, HEAD, clean, iter_turns, key, labels, make_grid, pairs, point
 
 
 MAX_INPUT = 64 * 1024 * 1024
@@ -106,22 +106,7 @@ def _json(raw):
 
 
 def _grid(data):
-    """遵循 dataset_io.read_grid 的清洗和行号规则，保留隐藏行，拒绝截断。"""
-    rows = []
-    for num, row in enumerate(data, 1):
-        if num > MAX_ROWS + 1:
-            raise ValueError(f'工作表超过 {MAX_ROWS} 行，请分批检查')
-        if not isinstance(row, (list, tuple)) or any(isinstance(v, (dict, list)) for v in row):
-            raise ValueError(f'第 {num} 行不是二维表格数据')
-        if any(clean(v) for v in row[16:]):
-            raise ValueError(f'第 {num} 行 P 列后有非空字段，请先核对表头')
-        values = [clean(v) for v in row[:16]]
-        if num == 1:
-            if [v.replace(' ', '') for v in values] != [v.replace(' ', '') for v in HEAD]:
-                raise ValueError('请使用 16 列标准题头，顺序为 ' + '、'.join(HEAD))
-        elif any(values):
-            rows.append((num, values + [''] * (16 - len(values))))
-    return rows
+    return grid_rows(data, max_rows=MAX_ROWS)
 
 
 def _excel(raw, sheet, archives):
@@ -144,7 +129,7 @@ def _excel(raw, sheet, archives):
             tab = options[0]
             # 一些生成器没有更新 dimension，不能因此漏掉末尾内容。
             tab.reset_dimensions()
-            return _grid(tab.iter_rows(values_only=True))
+            return grid_rows(tab.iter_rows(values_only=True), excel=True, max_rows=MAX_ROWS)
         finally:
             book.close()
     except ValueError:

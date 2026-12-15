@@ -216,11 +216,18 @@ class Workflow(unittest.TestCase):
     def test_real_export(self):
         folder = self.tmp/'draft'
         self.assertEqual(self.cli('build', ROOT/'assets/example.json', '--out', folder), 0)
+        # A physical gap before Session-002 must survive in source_row, not in platform indexes.
+        book = load_workbook(folder/'dataset.xlsx')
+        book.active.insert_rows(3)
+        book.save(folder/'dataset.xlsx')
+        book.close()
         folder2 = self.tmp/'export'
         repo = os.environ.get('BUMI_PLATFORM_REPO', Path.home()/'.codex/bumi-platform-51139b7')
         self.assertEqual(self.cli('export', folder/'dataset.xlsx', '--spec',
                          folder/'draft.json', '--out', folder2, '--repo', repo), 0)
         full = folder2/'正式交付'
+        second = read_json(full/'mapping.json')[1]
+        self.assertEqual((second['source_row'], second['row']), (4, 3))
         manifest = read_json(full/'manifest.json')
         self.assertEqual((manifest['sessions'], manifest['rows']), (5, 7))
         self.assertTrue(all(sha(full/name) == v for name, v in manifest['files'].items()))

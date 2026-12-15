@@ -1,5 +1,6 @@
 """Shared review decisions for the CLI, browser and exported issue list."""
 import hashlib
+import re
 import json
 from dataset_io import iter_turns, key
 from check_structure import finding
@@ -50,8 +51,23 @@ def unreviewed_batch(batch):
     return {k: v for k, v in batch.items() if k not in FIELDS}
 
 
+def reason_valid(value):
+    if not isinstance(value, str):
+        return False
+    body = re.sub(r'[\W_]+', '', value, flags=re.UNICODE).casefold()
+    return (len(body) >= 4 and any(c.isalpha() for c in body) and len(set(body)) > 1
+            and body not in {'没问题', '已核验', '正确', '确认', '无误', '符合要求', '已经确认',
+                             '已核验通过', '同上', 'todo', 'tbd', '通过', '已通过', '待补充'})
+
+
 def signature(doc):
-    return digest({'batch': unreviewed_batch(doc.get('batch', {})), 'cases': doc['cases']})
+    return digest({**doc, 'batch': unreviewed_batch(doc.get('batch', {}))})
+
+
+def runtime_changed(old, new):
+    return any(old['batch'].get(k) != new['batch'].get(k) for k in
+               ('timezone', 'revision', 'schema', 'identity', 'profile', 'environment', 'tools',
+                'initial_state', 'date', 'memory', 'execution'))
 
 
 def affected(old, doc):
@@ -76,6 +92,8 @@ def affected(old, doc):
         sid = c['sample_id']
         if sid in old_cases and old_cases[sid] != {k: v for k, v in c.items() if k != 'turns'}:
             changed.update(k for k in list(after) if k.startswith(sid + '/'))
+    if runtime_changed(old, doc):
+        changed.update(after)
     touched = set(changed)
     todo = list(changed)
     while todo:
@@ -98,6 +116,8 @@ def mark_followups(old, new):
     changed, linked = affected(old, new)
     cfg = new['batch']
     refs = set(old['batch'].get('followups', [])) | linked
+    if runtime_changed(old, new):
+        refs.update(flatten(new))
     old_cases = {c['sample_id']: {k: v for k, v in c.items() if k != 'turns'} for c in old['cases']}
     for case in new['cases']:
         sid = case['sample_id']
@@ -123,8 +143,9 @@ def annotate(doc, rows, issues):
         decisions = {}
         follow = []
     follow = set(follow)
+    existing = {location(x) for x in issues if x['code'] == 'LINK-01'}
     for num, r in rows:
-        if key(r) in follow and not any(x['code'] == 'LINK-01' and location(x) == key(r) for x in issues):
+        if key(r) in follow and key(r) not in existing:
             finding(issues, 'LINK-01', '来源或前文已更改，本轮需要复核', '对照前文检查事实、指代、判据和后续分支', 'review', num, r, '前文与来源')
     hashes = {}
     if doc:
@@ -144,7 +165,7 @@ def annotate(doc, rows, issues):
         signature_fields = [code, location(issue), issue.get('field'), issue.get('reason'), issue.get('actual')]
         issue['id'] = digest(signature_fields + [hashes.get(location(issue), whole)])[:24]
         reason = decisions.get(issue['id'])
-        if issue['level'] == 'review' and isinstance(reason, str) and reason.strip():
+        if issue['level'] == 'review' and reason_valid(reason):
             issue.update(level='info', reviewed=True, decision=reason.strip())
 
 

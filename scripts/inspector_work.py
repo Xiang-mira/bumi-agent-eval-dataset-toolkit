@@ -15,7 +15,7 @@ import io
 from dataset_io import (TOOLS, REV, SCENES, DIM, HEAD, read_json, make_grid, save,
                         key, workbook, iter_turns, sha)
 from check_structure import finding
-from review_state import (digest, signature, location, blockers, mark_followups,
+from review_state import (reason_valid, digest, signature, location, blockers, mark_followups,
                           annotate, flatten, expire_reviews, FIELDS, category, MODULES)
 from review_report import write_report
 from inspector_io import load_inputs, reconcile_grid
@@ -111,6 +111,11 @@ def archived_report(report):
                     row=it.get('row') if type(it.get('row')) is int else None)
         issues.append(item)
     annotate(None, [], issues)
+    for item, source in zip(issues, report.get('issues', [])):
+        for field in ('id', 'decision'):
+            if isinstance(source.get(field), str):
+                item[field] = source[field]
+        item['reviewed'] = source.get('reviewed') is True
     with tempfile.TemporaryDirectory() as temp:
         out = write_report(temp, [], issues)
     if isinstance(report.get('coverage'), dict):
@@ -145,8 +150,10 @@ def impact_guard(base, edited):
     if not isinstance(edited, dict) or not isinstance(edited.get('batch'), dict):
         raise ValueError('建集稿须包含 batch 与 cases')
     original = base['batch']
+    if any(base.get(k) != edited.get(k) for k in ('renumber', 'origin_map')):
+        raise ValueError('禁止改写抽样来源映射')
     for field in ('turns', 'sessions', 'protect', 'quotas'):
-        if original.get(field) != edited['batch'].get(field):
+        if digest(original.get(field)) != digest(edited['batch'].get(field)):
             raise ValueError('禁止在修题时更改批次规模、配额或保护项。调整任务范围请另立新批次。')
 
     def layout(d):
@@ -160,14 +167,47 @@ def impact_guard(base, edited):
             edited['batch'].pop(k, None)
     idx = flatten(edited)
     for bad in original.get('protect', []):
-        if bad in idx and idx[bad] != flatten(base)[bad]:
+        if bad in idx and digest(idx[bad]) != digest(flatten(base)[bad]):
             raise ValueError(bad + ' 属于受保护的原题')
         for old, new in zip(base['cases'], edited['cases']):
-            if old['sample_id'] == bad and old != new:
+            if old['sample_id'] == bad and digest(old) != digest(new):
                 raise ValueError('会话受保护，无法修改 ' + bad)
-            if bad.startswith(old['sample_id'] + '/') and {k: v for k, v in old.items() if k != 'turns'} != {k: v for k, v in new.items() if k != 'turns'}:
+            if bad.startswith(old['sample_id'] + '/') and digest(
+                    {k: v for k, v in old.items() if k != 'turns'}) != digest(
+                    {k: v for k, v in new.items() if k != 'turns'}):
                 raise ValueError('会话包含保护轮次，不能修改会话规则')
     make_grid(edited)
+
+
+def enforce_order(base, edited, job):
+    """Only the selected turns and their original downstream context are in scope."""
+    from review_state import sources, unreviewed_batch
+    routing = job.get('routing')
+    if not routing or not isinstance(routing, list):
+        raise ValueError('修订单缺少问题范围，请重新下载')
+    original = flatten(base)
+    targets = {k for item in routing for k in item['turns']}
+    if not targets <= original.keys():
+        raise ValueError('修订单包含不存在的轮次')
+    batch_issue = any(not item['turns'] for item in routing)
+    if not batch_issue and digest(unreviewed_batch(base['batch'])) != digest(unreviewed_batch(edited['batch'])):
+        raise ValueError('定向修订单不能改动批次配置')
+    allowed = set(targets)
+    previous = {}
+    for k, turn in original.items():
+        sid = k.split('/')[0]
+        if previous.get(sid) in allowed or allowed.intersection(sources(turn)):
+            allowed.add(k)
+        previous[sid] = k
+    outside = [k for k, t in flatten(edited).items()
+               if k not in allowed and digest(t) != digest(original[k])]
+    sessions = {k.split('/')[0] for k in allowed}
+    for old, new in zip(base['cases'], edited['cases']):
+        if old['sample_id'] not in sessions:
+            if digest(old) != digest(new):
+                outside.append(old['sample_id'])
+    if outside:
+        raise ValueError('修改超出修订单范围，请分开处理 ' + '、'.join(outside[:10]))
 
 
 def as_zip(folder):
@@ -339,13 +379,24 @@ class Work:
             if reimport['kind'] not in ('draft', 'paired') or not reimport['doc']:
                 raise ValueError('请返回包含原会话编号的完整建集稿')
             edit = reimport['doc']
+            has_receipt = False
             for name, raw in audit['raw'].items():
                 if name.endswith('history/return.json'):
+                    has_receipt = True
                     receipt = json.loads(raw.decode('utf-8-sig'))
                     if receipt.get('base') != signature(self.doc):
                         raise ValueError('当前工作副本已与转交时的版本不同，请在最新副本上重新合并修改')
                     if receipt.get('revised') != signature(edit):
                         raise ValueError('返回包与修订稿不一致，请重新生成返回包')
+                    request = audit['raw'].get(name[:-len('return.json')] + 'request.json')
+                    if not request or digest_bytes(request) != receipt.get('order'):
+                        raise ValueError('缺少匹配的修订单，请用新版 feedback.py 重新生成返包')
+                    job = json.loads(request.decode('utf-8-sig'))
+                    if job.get('draft_hash') != signature(self.doc) or job.get('source') != self.source_hash:
+                        raise ValueError('修订单来源与当前工作副本不符')
+                    enforce_order(self.doc, edit, job)
+            if not has_receipt and any(f['name'].lower().endswith('.zip') for f in p['files']):
+                raise ValueError('ZIP 缺少返包凭据，请使用正式返回包或明确选择普通建集稿')
             if edit == self.doc:
                 raise ValueError('修订稿与当前版本完全相同')
             diffs = []
@@ -397,7 +448,7 @@ class Work:
             if not self.doc or self.state[1] or not item or item['level'] != 'review':
                 raise ValueError('只可对当前的风险提示填写复核结论，错误不能手动放行')
             reason = p.get('reason', '').strip()
-            if not reason or reason in ('通过', '正确', '没问题', '确认', '无', '无误', 'ok', 'OK', '已核验'):
+            if not reason_valid(reason):
                 raise ValueError('请说明核对了什么，以及为何原题成立')
             edit = deepcopy(self.doc)
             edit['batch'].setdefault('resolutions', {})[item['id']] = reason
@@ -508,7 +559,7 @@ class Work:
             save(folder / 'history.json', self.history)
             if mode == 'work':
                 return 'bumi-working-copy.zip', as_zip(folder)
-            published = release(self.doc, folder, self.repo)
+            published = release(self.doc, folder, self.repo, source_rows=self.imported['rows'])
             return 'bumi-platform.zip', as_zip(published)
 
 

@@ -68,6 +68,10 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(found["actual"], [2])
         self.calls[-1]['optional'] = True
         self.turn['difficulty'] = '中'
+        locate(self.rem, 'BR-09', 'review')
+        self.turn['text'] = self.turn['text'].replace('不管改没改成都按原编号再查一遍', '按需复查')
+        self.turn['points']['tools'][2] = ['按需按原编号复查。', '复查时查错编号。']
+        self.turn['tool_score_groups'][2]['requirement'] = '按需按原编号复查'
         self.assertFalse(inspect(self.rem))
 
     def test_known_existing_reminder_may_skip_create(self):

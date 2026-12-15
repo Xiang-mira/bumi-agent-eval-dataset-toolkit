@@ -48,7 +48,7 @@ python -B -X utf8 scripts/inspector.py
 
 1. 打开「问题核验」，选中 `DIFF-03`。示例里，用户刚碰过音量键，请布米重新查音量，再报北京时间。
 2. 在「工具与分支」中核对两项必要请求。设备状态和时钟各查一次，工具难度应为中，题目却标成了高。
-3. 回到「题目与回复」，点击「采用中难度」和「保存并复检」。确认改动后查看异常清单，再到「修订记录」核对差异。
+3. 回到「题目与回复」，点击「采用中难度」和「保存并复检」。本例只纠正档位，两次读取及顺序要求未变，可选「已核实，继续沿用」。核对差异后确认保存，再到「修订记录」查看改动。
 4. 想看一批通过静态检查的题，导入 [assets/example.json](assets/example.json)。它包含 **5 个会话、7 轮对话**，覆盖五类场景。首页演示用的是另一批 8 轮合成题。
 
 检测器还能对照 `dataset.xlsx` 与 `draft.json`。只有 Excel 时，可先检查表头、编号、标签和可见的答分点。正式导出需要配套建集稿，其中保存了工具参数、记忆来源、执行分支和完成条件。
@@ -79,6 +79,8 @@ python -X utf8 scripts/bumi.py audit output/example/dataset.xlsx --spec output/e
 # 按完整会话抽取 4 轮，保留跨会话依赖和编号对照
 python -X utf8 scripts/bumi.py sample assets/example.json --turns 4 --out output/sample
 ```
+
+旧版工作稿升级前请看[检查与迁移](references/validation.md)。有动态读数的题目，要给回复考点绑定真实回执，并明确结果可得性。仅填写本地说明不能把数据送达裁判。旧版返包请从当前副本重新下载修订单并用新版脚本处理。
 
 先读 `report.md` 看覆盖情况和问题，程序处理可用 `report.json`。旧表提取、增补、等量修订和保护指定轮次的参数见[命令行与字段说明](references/platform.md)。
 
@@ -126,6 +128,7 @@ python -B -X utf8 -m unittest evals.test_diagnostics evals.test_sample -v
 
 ```sh
 python -B -X utf8 -m unittest discover -s evals -v
+python -I -B -X utf8 evals/replay_device.py
 python -B -X utf8 evals/browser_flow.py --channel msedge --large-demo
 ```
 

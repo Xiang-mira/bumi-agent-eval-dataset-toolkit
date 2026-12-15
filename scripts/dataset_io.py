@@ -60,30 +60,51 @@ def labels(v):
     return [x.strip() for x in re.split(r'[,，、;；\n]', v) if x.strip()]
 
 
+def grid_rows(data, *, excel=False, max_rows=100000):
+    """Keep source coordinates. Excel omits trailing empty cells in its XML."""
+    rows = []
+    num = 0
+    for num, row in enumerate(data, 1):
+        if num > max_rows + 1:
+            raise ValueError(f'工作表超过 {max_rows} 行，请分批检查')
+        if not isinstance(row, (list, tuple)) or any(isinstance(v, (dict, list)) for v in row):
+            raise ValueError(f'第 {num} 行不是二维表格数据')
+        if any(clean(v) for v in row[16:]):
+            raise ValueError(f'第 {num} 行 P 列后有非空字段，请先核对表头')
+        values = [clean(v) for v in row[:16]]
+        if num == 1:
+            if [v.replace(' ', '') for v in values] != [v.replace(' ', '') for v in HEAD]:
+                raise ValueError('请使用 16 列标准题头，顺序为 ' + '、'.join(HEAD))
+        elif any(values):
+            if not excel and len(row) != len(HEAD):
+                raise ValueError(f'第 {num} 行须显式给出 16 列，空值用空字符串')
+            for col, value in enumerate(row[:16], 1):
+                if isinstance(value, str) and value != value.strip():
+                    raise ValueError(f'{get_column_letter(col)}{num} 有首尾空白，请核实原文后再对账')
+            rows.append((num, values + [''] * (16 - len(values))))
+    if not num:
+        raise ValueError('缺少标准题头')
+    return rows
+
+
 def read_grid(path, sheet=None):
     p = Path(path)
     if p.suffix.lower() in ('.xlsx', '.xlsm'):
-        book = load_workbook(p, read_only=True, data_only=False)
+        book = load_workbook(p, read_only=True, data_only=False, keep_links=False)
         try:
-            if not sheet:
-                options = [s for s in book if str(s.cell(1, 1).value).replace(' ', '') == '用例ID']
-                if len(options) != 1:
-                    raise ValueError('请用 --sheet 指定唯一题库分页')
-                tab = options[0]
-            else:
-                tab = book[sheet]
-            data = [list(row) for row in tab.iter_rows(values_only=True)]
+            options = [t for t in book.worksheets if (t.title == sheet if sheet else
+                       clean(t.cell(1, 1).value).replace(' ', '') == '用例ID')]
+            if len(options) != 1:
+                raise ValueError('请用 --sheet 指定唯一题库分页')
+            tab = options[0]
+            tab.reset_dimensions()
+            return grid_rows(tab.iter_rows(values_only=True), excel=True)
         finally:
             book.close()
-    else:
-        data = read_json(p)
-    if not isinstance(data, list) or not data or not all(isinstance(x, list) for x in data):
-        raise ValueError('需要首行有题头的 16 列表格或二维 JSON')
-    if any(any(clean(v) for v in r[16:]) for r in data):
-        raise ValueError('P 列后有非空字段，请核对表头，避免截断数据')
-    if [clean(v).replace(' ', '') for v in data[0][:16]] != [v.replace(' ', '') for v in HEAD]:
-        raise ValueError('题头顺序应为 '+'、'.join(HEAD))
-    return [(i, [clean(v) for v in r[:16]]+['']*max(0, 16-len(r))) for i, r in enumerate(data[1:], 2) if any(clean(v) for v in r)]
+    data = read_json(p)
+    if not isinstance(data, list):
+        raise ValueError('需要首行有题头的二维 JSON')
+    return grid_rows(data)
 
 
 def point(item):

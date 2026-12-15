@@ -297,7 +297,7 @@ def _check_delivery(doc, stage, manifest):
             raise ValueError(f'发布前 {name} 内容发生变化')
 
 
-def release(doc, folder, repo, pre_publish=None):
+def release(doc, folder, repo, pre_publish=None, *, source_rows=None):
     # 待检文件仅在私有临时目录内存在，完成后同盘重命名。
     out = folder/'正式交付'
     if out.exists():
@@ -313,6 +313,10 @@ def release(doc, folder, repo, pre_publish=None):
             shutil.copyfile(folder/file, stage/file)
             if sha(folder/file) != sha(stage/file):
                 raise ValueError(file+' 交付副本不一致')
+        if source_rows is not None:
+            source = {r[0] + '/' + r[4]: n for n, r in source_rows}
+            for entry in mapping:
+                entry['source_row'] = source.get(entry['session'] + '/' + entry['turn'])
         save(stage/'mapping.json', mapping)
         if _canonical(read_json(stage/'mapping.json')) != _canonical(mapping):
             raise ValueError('考点映射清单回读不一致')

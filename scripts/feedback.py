@@ -4,7 +4,7 @@ import argparse
 import json
 import zipfile
 from inspector_io import _Archives, _json, MAX_INPUT
-from inspector_work import impact_guard, as_zip, digest_bytes
+from inspector_work import enforce_order, impact_guard, as_zip, digest_bytes
 from review_state import signature, mark_followups, expire_reviews
 from dataset_io import save, read_json, make_grid
 from bumi import check
@@ -36,6 +36,7 @@ def run(action, order, out, revised=None):
         raise ValueError('按版本返回需要原始建集稿与完整修改稿。仅有历史报告时请先核对源材料。')
     new = read_json(revised)
     impact_guard(draft, new)
+    enforce_order(draft, new, job)
     expire_reviews(draft, new)
     mark_followups(draft, new)
     if signature(new) == signature(draft):
@@ -49,6 +50,7 @@ def run(action, order, out, revised=None):
     save(folder / 'draft.json', new)
     write_report(folder, rows, issues, new)
     (folder / 'history').mkdir()
+    (folder / 'history' / 'request.json').write_bytes(items['history/request.json'])
     save(folder / 'history' / 'return.json', {'base': signature(draft), 'revised': signature(new),
                                               'source': job.get('source'), 'order': digest_bytes(items['history/request.json'])})
     (out / 'bumi-return.zip').write_bytes(as_zip(folder))

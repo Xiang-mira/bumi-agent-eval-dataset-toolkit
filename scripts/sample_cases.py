@@ -202,6 +202,76 @@ def _choose(cases, target):
     raise ValueError(f"保留完整会话及来源后无法抽取 {target} 轮，可选 " + "、".join(hints))
 
 
+def remap_batch(batch, mapping):
+    """Rewrite explicit references. Never guess the meaning of a removed prose step."""
+    def rename(m):
+        old = 'Session-' + m[2]
+        if old not in mapping:
+            raise ValueError('执行说明提及未入选的 ' + old + '，请先拆分步骤并核实依赖')
+        return m[1] + mapping[old].split('-')[1]
+
+    for field in ('protect', 'followups', 'execution'):
+        if field not in batch:
+            continue
+        steps = batch[field]
+        if not isinstance(steps, list) or not all(isinstance(x, str) for x in steps):
+            raise ValueError(field + ' 须为文本列表')
+        batch[field] = [_REF.sub(rename, step) for step in steps
+                        if not re.fullmatch(r'Session-\d{3,}(?:/T\d{2,})?', step)
+                        or step.split('/')[0] in mapping]
+
+
+def mapped_case(case, mapping, first_row):
+    def replace(match):
+        ref = 'Session-' + match[2]
+        if ref not in mapping:
+            raise ValueError(f'重编号后仍有未关联的会话引用 {ref}，请核对来源')
+        return match[1] + mapping[ref].split('-')[1]
+
+    updated = _rewrite(case, replace)
+    updated['sample_id'] = mapping[case['sample_id']]
+    for row, t in enumerate(updated['turns'], first_row):
+        for group in t.get('tool_score_groups', []):
+            if isinstance(group.get('source'), dict):
+                group['source']['row'] = row
+    return updated
+
+
+def align_append(base, new, protect):
+    """Match unchanged sessions in order, allowing only ID/reference and source-row shifts."""
+    from review_state import digest
+    mapping, matched = {}, []
+    cursor, row = 0, 2
+    for old in base['cases']:
+        while cursor < len(new['cases']):
+            c = new['cases'][cursor]
+            candidate = {**mapping, old['sample_id']: c['sample_id']}
+            proposed = mapped_case(old, candidate, row)
+            cursor += 1
+            row += len(c['turns'])
+            if digest(proposed) == digest(c):
+                mapping = candidate
+                matched.append(proposed)
+                break
+        else:
+            return base, protect, {}
+    if all(k == v for k, v in mapping.items()):
+        return base, protect, {}
+    aligned = deepcopy(base)
+    aligned['cases'] = matched
+    remap_batch(aligned['batch'], mapping)
+    for field in ('protect', 'execution', 'followups'):
+        if field in base['batch'] and new['batch'].get(field) == base['batch'][field]:
+            new['batch'][field] = deepcopy(aligned['batch'][field])
+    moved = []
+    for item in protect or []:
+        sid, sep, turn = item.partition('/')
+        if sid not in mapping:
+            raise ValueError('未找到指定保护对象 ' + item)
+        moved.append(mapping[sid] + sep + turn)
+    return aligned, moved, mapping
+
+
 def sample(doc, turns):
     """返回一个独立的、按原会话顺序重编号的精确轮数副本。"""
     if type(turns) is not int or turns < 1:
@@ -213,32 +283,20 @@ def sample(doc, turns):
     selected = [cases[i] for i in _bits(chosen)]
     mapping = {c["sample_id"]: f"Session-{i:03}" for i, c in enumerate(selected, 1)}
 
-    def replace(match):
-        ref = "Session-" + match[2]
-        if ref not in mapping:
-            raise ValueError(f"抽测后仍有未关联的会话引用 {ref}，请核对来源")
-        return match[1] + mapping[ref].split("-")[1]
-
     batch = deepcopy(doc.get("batch", {}))
     batch.update(turns=turns, sessions=len(selected))
     batch.pop("resolutions",None)
-    if "followups" in batch:
-        batch["followups"]=[_REF.sub(replace,ref) for ref in batch["followups"] if ref.split("/")[0] in mapping]
-    if "protect" in batch:
-        batch["protect"] = [_REF.sub(replace, ref) for ref in batch["protect"]
-                            if ref.split("/")[0] in mapping]
+    remap_batch(batch, mapping)
     if "quotas" in batch:
         batch.pop("quotas")
         batch["sample_note"] = "抽测副本按完整会话选题，已移除原批次配额，覆盖按抽测实际统计。"
     result = {"batch": batch, "cases": [], "renumber": mapping}
+    if 'renumber' in doc:
+        origins = doc.get('origin_map', doc['renumber'])
+        result['origin_map'] = {original: mapping[parent] for original, parent in origins.items()
+                                if parent in mapping}
     row = 2
     for case in selected:
-        updated = _rewrite(case, replace)
-        updated["sample_id"] = mapping[case["sample_id"]]
-        for t in updated["turns"]:
-            for g in t.get("tool_score_groups", []):
-                if isinstance(g.get("source"), dict):
-                    g["source"]["row"] = row
-            row += 1
-        result["cases"].append(updated)
+        result['cases'].append(mapped_case(case, mapping, row))
+        row += len(case['turns'])
     return result
