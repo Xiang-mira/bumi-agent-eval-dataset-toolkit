@@ -222,7 +222,7 @@ def workbook(path, rows, template=None, sheet=None):
                 6, 7, 8, 9, 16) else 'left', vertical='center', wrap_text=True)
             cell.fill = PatternFill('solid', fgColor='164D3D' if header else 'E8F5EC' if j == 2 else 'FFFFFF')
     from openpyxl.worksheet.filters import AutoFilter
-    tab.auto_filter = AutoFilter(ref=f'A1:P{max(2, len(rows)+1)}')
+    tab.auto_filter = AutoFilter(ref=f'A1:P{max((n for n,_ in rows),default=2)}')
     book.save(path)
     book.close()
     if read_grid(path, tab.title) != rows:

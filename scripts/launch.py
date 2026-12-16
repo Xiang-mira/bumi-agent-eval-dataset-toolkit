@@ -15,6 +15,7 @@ import uuid
 import webbrowser
 
 import dual
+from fast_checks import check_plan, profile_job
 from dataset_io import read_json, save
 from inspector import REPO, Server
 from native_session import Native, Unavailable
@@ -250,6 +251,11 @@ def show(info, no_browser=False):
 
 
 def run(args):
+    if args.cmd == 'check-plan':
+        parts = read_json(args.plan) if args.plan else None
+        quotas = read_json(args.quotas) if args.quotas else None
+        check_plan(parts, args.turns, quotas)
+        return dict(valid=True, turns=args.turns, model_requests_sent=0)
     if args.cmd == 'models':
         return dict(models=models())
     if args.cmd == 'setup':
@@ -262,6 +268,8 @@ def run(args):
     store = Store(cfg['root'], cfg['project'])
     if args.cmd == 'list':
         return store.list_jobs()
+    if args.cmd == 'profile':
+        return profile_job(store, args.job)
     key = create(store, cfg, args) if args.cmd == 'create' else args.job
     try:
         state = store.get(key)
@@ -270,6 +278,25 @@ def run(args):
             if current:
                 signal(store, key, current, 'stop')
             return dict(job=key, status='空闲后停服' if current else '未运行')
+        if args.cmd == 'resume' and state['frozen']['protocol'] != dual.protocol():
+            # Run pinned jobs only from the matching, locally archived release.
+            old = state['frozen']['protocol']
+            archived = {'1b0258a594727249b4a88ed3e476cf8b1789aac48d29e857e75c88a49ff11199',
+                        'b20aca1827f95c4ac2e7915df3bec8f02034f4b1d8c0de9608d95e01e88d6740',
+                        '4d2060b6acfccec431996a20fb3402ebf5c7a32123d8439cf0e083f7018f57cf',
+                        '039591660b297e84d47c4acb93727f8887322dcceede0f6ebd2e40eb90448fa1'}
+            saved = default_config().parent/'versions'/old[:16]/'scripts'/'launch.py'
+            if old not in archived or not saved.is_file():
+                raise ValueError('需要与批次冻结版本一致的程序')
+            command = [sys.executable, '-B', '-X', 'utf8', str(saved), '--config',
+                       str(args.config.resolve()), 'resume', key, '--port', str(args.port)]
+            if args.no_browser:
+                command.append('--no-browser')
+            if args.foreground:
+                command.append('--foreground')
+            if subprocess.call(command):
+                raise ValueError('原版恢复失败，已保留批次')
+            return
         if current:
             if state['status'] in RUNNABLE:
                 signal(store, key, current, 'resume')
@@ -287,6 +314,11 @@ def parse(argv=None):
     parser.add_argument('--config', type=Path, default=default_config(), help='本机项目配置路径')
     commands = parser.add_subparsers(dest='cmd', required=True)
     commands.add_parser('models', help='仅查询 Codex 原生型号，不提交题目')
+    check = commands.add_parser('check-plan', help='本地预检分组、配额和明确声明的工具')
+    check.add_argument('--turns', type=int, required=True)
+    check.add_argument('--plan', type=Path)
+    check.add_argument('--quotas', type=Path)
+    commands.add_parser('profile', help='只读统计已完成调用与题量').add_argument('job')
     setup = commands.add_parser('setup', help='保存项目、原生型号及环境配置')
     setup.add_argument('--root', type=Path, required=True)
     setup.add_argument('--project', required=True)
@@ -328,7 +360,7 @@ if __name__ == '__main__':
             serve(settings, job_id, listen_port, lambda info: write_json(Path(reply_path), info))
         except Exception as exc:
             write_json(Path(reply_path), {'error': str(exc)})
-            raise SystemExit(1)
+            raise SystemExit(1) from None
     else:
         try:
             output = run(parse())

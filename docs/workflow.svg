@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1230" viewBox="0 0 1080 1230" role="img" aria-labelledby="title desc" lang="zh-CN" xml:lang="zh-CN">
-<title id="title">布米 Agent 评测集 · 工作原理</title><desc id="desc">配置后用自然语言描述需求。A 分组出题，程序校验首稿。首组局部问题不影响其他独立组。合并后 B 在独立会话中先盲审再开卷核对。检测器保留全部题目，自动展示修订稿，用户可批量应用、逐题编辑、裁决争议或主动抽检。改动后整批复检，全批通过后用户可导出，已确认的修订经验供下一批使用。</desc>
+<title id="title">布米 Agent 评测集 · 工作原理</title><desc id="desc">A 每组一次提交设计和题稿，程序整理并校验首稿。首组独立质检后，其他组默认最多三组并行出题。B 先盲审再开卷，首次整批检查可复用首组仍有效的结论。用户在检测器确认改动后整批复检。核对版本和完整回执后，用户可导出全部通过的评测集。</desc>
 <defs><style>text{font-family:"Noto Sans SC","PingFang SC","Microsoft YaHei","Noto Sans CJK SC","Source Han Sans SC","WenQuanYi Micro Hei",sans-serif;font-variant-numeric:tabular-nums}</style>
 <marker id="go" markerUnits="userSpaceOnUse" markerWidth="15" markerHeight="15" refX="12" refY="7" orient="auto" viewBox="0 0 14 14"><path d="M0 0 13 7 0 14 3 7Z" fill="#10725B"/></marker>
 <marker id="redo" markerUnits="userSpaceOnUse" markerWidth="15" markerHeight="15" refX="12" refY="7" orient="auto" viewBox="0 0 14 14"><path d="M0 0 13 7 0 14 3 7Z" fill="#BC6B17"/></marker>
@@ -29,12 +29,12 @@
 </g>
 <text x="105" y="210" font-size="21" font-weight="500" fill="#FFFFFF" text-anchor="start" >读取用户需求和项目经验</text>
 <text x="105" y="241" font-size="21" font-weight="500" fill="#FFFFFF" text-anchor="start" >确定考点、证据和可接受的做法</text>
-<text x="105" y="272" font-size="21" font-weight="500" fill="#FFFFFF" text-anchor="start" >按完整会话分组，生成首稿</text>
+<text x="105" y="272" font-size="21" font-weight="500" fill="#FFFFFF" text-anchor="start" >每组一次提交设计和题稿</text>
 <rect x="654" y="126" width="354" height="164" rx="17" fill="#EDF8F2" stroke="#9FD1B7" stroke-width="1.7"/>
 <g transform="translate(677.5 146.5) scale(1.2083333333333333)">
 <path d="M12 1.5Q16 4 21 5V11C21 17 17 20 12 22.5 7 20 3 17 3 11V5Q8 4 12 1.5ZM8 11.8 11 14.8 16.5 9" fill="none" stroke="#085545" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" />
 </g>
-<text x="719" y="170" font-size="24" font-weight="700" fill="#085545" text-anchor="start" >程序检查首稿</text>
+<text x="719" y="170" font-size="24" font-weight="700" fill="#085545" text-anchor="start" >程序整理并检查首稿</text>
 <text x="679" y="209" font-size="20" font-weight="400" fill="#234C44" text-anchor="start" >检查字段、工具、分支和证据</text>
 <text x="679" y="240" font-size="20" font-weight="400" fill="#234C44" text-anchor="start" >每组最多提交三次</text>
 <text x="679" y="271" font-size="20" font-weight="400" fill="#234C44" text-anchor="start" >重复提交相同错误稿时提前停止</text>
@@ -49,8 +49,8 @@
 <path d="M2 6 12 1 22 6 12 11Z M2 11.5 12 16.5 22 11.5 M2 17 12 22 22 17" fill="none" stroke="#085545" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" />
 </g>
 <text x="719" y="388" font-size="24" font-weight="700" fill="#085545" text-anchor="start" >分组建集</text>
-<text x="679" y="427" font-size="20" font-weight="400" fill="#234C44" text-anchor="start" >首组局部问题留待整批确认</text>
-<text x="679" y="458" font-size="20" font-weight="400" fill="#234C44" text-anchor="start" >其余独立组照常生成并合并</text>
+<text x="679" y="427" font-size="20" font-weight="400" fill="#234C44" text-anchor="start" >首组先独立质检，再并行出题</text>
+<text x="679" y="458" font-size="20" font-weight="400" fill="#234C44" text-anchor="start" >默认最多三组并行，按序合并</text>
 <path d="M654 411H523" fill="none" stroke="#10725B" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#go)"/>
 <text x="587" y="395" font-size="19.5" font-weight="600" fill="#10725B" text-anchor="middle" >合并后</text>
 <rect x="74" y="344" width="446" height="192" rx="17" fill="#085545" stroke="none" stroke-width="1.7"/>
@@ -90,7 +90,7 @@
 <path d="M4 15 16.5 2.5Q17.5 1.5 18.5 2.5L21.5 5.5Q22.5 6.5 21.5 7.5L9 20 2.5 21.5ZM14 5 19 10M4 15 9 20M14 21H22" fill="none" stroke="#98500B" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" />
 </g>
 <text x="719" y="628" font-size="24" font-weight="700" fill="#98500B" text-anchor="start" >提前生成修订稿</text>
-<text x="679" y="667" font-size="20" font-weight="400" fill="#794614" text-anchor="start" >A 按规则小修，必要时重写</text>
+<text x="679" y="667" font-size="20" font-weight="400" fill="#794614" text-anchor="start" >程序修正标签，A 处理语义问题</text>
 <text x="679" y="698" font-size="20" font-weight="400" fill="#794614" text-anchor="start" >展示原文、原因、改后内容</text>
 <text x="679" y="729" font-size="20" font-weight="400" fill="#794614" text-anchor="start" >以及受到影响的关联题</text>
 <path d="M520 733H651" fill="none" stroke="#BC6B17" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#redo)"/>
@@ -121,7 +121,7 @@
 <g transform="translate(97.5 1054.5) scale(1.2083333333333333)">
 <path d="M4 15V20Q4 21 5 21H19Q20 21 20 20V15M12 2V15M7 10 12 15 17 10" fill="none" stroke="#085545" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" />
 </g>
-<text x="139" y="1078" font-size="24" font-weight="700" fill="#085545" text-anchor="start" >由用户导出完整评测集</text>
+<text x="139" y="1078" font-size="24" font-weight="700" fill="#085545" text-anchor="start" >核对版本和回执后由用户导出</text>
 <text x="102" y="1117" font-size="20" font-weight="400" fill="#234C44" text-anchor="start" >主表、完整底稿和质检报告</text>
 <text x="102" y="1149" font-size="20" font-weight="400" fill="#234C44" text-anchor="start" >平台包另做离线导入与一致性校验</text>
 <rect x="654" y="1034" width="354" height="137" rx="17" fill="#EDF8F2" stroke="#9FD1B7" stroke-width="1.7"/>

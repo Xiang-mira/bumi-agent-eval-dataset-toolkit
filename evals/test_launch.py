@@ -180,7 +180,7 @@ else:
             (self.root/'continue').touch()
             self.assertEqual(run('resume',key),info)
             wait_for('passed')
-            self.assertEqual([r['role'] for r in self.store.receipts(key)],['author','author','blind','review'])
+            self.assertEqual([r['role'] for r in self.store.receipts(key)],['author','blind','review'])
         finally:
             launch.run(self.args('stop',key))
             end=time.monotonic()+8

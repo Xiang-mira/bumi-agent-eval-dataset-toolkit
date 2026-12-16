@@ -94,22 +94,25 @@ class RoleContracts(unittest.TestCase):
         self.assertTrue(contracts.select_tips(self.st.tips(),{'提醒管理'},'先查询，只有一条才改期'))
         self.assertEqual(contracts.select_tips([{'task':'通用'}],set()),[{'task':'通用'}])
 
-    def test_frozen_plan_precedes_draft_and_only_open_review_gets_brief(self):
+    def test_joint_submission_freezes_plan_before_validation_and_only_open_review_gets_brief(self):
         p=self.provider
         special='提醒管理，唯一匹配才修改。'
         args=[dict(request='按原编号核对修改结果。',turns=1)]
         s=job(self.st,'design',p,mode='create',request=special,turns=1,parts=args)
         result=Engine(self.st,p).run(s['id'])
         self.assertEqual(result['status'],'passed')
-        plan,make,blind,review=[data for role,data in p.calls]
-        self.assertEqual(plan[0]['brief']['request'],special)
-        self.assertNotIn('draft',plan[0])
-        self.assertEqual(make['blueprint'][0],review[0]['evidence_plan'])
+        make,blind,review=[data for role,data in p.calls]
+        self.assertEqual(make['request'],special)
+        self.assertNotIn('blueprint',make)
+        self.assertEqual(make['slots'][0]['ref'],review[0]['evidence_plan']['ref'])
+        locked=result['blueprints'][0]
+        self.assertEqual(locked['plan'][0],review[0]['evidence_plan'])
+        self.assertEqual(locked['receipt'],self.st.receipts(s['id'])[0]['output'])
         self.assertEqual(review[0]['brief']['part'],args[0])
         self.assertNotIn(special,str(blind))
         self.assertNotIn('brief',blind[0])
         h=[i['action'] for i in self.st.history(s['id'])]
-        self.assertLess(h.index('出题前冻结能力与证据'),h.index('出题完成'))
+        self.assertLess(h.index('联合交稿后锁定能力与证据'),h.index('分组原稿已保存'))
         self.assertLess(h.index('盲审封存'),h.index('对抗质检'))
         tampered=deepcopy(result)
         tampered['request']='不再保留原编号。'

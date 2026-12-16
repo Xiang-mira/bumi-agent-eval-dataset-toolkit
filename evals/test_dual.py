@@ -61,6 +61,12 @@ class Fixture:
             result={'edits':[] if self.stall else edits}
         elif isinstance(data,dict):
             result={'draft':read_json(ROOT/'assets/reminder-draft.json')}
+            if 'slots' in data:
+                result['blueprint']=[dict(ref=x['ref'],stamp=x['stamp'],task='提醒管理',anchors=[],
+                    claim='考查明确授权与条件',evidence='查看首查数量和修改回执',
+                    shortcut='未经首查直接执行改期',alternative='多条时先追问原目标',
+                    missing='查不到时不得猜测数量',completion='原编号按预期改期并复查确认')
+                    for x in data['slots']]
         else:
             result={'items':[dict(claim='考查明确授权与条件',evidence='查看首查数量和修改回执',
                 shortcut='未经首查直接执行改期',alternative='多条时先追问原目标',

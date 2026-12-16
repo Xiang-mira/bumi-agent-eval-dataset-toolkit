@@ -231,6 +231,8 @@ def run(args):
                 if not args.base:
                     raise ValueError('增补、等量修订须提供 --base 原始建集稿')
                 base = read_json(args.base)
+                if 'quality_pending' in base:
+                    raise ValueError('原始工作副本尚未通过质检，请先在原批次处理')
                 for field in ('followups', 'resolutions'):
                     if field in base['batch']:
                         doc['batch'][field] = base['batch'][field]

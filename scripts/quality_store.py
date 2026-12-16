@@ -73,15 +73,20 @@ class Store:
                 raise ValueError('本批次已有任务在执行') from None
             yield
 
-    def audit_calls(self,k):
+    def audit_calls(self,k,expected=None):
         with self.connect() as db:
             sessions=set()
-            for raw,result in db.execute('SELECT receipt,result FROM calls WHERE job=?',(k,)):
+            recorded={}
+            for call,raw,result in db.execute('SELECT key,receipt,result FROM calls WHERE job=?',(k,)):
                 r=json.loads(raw)
-                if (r.get('output')!=digest(json.loads(result)) or not r.get('thread') or
+                if (not isinstance(r,dict) or r.get('output')!=digest(json.loads(result)) or
+                    not isinstance(r.get('thread'),str) or not r['thread'] or
                     r['thread'] in sessions or r.get('status')!='completed'):
                     raise ValueError('任务收据损坏或会话重复')
                 sessions.add(r['thread'])
+                recorded[call]=digest(r)
+            if expected is not None and (not expected or recorded!=expected):
+                raise ValueError('模型回执与本次作业的完整记录不符，暂停交付')
             return len(sessions)
 
     def progress(self,k,stage,done,total):

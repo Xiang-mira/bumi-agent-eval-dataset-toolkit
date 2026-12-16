@@ -396,7 +396,9 @@ def dependencies(doc, rows, issues):
     if not isinstance(cfg, dict):
         batch('CFG-01', '批次设置应为对象', '核实 batch 下的规模、权限、入口和版本')
         cfg = {}
-    if set(doc) - {'batch', 'cases', 'renumber', 'origin_map'}:
+    if 'quality_pending' in doc:
+        batch('MAP-00', '工作副本未完成质检', '回到原批次完成复检后再导出')
+    if set(doc) - {'batch', 'cases', 'renumber', 'origin_map', 'quality_pending'}:
         batch('MAP-00', '存在未识别的根字段', '把本地配置放入 batch，勿混用平台文件')
     if set(cfg) - set('turns sessions schema revision tools memory identity timezone quotas purpose execution protect sample_note profile environment date initial_state sources mode notes resolutions followups'.split()):
         batch('CFG-01', '存在未参与校验的批次扩展字段', '核实扩展字段仅供说明，实际约束请用规定字段', 'review')

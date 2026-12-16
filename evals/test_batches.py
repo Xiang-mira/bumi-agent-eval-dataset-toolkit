@@ -43,7 +43,8 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(created['status'],'passed')
         self.assertEqual(created['doc']['batch']['schema'],'v3')
         self.assertEqual(created['doc']['batch']['revision'],'51139b7')
-        self.assertEqual(self.store.audit_calls(k),4)
+        self.assertEqual(self.store.audit_calls(k),3)
+        self.assertEqual([r['role'] for r in self.store.receipts(k)],['author','blind','review'])
         old=deepcopy(created['doc'])
         old['batch'].pop('revision')
         k=job(self.store,'old',p,old,mode='revise')['id']

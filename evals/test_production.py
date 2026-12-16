@@ -248,16 +248,18 @@ class Production(unittest.TestCase):
         s=job(st,'test',model,request='提醒管理，条件改期并复查',turns=1,mode='create',purpose='development')
         state=engine.run(s['id'])
         self.assertIn('ARG-01',' '.join(state['author_returns'][0]['errors']))
-        self.assertIn('rejection',model.calls[2][1])
+        self.assertIn('rejection',model.calls[1][1])
+        self.assertEqual(model.calls[1][1]['blueprint'],state['blueprints'][0]['plan'])
+        self.assertNotIn('slots',model.calls[1][1])
         if repeat:
             self.assertEqual(state['status'],'author_rejected')
             self.assertFalse(state.get('doc'))
             self.assertTrue(all(role=='author' for role,_ in model.calls))
             engine.run(s['id'])
-            self.assertEqual(len(model.calls),3)
+            self.assertEqual(len(model.calls),2)
         else:
             self.assertEqual(state['status'],'passed')
-            self.assertEqual([r for r,_ in model.calls][:4],['author','author','author','blind'])
+            self.assertEqual([r for r,_ in model.calls][:3],['author','author','blind'])
 
     def test_retry(self):
         self.exercise(False)

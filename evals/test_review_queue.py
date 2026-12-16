@@ -72,6 +72,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual([x['group'] for r,x in p.calls if r=='author' and isinstance(x,dict)], [1,2])
         self.assertEqual(list(flatten(state['doc'])), [FIRST, SECOND])
         self.assertEqual(state['status'], 'preview', state.get('error', state['issues']))
+        self.assertEqual(state['reused'],dict(blind=1,review=0))
         self.assertEqual(len(state['review']), 2)
         self.assertEqual(state['candidates'][FIRST]['kind'], 'rewrite')
         self.assertEqual(state['source'], state['doc'])
@@ -84,7 +85,8 @@ class QueueTests(unittest.TestCase):
         result = engine.run(k)
         self.assertEqual(result['status'], 'passed', result['issues'])
         self.assertEqual(len(result['seals']), 2)
-        self.assertEqual(len([x for r,x in p.calls if r == 'blind']), 5)
+        self.assertEqual(result['reused'],dict(blind=0,review=0))
+        self.assertEqual(len([x for r,x in p.calls if r == 'blind']), 4)
 
     def test_partial_confirm_reopens_full_batch_and_rejects_old_page(self):
         state = self.begin(merge([self.bad, different(self.bad)]))

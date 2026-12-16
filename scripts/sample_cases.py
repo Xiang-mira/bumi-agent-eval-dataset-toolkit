@@ -15,11 +15,17 @@ _REF = re.compile(
 
 def _rewrite(case, visit):
     """仅处理题目中的人读引用，跳过机器 ID、工具实参和条件表达式。"""
+    def dialogue(match):
+        # A bare product or tracking number in speech is not a session reference.
+        suffix=match.string[match.end():]
+        return visit(match) if re.match(r'\s*/?\s*T\d{2,}(?!\d)',suffix,re.I) else match[0]
+
     def walk(value, prose=False):
         if isinstance(value, str) and prose:
-            return _REF.sub(visit, value)
+            return _REF.sub(dialogue if prose=='dialogue' else visit, value)
         if isinstance(value, dict):
-            return {k: walk(v, k in {"task_goal", "expected_behavior", "text", "reply",
+            return {k: walk(v, 'dialogue' if k in {'text','reply'} and isinstance(v,str) else
+                                    k in {"task_goal", "expected_behavior", "text", "reply",
                                      "basis", "yes", "no", "requirement", "review",
                                      "evidence", "sources"} or (prose and k in {"intent", "context_memory"}))
                     if k not in {"arguments", "rules", "predicate", "preconditions", "result"}
@@ -291,6 +297,8 @@ def sample(doc, turns):
         batch.pop("quotas")
         batch["sample_note"] = "抽测副本按完整会话选题，已移除原批次配额，覆盖按抽测实际统计。"
     result = {"batch": batch, "cases": [], "renumber": mapping}
+    if 'quality_pending' in doc:
+        result['quality_pending'] = deepcopy(doc['quality_pending'])
     if 'renumber' in doc:
         origins = doc.get('origin_map', doc['renumber'])
         result['origin_map'] = {original: mapping[parent] for original, parent in origins.items()

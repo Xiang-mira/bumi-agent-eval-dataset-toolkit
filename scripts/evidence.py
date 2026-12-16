@@ -1,7 +1,7 @@
 """Separate the user view, the sealed independent expectation and the author evidence."""
 import re
 import qa_contract
-from collections import defaultdict
+from fast_checks import pack
 from dataset_io import iter_turns, point, TOOLS
 from review_state import reason_valid
 
@@ -53,7 +53,7 @@ def components(doc):
             first=i+1
 
 
-def blind_groups(doc, visible=None, limit=16):
+def blind_groups(doc, visible=None, limit=16, *, skip=()):
     """One prompt per independent group at a time. No free-form batch metadata."""
     visible = visible or {}
     contract = tool_contract()
@@ -68,9 +68,10 @@ def blind_groups(doc, visible=None, limit=16):
     if absent:
         raise ValueError('缺少已授权工具定义')
     tools={k:contract[k] for k in cfg.get('tools',[]) if k in TOOLS and k in contract}
-    groups=defaultdict(list)
+    groups=[]
     for comp in components(doc):
-        depth=0
+        block=[]
+        groups.append(block)
         for c in comp:
             prior=[]
             for i,t in enumerate(c['turns'],1):
@@ -85,12 +86,10 @@ def blind_groups(doc, visible=None, limit=16):
                           tools={name:spec for name,spec in tools.items()
                                  if name!='web_search' or c.get('allow_web_search') is True},
                           timezone=tz, memory_enabled=cfg.get('memory') is True)
-                groups[depth].append((key,item))
+                if key not in skip:
+                    block.append((key,item))
                 prior.append(t['text'])
-                depth+=1
-    for group in groups.values():
-        for start in range(0,len(group),limit):
-            yield group[start:start+limit]
+    yield from pack(groups, limit)
 
 
 def case_outline(c,cfg):

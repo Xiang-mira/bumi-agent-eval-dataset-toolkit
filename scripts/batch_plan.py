@@ -5,6 +5,7 @@ import re
 
 from dataset_io import make_grid
 from review_state import flatten
+from sample_cases import mapped_case
 
 ID=re.compile(r'(?<![A-Za-z0-9])Session-\d+(?!\d)')
 
@@ -22,6 +23,8 @@ def volumes(total,maximum):
 
 
 def plan(total,maximum,parts):
+    if type(total)!=int or total<1 or type(maximum)!=int or maximum<1:
+        raise ValueError('轮数和分组大小应为正整数')
     if parts is None:
         return [dict(turns=n,request='') for n in volumes(total,maximum)]
     if (not isinstance(parts,list) or not parts or
@@ -59,28 +62,19 @@ def merge(parts,quotas=None):
         renumber={c['sample_id']:f'Session-{len(cases)+i:03d}' for i,c in enumerate(doc['cases'],1)}
         if len(renumber)!=len(doc['cases']):
             raise ValueError('分组内出现重复题号')
-        def translate(value):
-            def replace(match):
-                key=match.group(0)
-                if key not in renumber:
-                    raise ValueError('分组依赖不完整，请将来源与目标合并生成')
-                return renumber[key]
-            if isinstance(value,str):
-                return ID.sub(replace,value)
-            if isinstance(value,list):
-                return [translate(v) for v in value]
-            if isinstance(value,dict):
-                return {k:translate(v) for k,v in value.items()}
-            return value
-        for c in translate(doc['cases']):
-            for t in c['turns']:
-                for g in t.get('tool_score_groups',[]):
-                    if isinstance(g.get('source',{}).get('row'),int):
-                        g['source']['row']+=rows
-            cases.append(c)
-        rows+=len(make_grid(doc))
+        def replace(match,mapping=renumber):
+            key=match.group(0)
+            if key not in mapping:
+                raise ValueError('分组依赖不完整，请将来源与目标合并生成')
+            return mapping[key]
+        for case in doc['cases']:
+            cases.append(mapped_case(case,renumber,rows+2))
+            rows+=len(case['turns'])
         if config.get('execution'):
-            batch.setdefault('execution',[]).extend(translate(config['execution']))
+            steps=config['execution']
+            if not isinstance(steps,list) or any(not isinstance(x,str) for x in steps):
+                raise ValueError('执行清单应为文本数组')
+            batch.setdefault('execution',[]).extend(ID.sub(replace,x) for x in steps)
     batch.update(sessions=len(cases),turns=rows)
     if quotas:
         batch['quotas']=quotas

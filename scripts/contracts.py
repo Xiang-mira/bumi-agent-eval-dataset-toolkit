@@ -7,7 +7,11 @@ from dataset_io import PARENT, point
 from review_state import digest, reason_valid
 
 BIND = """ 每项结果必须逐字回传输入的 ref 和 stamp，禁止合并、遗漏或凭顺序猜题。"""
-PLAN = """ 在写题前只设计，不得提前写具体题面或参考答复。每项另给 task（一个允许的二级任务）和 anchors 数组（本轮必须体现的指定对象或场景，摘抄建集要求里的原词；无指定则为空）。列出允许的等价做法和无此能力也能通过的反例。证据必须是答复、原话、授权、上下文或允许的工具回执可验证的事实。禁止把必须猜测的心算过程作为硬性条件。"""
+JOINT = """ 分组一次交稿，只返回 {"blueprint":[...],"draft":{"batch":...,"cases":[...]}}。
+先按 slots 顺序逐轮设计，每个 blueprint 元素必须原样复制对应的 ref 和 stamp，另给 task（允许的二级任务）、anchors（本轮明确指定的对象或场景，逐字摘自 request 或 part.request，无指定则为空数组），以及以下六个各不少于六字的文本字段。
+claim 是考查的能力，evidence 是可核实的原话、授权、来源轮或回执字段，shortcut 是缺少能力也可能过关的反例，alternative 是应接受的等价做法，missing 是缺少证据时的处理，completion 是任务达成的可验证条件。不能要求不可见的心算过程。
+再按同一顺序写 draft。按会话顺序展开后，每一轮必须与对应设计一一匹配，设计和题稿轮数均等于 turns。ref 和 stamp 只放在 blueprint 中。普通承接不考记忆，记忆来源必须先于目标题。各组独立从 Session-001 编号。batch.execution 只写本组实际需要的步骤，不复制示例的执行清单。"""
+DRAFT_ONLY = """ 本组设计已锁定。只返回 {"draft":{"batch":...,"cases":[...]}}。严格沿用输入 blueprint 的逐轮任务、能力、证据和顺序，禁止生成或修改 blueprint。"""
 REVIEW = """ 每个结果另给 quote（逐字摘录本轮用户原话中至少8个连续字符，短则全文，优先选独有的对象或数字），alignment 对象含 met 布尔值和 basis 具体对照依据。按 brief 的原始委托、分组目标、配额及冻结的 evidence_plan 核查，不将草稿自述当作要求。偏离原始委托、分组或冻结能力目标才设 met=false。单纯答分点遗漏写到 coverage，不要重复判断为偏题。区分用户交付、场景背景、仅授权和环境负责的前置准备。若题面明确要求保存，应独立核实保存结果，不能仅凭授权推断已完成。未附额外需求时按题面目标核对。另给 observations 对象，键严格等于 draft.checks 的每个键，每个值包含 source（能独立证明或反驳此判据的具体事实）、observable 布尔值、duplicate_of（重复归责时填另一判据键，否则空串）。同源日志可以证明不同事实，不能把同一次答错直接归为多项失败。只需数值时不能要求不可见的推理过程。缺证、重复或偏题要如实报告。不要在 basis 中混入其他题的算式。"""
 REVIEW += qa_contract.REVIEW
 REPAIR = """ 以 brief 和 evidence_plan 为边界，不得把题目改成另一种能力或自行放宽授权。要消除重复归责，保留原目标，改为不同的可观察检查。"""
@@ -179,6 +183,25 @@ def validate_blueprint(plan,b):
     return plan
 
 
+def validate_design(rows, answer, brief, quotas):
+    """Bind the design to the requested slots before locking it for draft-only retries."""
+    from collections import Counter
+    from evidence import validate_items, LABELS
+    if not isinstance(answer, dict):
+        raise ValueError('联合返回必须为 JSON 对象')
+    ordered = order(rows, answer.get('blueprint'))
+    entries = validate_items({'items': ordered}, len(rows), LABELS)
+    plans = [validate_blueprint(entry, brief) for entry in entries]
+    tasks = Counter(entry['task'] for entry in plans)
+    scenes = Counter(PARENT[entry['task']] for entry in plans)
+    for name, counts in [('tasks', tasks), ('scenes', scenes)]:
+        for label, target in (quotas or {}).get(name, {}).items():
+            low, high = (target, target) if isinstance(target, int) else target
+            if not low <= counts[label] <= high:
+                raise ValueError(f'设计中的{label}有{counts[label]}轮，配额为{low}至{high}轮')
+    return plans
+
+
 def version(s):
-    return digest([s['doc'],s['frozen'],s['seals'],s['review'],s['request'],s.get('parts'),
+    return digest([s['doc'],s['frozen'],s['seals'],s['review'],s['request'],s.get('parts'),s.get('receipt_hashes'),
                    s.get('quotas'),s.get('briefs'),s.get('blueprints'),s.get('plans')])

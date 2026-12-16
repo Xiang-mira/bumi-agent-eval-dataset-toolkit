@@ -310,6 +310,8 @@ def _check_delivery(doc, stage, manifest):
 
 
 def release(doc, folder, repo, pre_publish=None, *, source_rows=None, tool_contract=None):
+    if 'quality_pending' in doc:
+        raise ValueError('工作副本尚未完成原批次质检，不能正式发布')
     _verify_parameters(doc,tool_contract)
     # 待检文件仅在私有临时目录内存在，完成后同盘重命名。
     out = folder/'正式交付'
