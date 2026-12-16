@@ -1,5 +1,7 @@
 """Isolated, ephemeral Codex app-server sessions. No API fallback or shared thread."""
 import argparse
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import os
 from pathlib import Path
@@ -12,12 +14,65 @@ import threading
 import time
 import tomllib
 
+import native_transport
 from review_state import digest
 from dataset_io import pairs
 
 
+_observer = ContextVar('native_event_observer', default=None)
+_HTTPS_FALLBACK = 'Falling back from WebSockets to HTTPS transport.'
+
+
+@contextmanager
+def observe_events(callback):
+    """Watch just the current call context, never the subprocess reader thread."""
+    token = _observer.set(callback)
+    try:
+        yield
+    finally:
+        _observer.reset(token)
+
+
+def _emit(name, **fields):
+    callback = _observer.get()
+    if callback is not None:
+        try:
+            callback(name, **fields)
+        except Exception:
+            # A failed measurement must not turn a paid response into a retry.
+            print('原生请求计时记录不完整', file=sys.stderr)
+
+
+def _error_code(error, default='unknown'):
+    """Only structured, allow-listed protocol fields may enter telemetry."""
+    if not isinstance(error, dict):
+        return default
+    detail = error.get('data')
+    if isinstance(detail, dict):
+        error = {**error, **detail}
+    info = error.get('codexErrorInfo')
+    for code in (info, error.get('code')):
+        if code in ('usageLimitExceeded', 'rateLimitExceeded', 'rate_limit_exceeded'):
+            return 'rate_limit'
+    statuses = [error.get('httpStatusCode'), error.get('code')]
+    if isinstance(info, dict):
+        statuses.extend(v.get('httpStatusCode') for v in info.values() if isinstance(v, dict))
+    for value in statuses:
+        if value in (429, '429'):
+            return 'rate_limit'
+        if type(value) is int and 400 <= value <= 599:
+            return 'http_' + str(value)
+    if info in ('contextWindowExceeded', 'badRequest', 'unauthorized', 'sandboxError'):
+        return info
+    return default
+
+
 class Unavailable(RuntimeError):
     """Technical failure, never a business decision."""
+
+    def __init__(self, *args, code='unavailable'):
+        super().__init__(*args)
+        self.code = code
 
 
 def guard_models(author, reviewer):
@@ -50,9 +105,14 @@ class Native:
             raise ValueError('未知角色')
         requested = self.author if role in ('author', 'repair') else self.reviewer
         request = dict(role=role, instructions=instructions, data=payload)
-        with tempfile.TemporaryDirectory(prefix='bumi-isolated-') as folder:
-            result, receipt = self._run(folder, requested, request)
-        verify(receipt, request, requested)
+        try:
+            with tempfile.TemporaryDirectory(prefix='bumi-isolated-') as folder:
+                result, receipt = self._run(folder, requested, request)
+            verify(receipt, request, requested)
+        except Exception as exc:
+            code = exc.code if isinstance(exc, Unavailable) else 'native_failure'
+            _emit('native_error', code=code, limited=code == 'rate_limit')
+            raise
         return result, receipt
 
     def _run(self, folder, model, request):
@@ -77,6 +137,8 @@ class Native:
             'OPENAI_API_KEY','CODEX_API_KEY','OPENAI_BASE_URL','OPENAI_API_BASE',
             'CODEX_THREAD_ID','CODEX_SESSION_ID','CODEX_TOOL_CALL_ID','CODEX_APP_TOOLS_PIPE_PATH'}
             and not k.startswith('BUMI_')}
+        native_transport.apply(env)
+        _emit('process_start')
         proc = subprocess.Popen(args, cwd=folder, env=env, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -104,14 +166,19 @@ class Native:
             receipt = dict(requested=model, input=digest(request), tools=[], environments=[],
                            rerouted=False, role=request['role'])
             answers = []
+            seen_text = False
             while True:
-                event = events.get(timeout=max(0,until-time.monotonic()))
+                remaining = until - time.monotonic()
+                if remaining <= 0:
+                    raise queue.Empty
+                event = events.get(timeout=remaining)
                 if event is None:
-                    raise Unavailable('原生进程退出，未收到完成回执')
+                    raise Unavailable('原生进程退出，未收到完成回执', code='process_exit')
                 i, m = event.get('id'), event.get('method')
                 r, data = event.get('result',{}), event.get('params',{})
                 if 'error' in event:
-                    raise Unavailable('原生协议失败 ' + str(event['error'].get('code','')))
+                    raise Unavailable('原生协议失败 ' + str(event['error'].get('code','')),
+                                      code=_error_code(event['error'], 'protocol'))
                 if m and i is not None:
                     raise Unavailable('拒绝原生任务的外部工具或权限请求')
                 if i == 1:
@@ -140,24 +207,45 @@ class Native:
                     send(4,'turn/start',threadId=receipt['thread'], environments=[],
                          input=[{'type':'text','text':json.dumps(request,ensure_ascii=False,separators=(',',':'))}],
                          effort='low')
+                    _emit('request_sent')
                 elif i == 4:
                     receipt['turn'] = r['turn']['id']
+                elif m == 'item/agentMessage/delta' and not seen_text and 'thread' in receipt:
+                    delta = data.get('delta')
+                    if (isinstance(delta, str) and delta.strip()
+                            and data.get('threadId', receipt['thread']) == receipt['thread']
+                            and ('turn' not in receipt or data.get('turnId', receipt['turn']) == receipt['turn'])):
+                        seen_text = True
+                        _emit('first_text')
                 elif m == 'mcpServer/startupStatus/updated' and data.get('status') in ('starting','ready'):
                     raise Unavailable('该原生进程仍启用了 MCP 工具，暂停隔离任务')
                 elif m == 'model/rerouted':
                     raise Unavailable('原生服务发生模型切换，拒绝替换')
-                elif m == 'error' and not data.get('willRetry'):
-                    raise Unavailable('原生服务未完成请求，请检查登录和连接')
+                elif m == 'warning':
+                    # Codex app-server reports this transport change separately from model routing.
+                    message = data.get('message')
+                    if (isinstance(message, str) and message.startswith(_HTTPS_FALLBACK)
+                            and data.get('threadId') in (None, receipt.get('thread'))):
+                        _emit('transport_fallback')
+                elif m == 'error':
+                    code = _error_code(data.get('error'))
+                    if not data.get('willRetry'):
+                        raise Unavailable('原生服务未完成请求，请检查登录和连接', code=code)
+                    _emit('native_retry', code=code, limited=code == 'rate_limit')
                 elif m in ('item/started','item/completed'):
                     item = data['item']
                     if item['type'] not in ('userMessage','agentMessage','reasoning','plan'):
                         raise Unavailable('原生任务尝试使用外部能力')
                     if m=='item/completed' and item['type']=='agentMessage':
+                        if ('thread' not in receipt or data.get('threadId',receipt['thread'])!=receipt['thread']
+                                or data.get('turnId',receipt.get('turn'))!=receipt.get('turn')):
+                            raise Unavailable('原生输出与本次会话或轮次不匹配', code='invalid_turn')
                         answers.append(item['text'])
                 elif m=='turn/completed':
                     if (data['threadId']!=receipt.get('thread') or data['turn']['id']!=receipt.get('turn')
                             or data['turn']['status']!='completed' or not answers):
-                        raise Unavailable('原生任务没有有效完成结果')
+                        raise Unavailable('原生任务没有有效完成结果',
+                                          code=_error_code(data['turn'].get('error'), 'invalid_turn'))
                     answer = answers[-1].strip()
                     if answer.startswith('```'):
                         answer = answer.split('\n',1)[1].rsplit('```',1)[0].strip()
@@ -166,9 +254,10 @@ class Native:
                     if not isinstance(obj,dict):
                         raise Unavailable('原生返回须为 JSON 对象')
                     receipt.update(output=digest(obj),status='completed')
+                    _emit('response_end')
                     return obj, receipt
         except queue.Empty:
-            raise Unavailable('原生请求超时，保留现场待恢复') from None
+            raise Unavailable('原生请求超时，保留现场待恢复', code='timeout') from None
         finally:
             proc.stdin.close()
             try:

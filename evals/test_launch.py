@@ -2,10 +2,12 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Event
 import time
 import unittest
 from unittest.mock import patch
@@ -16,6 +18,7 @@ sys.path.insert(0, str(ROOT/'scripts'))
 
 import launch
 from dataset_io import read_json, save
+from inspector import Handler
 from native_session import Unavailable
 from quality_store import Store
 
@@ -86,6 +89,101 @@ class LaunchTests(unittest.TestCase):
             launch.run(self.args(*self.create,'--plan',str(plan)))
         self.assertFalse(self.store.list_jobs())
 
+    def test_worker_limits_are_creation_only(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            for value in ('0', '9', '1.5'):
+                with self.subTest(workers=value), self.assertRaises(SystemExit):
+                    self.args(*self.create, '--workers', value)
+            for option in (['--workers','4'], ['--adaptive']):
+                with self.subTest(option=option), self.assertRaises(SystemExit):
+                    self.args('resume', 'original', *option)
+
+    def test_workers_frozen_without_leaking_cli_overrides(self):
+        self.setup_project()
+        with patch.dict(os.environ, BUMI_WORKERS='1', BUMI_ADAPTIVE='0'):
+            for width in (3, 4, 6, 8):
+                options = ['--workers', str(width)] + (['--adaptive'] if width == 8 else [])
+                key = launch.create(self.store, self.cfg, self.args(*self.create, *options))
+                frozen = self.store.get(key)['frozen']
+                self.assertEqual((frozen['workers'], frozen['adaptive']), (width, width == 8))
+                self.assertEqual(frozen['timeout'], self.cfg['timeout'])
+            with self.assertRaises(ValueError):
+                launch.create(self.store, self.cfg, self.args(*self.create, '--workers', '6', '--adaptive', '--turns', '0'))
+            self.assertEqual((os.environ['BUMI_WORKERS'], os.environ['BUMI_ADAPTIVE']), ('1', '0'))
+            inherited = launch.create(self.store, self.cfg, self.args(*self.create))
+            self.assertEqual(self.store.get(inherited)['frozen']['workers'], 1)
+            del os.environ['BUMI_WORKERS'], os.environ['BUMI_ADAPTIVE']
+            default = launch.create(self.store, self.cfg, self.args(*self.create))
+            self.assertEqual(self.store.get(default)['frozen']['workers'], 3)
+            self.assertFalse(self.store.get(default)['frozen']['adaptive'])
+
+    def test_reused_inspector_uses_each_jobs_timeout_and_rejects_old_protocol(self):
+        self.setup_project()
+        with launch.Server(0, quality=self.store, native=True) as server, patch.object(launch.dual, 'Engine') as engine:
+            server.native_timeout = 60
+            for timeout in (900, 45):
+                key = launch.create(self.store, dict(self.cfg, timeout=timeout), self.args(*self.create))
+                state = self.store.get(key)
+                started = Event()
+                engine.return_value.run.side_effect = lambda *a, **kw: started.set()
+                server.start_job(key, state['version'])
+                self.assertTrue(started.wait(5))
+                self.assertEqual(engine.call_args.args[1].timeout, timeout)
+            other = launch.create(self.store, self.cfg, self.args(*self.create))
+            prior = self.store.get(other)
+            with patch.object(launch.dual, 'protocol', return_value='another-version'), self.assertRaisesRegex(ValueError, '程序版本'):
+                server.start_job(other, prior['version'])
+            self.assertEqual(prior, self.store.get(other))
+            self.assertEqual(engine.call_count, 2)
+
+    def test_pre_upgrade_job_requires_the_original_launcher(self):
+        self.setup_project()
+        old = '4de19fa29cd00b60e7e9e0eb82bbeb574aa2dccb924856b96d2e049f7e0226ab'
+        with patch.object(launch.dual, 'protocol', return_value=old):
+            key = launch.create(self.store, self.cfg, self.args(*self.create))
+        original = self.store.get(key)
+        with patch.dict(os.environ, CODEX_HOME=str(self.root)), patch.object(launch.subprocess, 'call', return_value=0) as archived:
+            args = self.args('resume', key, '--no-browser')
+            with self.assertRaisesRegex(ValueError, '冻结版本'):
+                launch.run(args)
+            archived.assert_not_called()
+            path = launch.default_config().parent/'versions'/old[:16]/'scripts'/'launch.py'
+            path.parent.mkdir(parents=True)
+            path.touch()
+            launch.run(args)
+            self.assertEqual(archived.call_args.args[0][4], str(path))
+            self.assertIn(key, archived.call_args.args[0])
+        self.assertEqual(original, self.store.get(key))
+
+    def test_profile_and_inspector_read_live_metrics_without_modifying_job(self):
+        self.setup_project()
+        key = launch.create(self.store, self.cfg, self.args(*self.create, '--workers', '6', '--adaptive'))
+        before = self.store.get(key)
+        stats = dict(elapsed_s=73.25, active=2, queued=1, peak=4, limit=6, effective=3,
+                     retries=1, limited=1, reason='已降至 3 路', ready=False, eligible=0, previewed=0, human=0)
+        with launch.Server(0, quality=self.store) as server, patch('performance.summary', return_value=stats):
+            handler = Handler.__new__(Handler)
+            handler.server = server
+            profile = launch.run(self.args('profile', key))
+            current = handler.quality_task(dict(op='show', job=key))['current']
+            self.assertNotIn('requests', profile)
+            self.assertEqual(profile['performance'], stats)
+            self.assertEqual(profile['model_requests_sent'], 0)
+            self.assertEqual(current['performance'], stats)
+            self.assertTrue(current['adaptive'])
+            self.assertEqual(current['timeout'], self.cfg['timeout'])
+            update = handler.quality_task(dict(op='poll', job=key))
+            self.assertEqual(update['performance'], stats)
+            self.assertNotIn('rows', update)
+            self.assertNotIn('requests', update)
+            records = [dict(kind='run'), dict(kind='request', ok=False, first_text_s=None),
+                       dict(kind='notice'), dict(kind='request', ok=True, cached=True)]
+            with patch('performance.records', return_value=records):
+                details = launch.run(self.args('profile', key, '--requests'))
+                self.assertEqual(details['requests'], [records[1], records[3]])
+        self.assertEqual(self.store.get(key), before)
+        self.assertEqual(self.store.receipts(key), [])
+
     def test_ready_for_review_opens_without_another_model_request(self):
         self.setup_project()
         key = launch.create(self.store,self.cfg,self.args(*self.create))
@@ -98,6 +196,11 @@ class LaunchTests(unittest.TestCase):
         with patch.object(launch.Server,'start_job',create=True) as starter:
             launch.serve(self.cfg,key,0,stop)
             starter.assert_not_called()
+
+    def test_stop_marker_can_disappear_before_the_lock_is_released(self):
+        self.setup_project()
+        with patch.object(self.store, 'executing', side_effect=[ValueError('locked'), contextlib.nullcontext()]):
+            self.assertIsNone(launch.active(self.store, '0'*32))
 
     def test_background_reopen_uses_existing_server_and_stop_cleans_up(self):
         self.setup_project()
@@ -163,7 +266,7 @@ else:
                                   capture_output=True,encoding='utf8',timeout=35)
             self.assertEqual(proc.returncode,0,proc.stderr)
             return json.loads(proc.stdout)
-        info = run(*self.create)
+        info = run(*self.create, '--workers', '4', '--adaptive')
         key = info['job']
         def wait_for(status):
             deadline = time.monotonic()+20
@@ -186,6 +289,12 @@ else:
             end=time.monotonic()+8
             while launch.active(self.store,key) and time.monotonic()<end:
                 time.sleep(.1)
+        report = launch.run(self.args('profile', key, '--requests'))
+        self.assertEqual(report['performance']['limit'], 4)
+        self.assertTrue(report['performance']['ready'])
+        self.assertIsNotNone(report['performance']['elapsed_s'])
+        self.assertEqual([(r['role'], r['ok']) for r in report['requests'] if r['issued']],
+                         [('author', True), ('blind', False), ('blind', True), ('review', True)])
 
     def test_catalog_requires_codex(self):
         with patch.object(launch.shutil,'which',return_value=None),self.assertRaises(Unavailable):

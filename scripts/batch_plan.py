@@ -81,6 +81,70 @@ def merge(parts,quotas=None):
     return dict(batch=batch,cases=cases)
 
 
+def numbering(parts, merged):
+    """Verify the actual rewrite, including the target of each backward reference."""
+    offset = 0
+    result = {}
+    for index, part in enumerate(parts, 1):
+        mapping = {}
+        seen = {}
+        for n, case in enumerate(part['cases'], 1):
+            local = f'Session-{n:03d}'
+            if case['sample_id'] != local:
+                raise ValueError('分组会话编号须从 Session-001 连续递增')
+            mapping[local] = f'Session-{offset+n:03d}'
+        for case in part['cases']:
+            sid = case['sample_id']
+            current = merged['cases'][offset]
+            if current['sample_id'] != mapping[sid] or len(current['turns']) != len(case['turns']):
+                raise ValueError('合并会话编号或轮次不匹配')
+            expected = mapped_case(case, mapping, len(result)+2)
+            for n, (before, after) in enumerate(zip(case['turns'], current['turns'], strict=True), 1):
+                local = f'{sid}/T{n:02d}'
+                key = f'{mapping[sid]}/T{n:02d}'
+                refs = before.get('sources', [])
+                if (any(r not in seen for r in refs) or [seen[r] for r in refs] != after.get('sources', [])
+                        or expected['turns'][n-1]['text'] != after['text']):
+                    raise ValueError('合并前后的题面或来源引用不一致 '+key)
+                result[key] = dict(group=index, local=local, global_key=key,
+                                   local_sources=list(refs), sources=list(after.get('sources', [])))
+                seen[local] = key
+            offset += 1
+    if offset != len(merged['cases']):
+        raise ValueError('合并会话数量不匹配')
+    return result
+
+
+def group_failures(doc, parts):
+    """Recheck the original per-group limits after joining or revising complete cases."""
+    if not parts or not any(part.get('quotas') for part in parts):
+        return []
+    from bumi import check_targets
+    rows = make_grid(doc)
+    cases = iter(doc['cases'])
+    failures = []
+    offset = 0
+    for index, part in enumerate(parts, 1):
+        group, count = [], 0
+        while count < part['turns']:
+            case = next(cases, None)
+            if case is None or not case['turns']:
+                return [f'第{index}组缺少完整会话']
+            group.append(case)
+            count += len(case['turns'])
+        if count != part['turns']:
+            return [f'第{index}组与已冻结的会话边界不一致']
+        if part.get('quotas'):
+            findings = []
+            local = dict(batch=dict(doc['batch'], quotas=part['quotas']), cases=group)
+            check_targets(local, rows[offset:offset+count], findings)
+            failures.extend(f"第{index}组 {issue['code']} {issue['reason']}" for issue in findings)
+        offset += count
+    if next(cases, None) is not None or offset != len(rows):
+        return ['合并后的题稿与已冻结的分组数量不匹配']
+    return failures
+
+
 def classify(old,updated,problems,approved=False):
     """Prohibit weakening an objective as a way of 'fixing' a rubric."""
     if approved:

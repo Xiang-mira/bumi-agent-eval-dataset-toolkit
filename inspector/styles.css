@@ -1770,10 +1770,11 @@ td .mono {
 .qaTop .actions>*{min-width:0}
 #qaJob{width:clamp(180px,25vw,305px);text-overflow:ellipsis}
 #qaSync,.qaSidebar small,.qaDecide small{color:var(--sub)}
-.qaHero{margin:12px 0 8px}
 .qaOver{color:#29755d;letter-spacing:.035em;font-size:13px;font-weight:600}
 .qaSummary{font-size:13px;color:#526b61;margin:8px 0}
 .qaProgress{display:grid;grid-template-columns:auto minmax(50px,1fr) auto;align-items:center;gap:14px;color:var(--g);font-size:13px;font-weight:600}
+.qaPerformance{display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 16px;margin-top:10px;padding:8px 12px;border-radius:9px;background:var(--mint);color:var(--forest);font-size:13px;font-variant-numeric:tabular-nums}
+.qaPerformance strong{color:var(--g)}
 .qaTrack{height:6px;background:#dceae3;border-radius:6px;overflow:hidden}
 .qaTrack i{display:block;height:100%;background:#30996c;border-radius:inherit}
 .qaMetrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));overflow:hidden}
@@ -1830,7 +1831,6 @@ td .mono {
 .qaInputs label,.qaDecide label{display:block;color:var(--forest);font-size:13px;font-weight:600}
 .qaInputs input,.qaInputs select,.qaInputs textarea,.qaDecide textarea{display:block;width:100%;font-weight:normal;color:var(--ink);margin:6px 0 12px;font-size:14px}
 .qaInputs select[disabled],.qaInputs textarea[readonly]{background:var(--soft);color:var(--sub)}
-.qaFooter h2{margin:0 0 5px}
 @media(max-width:1080px){
   .qaMetric{padding:0 12px}
   .qaMetric strong{font-size:22px}
@@ -1845,9 +1845,9 @@ td .mono {
   .qaKeys{max-height:166px}
   .qaMetric{padding:6px 0;flex-direction:column;height:65px;gap:2px;justify-content:center;font-size:12px}
   .qaMetric strong{font-size:19px;line-height:1.1}
-  .qaHero h1{font-size:20px}
   .qaTop .qaSummary{font-size:12px;gap:3px}
   .qaProgress{gap:8px;font-size:12px}
+  .qaPerformance{gap:3px 12px;font-size:12px}
   .qaReply{display:block}
   .qaBlock h2{font-size:16px}
 }
@@ -1856,8 +1856,231 @@ td .mono {
   .qaTop button,#qaDetail button{font-size:12px;padding:0 8px;gap:4px}
   #qaJob{width:min(65vw,245px)}
   .qaTop .actions{gap:6px}
-  .qaTop .qaHero>.actions:last-child{display:grid;width:100%;grid-template-columns:1fr 1fr}
-  .qaTop .qaHero>.actions:last-child>*:last-child:nth-child(odd){grid-column:span 2}
   #qaDetail .qaOver{font-size:12px;letter-spacing:0}
   .qaPair>div,.qaCall{padding:10px}
 }
+
+/* Project-bound batch inspector. Local files keep their own navigation and state. */
+body {background:#f3f7f5}
+header .wrap{gap:clamp(16px,3vw,44px)}
+header .brand{color:#163e33}
+header .brand span{font-size:14px;font-weight:600;color:#47645a}
+header #toolbar{gap:12px}
+header #toolbar .switch-mode{font-weight:600;color:#125c47;background:#f6fbf8}
+header nav button{gap:7px}
+header nav button.active:after{border-radius:6px 6px 0 0}
+#quality{font-variant-numeric:tabular-nums}
+.quality{gap:16px;padding:0 0 38px}
+.quality .card{border:1px solid #dae6df;border-radius:14px;box-shadow:0 3px 10px #18482d04}
+.quality button:focus-visible,.batch-mode #nav button:focus-visible{outline-offset:-3px}
+.quality .qaTop{padding:24px 0 2px}
+.bxHead,.bxActionRow,.bxModels,.bxMeta,.bxTitle,.bxIcon,.bxSwitch,.bxFilters,.bxFacts,.bxStats,.bxGates,.bxVoice,.bxState,.bxPacks{min-width:0}
+.bxHead,.bxActionRow,.bxModels,.bxMeta,.bxSwitch,.bxFilters,.bxState,.bxVoice{display:flex;align-items:center;gap:12px}
+.bxHead,.bxActionRow{justify-content:space-between;flex-wrap:wrap;gap:10px 20px}
+.bxHead{align-items:flex-start}
+.bxName{flex:1 1 440px;min-width:0}
+.bxName h1{font-size:clamp(21px,1.7vw,27px);font-weight:690;color:#113c30;letter-spacing:-.03em}
+.bxName .tag{font-size:12px}
+.quality .bxName .actions{gap:12px}
+.bxMeta{flex-wrap:wrap;gap:3px 0;color:#60776f;font-size:13px;margin-top:5px}
+.bxMeta span+span:before{content:"";display:inline-block;width:3px;height:3px;margin:0 10px 3px;background:#9fb1a9;border-radius:100%}
+.bxActionRow{margin-top:10px}
+.bxModels{color:#264b3f;font:12px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;flex-wrap:wrap;gap:4px 7px}
+.bxModels svg{color:#408068}
+.bxModels span{color:#64786f}
+.bxModels i{height:11px;width:1px;background:#c5d6cc;margin:0 3px}
+.bxReadOnly{font-size:13px;color:#596e65;margin-top:10px}
+.bxReadOnly svg{margin-right:4px}
+.bxActionRow:has(+ #qaProgress:not(:empty)){margin-bottom:9px}
+.bxJob select{height:36px;background-color:#fff}
+.qaBlock,.qaSidebar{min-width:0}
+.quality .qaMetrics{gap:0;border-radius:13px}
+.quality .qaMetric{height:94px;display:flex;gap:14px;align-items:center;justify-content:flex-start;padding:0 clamp(16px,2vw,36px);transition:background .16s}
+.quality .qaMetric .bxValue{display:flex;flex-direction:column;align-items:flex-start;gap:4px;line-height:1.2}
+.quality .qaMetric small{font-size:13px;color:#52675f}
+.quality .qaMetric strong{font-size:27px;font-weight:650;letter-spacing:-.02em}
+.quality .bxIcon{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:40px;height:40px;background:#e6f4ee;border-radius:12px;color:#147858}
+.bxIcon svg,.qaMetric .bxIcon svg{width:21px;height:21px}
+.quality .qaMetric-preview .bxIcon{background:#fff1d8;color:#a9610f}
+.quality .qaMetric-manual .bxIcon{background:#f5edf9;color:#7f548f}
+.quality .qaMetric-unseen .bxIcon{background:#eff2f1;color:#75817a}
+.quality .qaMetric-all[aria-pressed=true] .bxIcon{display:none}
+.quality .qaMetric[aria-pressed=true]{background:#e5f5ec;box-shadow:inset 0 -3px #08734f}
+.quality .qaMetric-all[aria-pressed=true]{background:#124f3f;color:white;box-shadow:none}
+.quality .qaMetric-all[aria-pressed=true] :is(small,strong){color:white}
+.quality .qaMetric-all[aria-pressed=true]:after{display:none}
+.quality .qaMetric-all:not([aria-pressed=true]) .bxMiniRing{display:none}
+.quality .qaMetric .bxMiniRing{margin-left:auto;display:grid;place-items:center;isolation:isolate;position:relative;width:58px;height:58px;color:#f1fff5;border-radius:100%;background:conic-gradient(#85e4b0 var(--pass),#ffffff29 0);font-weight:600;font-size:13px}
+.bxMiniRing:before{position:absolute;content:"";inset:5px;background:#124f3f;border-radius:100%;z-index:-1}
+.quality .qaGrid{grid-template-columns:clamp(308px,28vw,400px) minmax(0,1fr);gap:16px}
+.quality .qaSidebar{padding:17px 15px 8px}
+.qaSidebar h3 small{font-weight:400;margin-left:5px}
+.qaSidebar .qaSearch{margin:10px 0 8px}
+.qaGrid .qaKeys{margin:8px -6px 0;padding:0 6px 6px;max-height:clamp(235px,calc(100dvh - 390px),730px)}
+.qaGrid .qaEntry{border-radius:9px;margin-top:3px;border:1px solid transparent}
+.qaGrid .qaEntry button{padding:10px 12px}
+.qaEntry .qaRowMeta{color:var(--sub);font-size:12px;font-weight:400}
+.qaGrid .qaEntry .qaExcerpt{color:#32473e;font-size:13px}
+.qaGrid .qaEntry.current{border-color:#98cdb3;background:#eaf7f0;box-shadow:inset 3px 0 #16845d}
+.qaGrid .qaEntry.current button{color:#086343}
+.qaEntry .tag{font-size:11px}
+.qaEntry input,.qaSelectArea input{accent-color:var(--g)}
+#qaDetail{padding:22px 26px}
+#qaDetail h2{font-size:19px;color:#173f34;margin:16px 0 10px;line-height:1.6}
+#qaDetail .qaReply{background:#f1f6f3;border-radius:9px;gap:16px;line-height:1.7}
+.qaReply div,.bxRows td,.bxVoice p{white-space:pre-line}
+#qaDetail .qaCall{background:#fff8ea;border:1px solid #f1dcae;padding:14px 18px;border-radius:10px;color:#755124;font-size:14px;line-height:1.8}
+#qaDetail .qaCall p{margin:5px 0;color:#503a20}
+#qaDetail .qaPair>div{border-radius:10px}
+#qaDetail .qaPair:not(.qaDelta .qaPair)>div+div{background:#f1f5f3}
+#qaDetail .qaOver{color:#39705e}
+#qaDetail .qaPair h3{margin-bottom:8px}
+#qaDetail .qaDecide{padding:16px 0}
+#qaDetail .qaDecide .actions{gap:8px}
+#qaDetail .qaDecide button{height:32px;font-size:12px}
+.quality .qaBlock>h3{margin:18px 0 8px}
+.bxSection{margin-top:8px}
+.bxTitle h2,.qaBlock .bxTitle h2{font-size:18px;line-height:1.4;color:#153f33;margin:0}
+.bxTitle p,.bxPending .bxState p,.bxPack p,.bxPack small,.bxReturn p,.bxEvent p{margin-top:6px;line-height:1.7}
+.bxTitle p,.bxPack small,.bxEvent small,.bxVoice p,#bookCount{color:var(--sub);font-size:13px}
+.bxSwitch{background:#e3ede7;border-radius:10px;gap:3px;padding:4px;max-width:100%;flex-wrap:wrap}
+.bxSwitch button{height:32px;border-radius:7px;color:#516c60}
+.bxSwitch button[aria-pressed=true]{background:#fff;color:#125d45;box-shadow:0 1px 3px #1a493319;font-weight:650}
+.bxFacts,.bxGates,.bxDash,.bxPacks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.bxFacts,.bxGates{margin-block:18px}
+.bxFacts:empty{display:none}
+.bxFacts>div,.bxGates>div{background:#f2f7f4;padding:15px 18px;color:#587167;line-height:1.4;border-radius:10px;font-size:13px}
+.bxFacts b{display:block;font-size:22px;font-weight:650;color:#184a39;margin-top:6px}
+.bxGates .done{color:var(--g);background:#e8f7ef}
+.bxGates svg{margin-right:4px}
+.bxState{align-items:flex-start;background:#edf7f1;border:1px solid #c9dfd0;padding:20px;border-radius:12px;color:#204c3b}
+.bxState.bxStopped{background:#fff8ea;border-color:#efd8ab;color:#785018}
+.bxState.bxStopped .bxIcon{background:#ffebbe;color:#9c5d12}
+.bxState h2,.qaBlock .bxState h2{margin:0}
+.bxState p:last-child{font-size:13px}
+.bxReturn>div{padding:14px 2px;border-top:1px solid var(--line)}
+.bxReturn h3{margin:19px 0 8px}
+.bxReturn p{color:#586e63}
+.bxFilters{gap:9px;flex-wrap:wrap;margin:18px 0 12px}
+.bxFilters .qaSearch{flex:2 1 260px;margin:0}
+.bxFilters select{flex:1 1 120px;max-width:190px}
+.bxFilters input{width:100%}
+.bxApplied:empty{display:none}
+.quality .scrolltable{max-width:100%;max-height:65dvh}
+.quality .scrolltable table{min-width:480px}
+.quality .scrolltable td{vertical-align:middle;padding-block:12px}
+.quality .scrolltable tbody tr:nth-child(even){background:#f6fbf8}
+.quality .scrolltable button{height:auto;min-height:28px;white-space:normal;overflow-wrap:anywhere;max-width:100%}
+.quality .scrolltable .bxRows{table-layout:fixed;min-width:900px}
+.bxRows th:nth-child(1){width:150px}
+.bxRows th:nth-child(2){width:126px}
+.bxRows th:nth-child(3){width:70px}
+.bxRows th:last-child{width:94px}
+.bxRows td small{display:block;color:var(--sub);margin:4px 0}
+.bxRows td:first-child button{white-space:nowrap}
+.bxVoice{padding:12px 0;align-items:baseline;border-top:1px solid var(--line);margin-top:10px}
+.bxDash{grid-template-columns:repeat(2,minmax(0,1fr))}
+.bxFull{grid-column:1/-1}
+.bxDash .qaBlock{padding:22px 24px 18px}
+.bxBars{margin-top:14px}
+.bxBar,button.bxBar{display:grid;grid-template-columns:minmax(72px,1fr) 2fr 32px 50px;align-items:center;gap:8px;padding:6px 0;height:auto;text-align:left;width:100%;font-size:13px;white-space:normal}
+.bxBar b,.bxBar small{text-align:right}
+.bxBar small,.bxDonutRow small{color:#667a70;font-size:12px}
+.bxRail{height:9px;background:#eaf2ee;overflow:hidden;border-radius:5px}
+.bxRail i{display:block;background:#389b73;height:100%;border-radius:5px}
+.bxBar:hover .bxRail i{background:#17674f}
+.bxDonutRow{display:flex;align-items:center;justify-content:center;gap:clamp(14px,4vw,65px);margin:14px 0}
+.bxDonut{display:grid;place-items:center;width:158px;aspect-ratio:1;border-radius:50%}
+.bxDonut>div{display:grid;place-content:center;text-align:center;background:#fff;border-radius:50%;height:72%;width:72%;color:var(--sub);font-size:13px}
+.bxDonut b{font-size:26px;line-height:1.3;color:var(--forest)}
+.bxDonutRow button{display:flex;align-items:center;width:100%;gap:10px;justify-content:flex-start;height:40px;font-weight:500}
+.bxDonutRow button i{width:9px;height:9px;border-radius:3px}
+.bxDonutRow button b{min-width:54px;text-align:right}
+.bxDonutRow button small{margin-left:auto;min-width:32px;text-align:right}
+.bxEvent{padding:18px 18px 12px;margin:16px 0;background:#f7faf8;border:1px solid var(--line);border-radius:10px}
+.bxEdit{margin-top:12px}
+.bxPacks{grid-template-columns:repeat(3,minmax(0,1fr))}
+.bxPack{display:flex;flex-direction:column;align-items:stretch}
+.bxPack p{margin:0 0 22px}
+.bxPack small{margin-top:auto}
+.bxPack>button{margin-top:12px}
+.bxPack .bxIcon{background:#edf6f0}
+.qaBlock .qaPerformance{margin-top:18px}
+@media(max-width:1190px){
+  header .wrap{gap:18px}
+  .quality .qaMetric{gap:10px;padding:0 16px}
+  .quality .qaMetric .bxMiniRing{height:46px;width:46px}
+  .bxFacts,.bxGates{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:1010px){
+  #toolbar .local{display:none}
+  nav button svg{display:none}
+  .bxJob{flex:1 1 280px}
+  .bxJob #qaJob{flex:1}
+  .bxDash{grid-template-columns:minmax(0,1fr)}
+  .quality .qaMetric .bxIcon{display:none}
+  .quality .qaGrid{grid-template-columns:290px minmax(0,1fr)}
+  #qaDetail{padding:17px}
+}
+@media(max-width:800px){
+  .quality{gap:10px}
+  .quality .qaTop{padding-top:14px}
+  .quality .qaGrid,.bxPacks{grid-template-columns:minmax(0,1fr);gap:10px}
+  .quality .qaMetric{height:67px;padding:0;gap:3px}
+  .quality .qaMetric .bxMiniRing{display:none}
+  .quality .qaMetric small{font-size:12px}
+  .quality .qaMetric strong{font-size:21px}
+  .quality .qaMetric .bxValue{align-items:center}
+  .quality .qaSidebar{padding:12px 14px 8px}
+  .quality .qaKeys{max-height:168px}
+  .bxHead,.bxActionRow{gap:8px}
+  .bxActionRow{margin-top:8px}
+  .bxName h1{font-size:21px}
+  .bxHead .bxJob{order:-1}
+  .bxJob #qaJob{height:34px}
+  .bxFilters .qaSearch{flex-basis:100%}
+  .bxFilters select{flex-basis:42%;max-width:none}
+  .bxVoice{display:block}
+  .quality .qaEntry button{padding:7px 10px}
+  .quality .qaEntry .qaRowMeta{display:none}
+  .quality .bxEvent{padding:12px}
+  .bxFacts,.bxGates{gap:8px}
+  .bxFacts>div,.bxGates>div{padding:11px}
+  .bxFacts b{font-size:18px}
+  .bxDash .qaBlock,#qaDetail{padding:15px}
+  .qaTop .actions button{padding:0 8px}
+  .bxDash{gap:10px}
+  .bxDonut{width:min(31vw,145px)}
+}
+@media(max-width:780px){
+  header .wrap{gap:6px;align-content:center}
+  header #toolbar{gap:6px}
+  .brand span{display:none}
+  .batch-mode .brand span{display:inline}
+  nav button{font-size:13px}
+  .bxSection .bxSwitch button{padding:0 8px}
+}
+@media(max-width:460px){
+  #toolbar .switch-mode svg{display:none}
+  .bxMeta{font-size:12px}
+  .bxDonutRow{gap:8px}
+  .bxDonutRow button{gap:5px;padding-inline:5px}
+  .bxDonutRow button b{min-width:42px}
+  .bxBar,button.bxBar{grid-template-columns:78px 1fr 28px 38px}
+  .qaTop .bxActionRow .actions{width:100%;gap:6px}
+  .qaTop .bxActionRow .actions button{font-size:12px;flex:1 1 auto;padding:0 6px}
+  .bxState{padding:12px}
+  .bxState .bxIcon{display:none}
+  .bxSwitch{gap:1px;padding:3px}
+  .bxSwitch button{font-size:12px}
+  .bxPending .bxFacts>div{padding:10px}
+}
+@media(max-width:350px){
+  .batch-mode .brand span{display:none}
+  .quality .qaMetric small{font-size:11px}
+  .bxDonutRow{flex-wrap:wrap}
+}
+
+.bxGroupSwitch{padding:14px 18px;color:#165e46;background:#e2f2e8;border:1px solid #c8e4d3;border-radius:11px}
+.bxGroupSwitch select{max-width:100%;min-width:min(195px,100%)}
+.bxGroupSwitch p{font-size:13px;margin-top:3px}

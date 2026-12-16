@@ -4,14 +4,14 @@
 let qualityState, qualityKey, qualityFilter='', qualityScene='', qualityTimer;
 let qaQuery='', qaSample=null, qaChosen=new Set(), qaDialog=null, qaEpoch=0;
 const statusNames={author_rejected:'出题已退回',pending:'待原生任务',repair:'待修订',waiting:'待人工裁决',isolated:'已隔离',
-  passed:'已通过复检',read_only:'只读报告',paused:'技术暂停',active:'已启用',observing:'观察中',preview:'待确认修订',
+  passed:'已通过复检',reviewed:'首审完成',read_only:'只读报告',paused:'技术暂停',active:'已启用',observing:'观察中',preview:'待确认修订',
   suspended:'已暂停',failed:'验证失败'};
 const qaFields={predicate:'判定条件',all:'同时满足',any:'任一满足',value:'目标值',condition:'执行条件',text:'用户原话',task:'二级任务',reply:'参考回复',review:'复核依据',difficulty:'难度',primary:'主考维度',context:'上下文',
   points:'正负判据',basis:'定档依据',tool_policy:'工具设置',branches:'条件分支',completion:'完成条件',completion_review:'完成依据',
   sources:'记忆来源',evidence:'证据',normal:'正常路径',tool_semantics:'工具语义',tool_score_groups:'工具评分组',rules:'执行约束'};
 const qaInfo=(title,value)=>`<details><summary>${e(title)}</summary><pre>${pretty(value)}</pre></details>`;
 const qaBtn=(action,name,kind='line',id='',ico='',disabled=false)=>`<button class="${kind}" data-qa="${action}" data-id="${e(id)}" ${disabled?'disabled':''}>${icon(ico)}${e(name)}</button>`;
-const qaApplyLabel=()=>qaChosen.size?'应用所选（'+qaChosen.size+'）':'应用所选';
+const qaApplyLabel=()=>(qualityState.current.status==='reviewed'?'修订所选':'应用所选')+(qaChosen.size?'（'+qaChosen.size+'）':'');
 const qaLabels={all:'全部轮次',passed:'已通过',preview:'待修正',manual:'待裁决',unseen:'待质检'};
 function qaRoute(id) {
   const url=new URL(location.href);
@@ -25,6 +25,7 @@ function qaCanLeave(){
 function qaBrowseAll(){
   qualityFilter=qualityScene=qaQuery='';
   qaSample=null;
+  qaChosen.clear();
 }
 function qaSchedule(host,epoch) {
   clearTimeout(qualityTimer);
@@ -46,7 +47,11 @@ function qaSchedule(host,epoch) {
           return qualityLoad({job:j.id});
         if(JSON.stringify(update.progress)!==JSON.stringify(j.progress)){
           j.progress=update.progress;
-          $('#qaProgress').innerHTML=qaProgress(j);
+          if($('#qaProgress'))$('#qaProgress').innerHTML=qaProgress(j);
+        }
+        if(JSON.stringify(update.performance)!==JSON.stringify(j.performance)){
+          j.performance=update.performance;
+          if($('#qaPerformance'))$('#qaPerformance').innerHTML=qaPerformance(j);
         }
       }
       if($('#qaSync'))$('#qaSync').textContent='';
@@ -68,14 +73,20 @@ async function qualityLoad(values={}) {
     if(qaDialog&&modal.open)modal.close();
     qaDialog=null;
     const switched=answer.current?.id!==qualityState?.current?.id;
-    if(switched){qualityKey=undefined;qaBrowseAll()}
+    if(switched){qualityKey=undefined;qaBrowseAll();resetBatchView()}
     if(switched||answer.current?.version!==qualityState?.current?.version){
       qaChosen.clear();
       qaSample=null;
     }
     qualityState=answer;
+    if(qualityKey!==undefined&&qualityKey!==''&&!answer.current?.rows?.[qualityKey])qualityKey=undefined;
+    if(values.op && ['apply','edit','flag','decide','revise','resume'].includes(values.op)){
+      batchView='issues';
+      qaBrowseAll();
+    }
     host.className='quality';
     if(!answer.configured) {
+      $('#nav').replaceChildren();
       host.innerHTML=`<div class="card qaBlock"><h2>打开双模型批次</h2>
       <p>此窗口只连接了本地文件工具。请用原任务的工作目录和项目名启动检测器，再进入批次质检。</p>
       <pre>python scripts/inspector.py --quality-root 工作目录 --project 项目名</pre>
@@ -83,13 +94,14 @@ async function qualityLoad(values={}) {
       return
     }
     if(!answer.current) {
+      $('#nav').replaceChildren();
       host.innerHTML=`<div class="card qaBlock apart"><h2>当前项目还没有双模型任务</h2>${qaBtn('refresh','刷新')}</div>`;
       return
     }
     qaRoute(answer.current.id);
     qualityRender();
     if(values.op && values.op!=='show'){
-      const messages={apply:'已应用选定的修订',edit:'已保存修改',flag:'问题已反馈',decide:'已保存裁决',resume:'已提交继续执行请求'};
+      const messages={apply:'已应用选定的修订',edit:'已保存修改',flag:'问题已反馈',decide:'已保存裁决',resume:'已提交继续执行请求',revise:'已提交修订请求'};
       toast((messages[values.op]||'已更新')+(answer.running?'，正在处理':''))
     }
   }catch(ex){
@@ -124,16 +136,13 @@ function qaDiff(before={},after={}){
   compare(before,after,[]);
   return delta.join('');
 }
-function qaChanges(entry){
-  const diff=(entry.change.diff||[]).map(row=>`<h3>${e(row.key)}</h3>${qaDiff(row.before,row.after)}`).join('');
-  return diff?`<details><summary>版本 ${entry.version}　${e(entry.action)}</summary>${diff}</details>`:qaInfo('版本 '+entry.version+'　'+entry.action,entry.change)
-}
 function qaProposal(item){
   const linked=item.linked?.length?'关联轮次　'+item.linked.join('、'):'';
   const caseDiff=qaDiff(item.case_before,item.case_after);
   return `<section class="qaProposal"><div class="apart">
     <h3>${icon('edit')} 修订预览</h3> ${tag(item.kind==='rewrite'?'A 重新设计':'局部修正','mint')}</div>
     ${qaDiff(item.before,item.after)}${caseDiff?'<h3>同时调整会话条件</h3>'+caseDiff:''}
+    ${item.case_basis?'<p class="qaLinks">共享修订依据　'+e(item.case_basis)+'</p>':''}
     ${linked?'<p class="qaLinks">'+e(linked)+'</p>':''}
     ${qaInfo('完整原稿',item.before)}${qaInfo('完整候选稿',item.after)}</section>`;
 }
@@ -144,61 +153,40 @@ function qaModel(){
     if(!grouped.has(finding.key))grouped.set(finding.key,[]);
     grouped.get(finding.key).push(finding)
   }
-  const writable=!!j.editable&&!r.running;
+  const writable=!!j.editable&&!r.viewOnly&&!r.running;
+  const repairable=new Set(j.status==='reviewed'?j.eligible||[]:[]);
   const available=Object.keys(candidates).filter(k=>j.rows[k]);
-  const approved=['passed','read_only','waiting','preview','isolated'].includes(j.status);
-  const state=k=>!approved?'unseen':candidates[k]?'preview':grouped.has(k)||j.isolated.includes(k)?'manual':
+  const approved=['passed','reviewed','read_only','waiting','preview','isolated'].includes(j.status);
+  const state=k=>!approved?'unseen':candidates[k]||repairable.has(k)?'preview':grouped.has(k)||j.isolated.includes(k)?'manual':
     j.review[k] && j.blind[k]?'passed':'unseen';
   const counts={all:rows.length,passed:0,preview:0,manual:0,unseen:0};
   for(const k of rows)counts[state(k)]++;
-  const all=[...new Set([...grouped.keys(),...available,...rows])];
-  return {r,j,grouped,rows,all,candidates,available,state,counts,writable}
+  const all=[...new Set([...available,...grouped.keys(),...rows])];
+  return {r,j,grouped,rows,all,candidates,available,state,counts,writable,repairable}
 }
 function qaProgress(j){
   const stage=j.progress||{}, done=Number(stage.done)||0, total=Number(stage.total)||j.target||0;
   const pct=total?Math.max(0,Math.min(100,100*done/total)):0;
-  const unit=['分组出题','核对合并后的题号与依赖','首组独立质检'].includes(stage.stage)?'组':'轮';
+  const unit=['分组出题','核对合并后的题号与依赖','首组独立质检','首组独立质检与后续出题'].includes(stage.stage)?'组':'轮';
   if(!stage.stage)return '';
   return `<div class="qaProgress"><span>${e(stage.stage)}</span>
       <div class="qaTrack"><i style="width:${pct}%"></i></div><span>${done} / ${total} ${unit}</span></div>`;
 }
-function qaHeader(m){
-  const {r,j,counts,available,writable}=m;
-  const status=r.running?'处理中':statusNames[j.status]||j.status;
-  const native=r.native&&j.provider!=='custom';
-  const canRun=!r.running&&j.protocolCurrent!==false&&['pending','repair','paused'].includes(j.status);
-  const exportable=!!j.exportable&&!r.running;
-  const canApply=writable&&j.status==='preview'&&available.length;
-  const counters=Object.entries(qaLabels).map(([key,label])=>{
-    const selected=qualityFilter===(key==='all'?'':key)&&!qaSample;
-    const sym={all:'book',passed:'circle',preview:'edit',manual:'user',unseen:'clock'}[key];
-    return `<button class="qaMetric qaMetric-${key}" data-qa="count" data-id="${key}" aria-pressed="${selected}">
-      <span>${icon(sym)}${label}</span><strong>${counts[key]}</strong></button>`;
-  }).join('');
-  const tools=[canApply?qaBtn('all','一键应用全部（'+available.length+'）','primary','','circle'):'',
-    qaBtn('sample','自主抽检','line','','search',!counts.passed),
-    qaBtn('download','导出评测集',exportable?'primary':'line','work','down',!exportable),
-    j.platformReady?qaBtn('download','导出平台包','line','formal','box',!exportable):''].join('');
-  const note=j.protocolCurrent===false?'此任务使用旧版，请重新建批核验。':j.provider==='custom'?'外接模型任务仅供核验，不能正式导出。':j.mode==='audit'?'只读审校不会改动原题。':j.purpose!=='production'?'此批用于演示或验证，不能正式导出。':
-    !exportable?'整批质检通过后可导出。':!j.platformReady?'可导出主表、底稿与报告。平台包需另配校验环境。':'导出评测集包含主表、底稿与报告。导入评测平台请选择平台包。';
-  const type={production:'生产批次',demo:'演示',development:'开发验证',holdout:'独立验收'};
-  return `<section class="qaTop">
-    <div class="apart">
-      <div class="qaOver">${e(type[j.purpose]||'双模型任务')}　/　${e(j.id.slice(0,8))}　·　版本 ${j.version}</div>
-      <div class="actions"><small id="qaSync" role="status"></small><select aria-label="切换批次" id="qaJob">${r.jobs.map(x=>opt(x.id,j.id,x.title+' · '+x.id.slice(0,6))).join('')}</select>${qaBtn('refresh','刷新','line','','refresh')}</div>
-    </div>
-    <div class="apart qaHero">
-      <div class="actions"><h1>${e(j.title)}</h1>${tag(status,j.status==='passed'?'mint':r.running?'info':'review')}</div>
-      <div class="actions">${tools}</div>
-    </div>
-    <div class="apart qaSummary"><span>出题 A　${e(j.models[0])}　·　质检 B　${e(j.models[1])}　·　目标 ${e(j.target??'待定')} 轮</span><span>${e(note)}</span></div>
-    <div id="qaProgress" role="status">${qaProgress(j)}</div>
-    ${j.error?`<p class="qaCall">${e(j.error)}</p>`:''}
-    ${canRun?`<div class="actions">${native?qaBtn('resume','继续原生任务','primary'):'请在相同项目中继续运行 dual.py run '+e(j.id)}<span>裁决保存后仍需复检。</span></div>`:''}
-    ${m.grouped.has('')?`<div class="qaCall">整批存在待处理问题。${qaBtn('related','查看批次问题','link')}</div>`:''}
-    ${j.status==='author_rejected'&&j.author_returns?.length?qaInfo('出题退回记录与原因',j.author_returns):''}
-  </section>
-  <div class="qaMetrics card">${counters}</div>`
+function qaPerformance(j){
+  const p=j.performance;
+  if(!p?.limit || (j.protocolCurrent===false&&!p.calls&&!p.ready))return '';
+  const seconds=Number.isFinite(p.elapsed_s)?Math.max(0,Math.floor(p.elapsed_s)):null;
+  const time=seconds===null?'—':`${Math.floor(seconds/60)} 分 ${String(seconds%60).padStart(2,'0')} 秒`;
+  const phase=p.ready?(j.report_first?'首审用时':'全批首次就绪用时'):p.status?'首次处理用时':'已用时间';
+  const timing=j.mode==='create'?`<strong>${phase} ${time}</strong>`:'';
+  const info=[`${j.adaptive?'动态':'配置'}上限 ${p.limit} 路`];
+  if(p.effective!==p.limit)info.push(`当前上限 ${p.effective} 路`);
+  info.push(`执行中 ${p.active} · 排队 ${p.queued}`,`峰值 ${p.peak} 路`,`重试 ${p.retries} 次 · 限流 ${p.limited} 次`);
+  if(j.timeout)info.push(`单次超时 ${j.timeout} 秒`);
+  if(p.eligible&&!j.report_first)info.push(`首次修订预览 ${p.previewed} / ${p.eligible} 轮`);
+  if(p.human&&!j.initial_report)info.push(`首次转人工 ${p.human} 轮`);
+  if(p.reason)info.push(p.reason);
+  return `<div class="qaPerformance">${timing}${info.map(v=>`<span>${e(v)}</span>`).join('')}</div>`;
 }
 function qaSidebar(m){
   const {j,counts,writable}=m;
@@ -206,12 +194,12 @@ function qaSidebar(m){
     ['issues','有问题'],['human','需人工判断'],['isolated','当前隔离'],['changed','已修订'],...Object.entries(j.categories||{})];
   const select=qualityFilter;
   return `<aside class="card qaBlock qaSidebar">
-    <div class="apart"><h3>逐题核对</h3><small id="qaCount"></small></div>
+    <div class="apart"><h3>逐题核对 <small id="qaCount"></small></h3>${qaBtn('clear-queue','清除筛选','link small')}</div>
     ${qaSample?`<div class="qaSampling apart">抽检 ${qaSample.length} 轮${qaBtn('end-sample','退出抽检','link')}</div>`:''}
     <div class="qaSearch">${icon('search')}<input id="qaQuery" type="search" value="${e(qaQuery)}" placeholder="查题号、原话或问题" aria-label="搜索轮次"></div>
     <div class="qaPick"><select id="qaFilter" aria-label="筛选轮次">${filters.map(([v,n])=>opt(v,select,n)).join('')}</select>
       <select id="qaScene" aria-label="筛选场景">${opt('',qualityScene,'全部场景')}${opts([...new Set(Object.values(j.scope))],qualityScene)}</select></div>
-    ${counts.preview&&writable&&j.status==='preview'?`<div class="qaSelectArea apart"><label><input type="checkbox" id="qaMarkAll">全选可修项</label>${qaBtn('selected',qaApplyLabel(),'pale small','','',!qaChosen.size)}</div>`:''}
+    ${counts.preview&&writable&&['reviewed','preview'].includes(j.status)?`<div class="qaSelectArea apart"><label><input type="checkbox" id="qaMarkAll">全选可修项</label>${qaBtn('selected',qaApplyLabel(),'pale small','','',!qaChosen.size)}</div>`:''}
     <div class="qaKeys"></div>
   </aside>`;
 }
@@ -221,7 +209,7 @@ function qaList(m,keepScroll=false){
   const keys=(qaSample||all).filter(k=>{
     const risks=grouped.get(k)||[];
     if(qualityScene&&j.scope[k]!==qualityScene)return false;
-    if(q&&![k,j.rows[k]?.text,j.rows[k]?.task,...risks.flatMap(i=>[i.code,i.reason])].some(v=>String(v||'').toLowerCase().includes(q)))return false;
+    if(q&&![k,j.rows[k]?.text,j.rows[k]?.reply,j.rows[k]?.task,...risks.flatMap(i=>[i.code,i.reason,i.fix])].some(v=>String(v||'').toLowerCase().includes(q)))return false;
     if(!qualityFilter)return true;
     if(qualityFilter==='issues')return risks.length>0;
     if(qualityFilter==='changed')return j.changed.includes(k);
@@ -235,12 +223,13 @@ function qaList(m,keepScroll=false){
   const host=$('.qaKeys'), top=host.scrollTop;
   host.innerHTML=keys.map(k=>{
     const mode=state(k), row=j.rows[k], checked=qaChosen.has(k);
-    const eligible=writable&&j.status==='preview'&&candidates[k];
+    const eligible=writable&&(m.repairable.has(k)||j.status==='preview'&&candidates[k]);
     const label=j.isolated.includes(k)?'隔离中':qaLabels[mode];
     return `<div class="qaEntry ${k===qualityKey?'current':''}">
       ${eligible?`<input type="checkbox" data-mark="${e(k)}" aria-label="选择 ${e(k)}" ${checked?'checked':''}>`:''}
       <button data-qa="key" data-id="${e(k)}" aria-pressed="${k===qualityKey}">
         <span class="apart"><b>${e(k||'批次问题')}</b>${tag(label,{preview:'review',passed:'mint',manual:'pending',unseen:'ghost'}[mode])}</span>
+        <span class="qaRowMeta">${e([j.scope[k],row?.task,risksCount(grouped,k)].filter(Boolean).join(' · '))}</span>
         <span class="qaExcerpt">${e(row?.text||grouped.get(k)?.[0]?.reason||'')}</span>
       </button></div>`
   }).join('')||'<p class="qaSummary">没有匹配的轮次</p>';
@@ -267,7 +256,7 @@ function qaDetail(m,k){
   const {r,j,grouped,candidates,writable}=m;
   const row=j.rows[k]||{}, a=j.plans[k]||{}, b=j.review[k]||{}, risks=grouped.get(k)||[],
     candidate=candidates[k], decided=j.decisions[k], kinds=j.categories||{};
-  const reviewable=writable&&['waiting','isolated','preview'].includes(j.status)&&risks.length>0&&!candidate&&j.mode!=='audit'&&j.purpose!=='holdout';
+  const reviewable=writable&&['reviewed','waiting','isolated','preview'].includes(j.status)&&risks.length>0&&!candidate&&j.mode!=='audit'&&j.purpose!=='holdout';
   const related=new Set(row.sources||[]), history=[];
   const sid=k?.split('/')[0];
   for(const [id,item] of Object.entries(j.rows)){
@@ -280,18 +269,25 @@ function qaDetail(m,k){
   const impact=[...related].filter(x=>x in j.rows);
   const evidence={此前用户原话:history,本轮提供的可见事实:j.visible[k]||[],会话判定依据:j.goals[sid]||{}};
   const blocked=j.protected?.includes(k)||j.protected?.includes(sid)||j.isolated.includes(k);
+  const claim=risks.some(q=>q.field==='evidence_plan.claim'&&q.decision==='repair');
+  const rebuilt=j.design_history?.find(change=>change.key===k);
   const actions=k&&writable&&blocked?tag('受保护或隔离中','ghost'):k&&writable?[
     qaBtn('flag','反馈问题','line','','note'),qaBtn('edit','手动编辑','line','','edit'),
+    m.repairable.has(k)?qaBtn('revise-one',claim?'请求重建考点说明':'请求修订本题','primary','','edit'):'',
     candidate&&j.status==='preview'?qaBtn('single','应用本题','primary','','circle'):''
   ].join(''):'';
   const options=[['author','采纳出题意见并复核'],['reviewer','采纳质检意见并修正'],['supply','补充依据并复检'],['custom','指定修法'],['isolate','暂时隔离']];
   if(k&&j.mode==='create'&&!blocked)options.push(['regenerate','按原能力重出']);
-  return `<div class="apart"><div class="qaOver">${e([k||'批次',j.scope[k],row.task,row.difficulty?row.difficulty+'难':null].filter(Boolean).join('　/　'))}</div>
+  return `<div class="apart"><div class="qaOver">${e([k||'批次',j.scope[k],row.task,row.difficulty?row.difficulty+'难度':null].filter(Boolean).join('　/　'))}</div>
     <div class="actions">${actions}</div></div>
     <h2>${e(row.text||(k===''?'查看批次问题':'当前筛选没有对应题目'))}</h2>
     ${row.reply?`<div class="qaReply"><b>参考回复</b><div>${e(row.reply)}</div></div>`:''}
     ${[...risks,...(j.advice||[]).filter(q=>q.key===k)].map(q=>`<div class="qaCall"><strong>${e([kinds[q.category]||'问题',q.severity,q.code,Object.hasOwn(qaFields,q.field)?qaFields[q.field]:q.field].filter(Boolean).join(' · '))}</strong><p>${e(q.reason)}</p>${q.contract_note?'<p>'+e(q.contract_note)+'</p>':''}${q.impact&&q.impact!==q.reason?('影响　'+e(q.impact)+'<br>'):''}${q.example?'反例或实值　'+pretty(q.example)+'<br>':''}${q.fix?'建议　'+e(q.fix):''}</div>`).join('')}
     ${candidate?qaProposal(candidate):''}
+    ${rebuilt?`<section class="qaHint"><strong>考点说明 · ${rebuilt.status==='approved'?'独立复核通过':'保留原说明，待人工处理'}</strong>
+      <p>原说明　${e(rebuilt.before)}</p>${rebuilt.after?`<p>重建说明　${e(rebuilt.after)}</p>`:''}
+      <p>${e(rebuilt.reason)}</p>关联核验　${e(rebuilt.affected.join('、'))}</section>`:''}
+    ${k?rowRubric(row):''}
     ${k?qaInfo('可见上下文与会话目标',evidence):''}
     ${impact.length?'<div class="qaLinks">同会话及直接关联轮次</div><div class="actions">'+impact.map(x=>qaBtn('related',x,'line',x)).join('')+'</div>':''}
     <div class="qaPair"><div><h3>A　出题依据</h3>${e(a.claim||row.review||'暂无设计')}<p>${e(a.evidence)}</p>${e(a.alternative)}</div>
@@ -302,7 +298,7 @@ function qaDetail(m,k){
     <div class="actions">${options.map(([v,n])=>qaBtn('decide',n,'line',v)).join('')}</div>
     <small>决定仅对当前版本生效。保存后仍须复检，不能跳过明确错误或改写受保护内容。</small></section>`:''}
 ${j.briefs?.[k]||j.request?qaInfo('原始建集要求与分组目标',j.briefs?.[k]||j.request):''}
-    ${a.claim?qaInfo(j.mode==='create'?'出题前冻结的考点和证据':'本轮能力与证据',a):''}
+    ${a.claim?qaInfo(j.mode==='create'?'当前考点和证据':'本轮能力与证据',a):''}
     ${b.alignment?'<p class="qaHint"><b>需求对照 · '+(b.alignment.met?'符合':'待处理')+'</b>　'+e(b.alignment.basis)+'</p>':''}
     ${j.contracts?.[k]?qaInfo('工具契约、版本与权限',j.contracts[k]):''}
     ${b.coverage?'<details><summary>原话要求与判据对应（'+Object.keys(b.coverage).length+'）</summary>'+Object.entries(b.coverage).map(([id,v])=>{
@@ -315,32 +311,6 @@ ${j.briefs?.[k]||j.request?qaInfo('原始建集要求与分组目标',j.briefs?.
     ${risks.some(v=>v.corroboration)?qaInfo('同一问题的其他发现依据',risks.flatMap(v=>v.corroboration||[])):''}
     ${qaInfo('完整题稿与判据',row)}${qaInfo('独立初审与反例',j.blind[k])}${qaInfo('条件变换',j.probes[k])}`
 }
-function qaFooter({r,j}){
-  const changed=j.history.filter(h=>h.change.diff||h.change.scope!==undefined);
-  const rules=j.rules.map(r=>r.id+' v'+r.version).join('、')||'未加载附加规则';
-  return `<div class="qaBlock card qaFooter">
-    <div class="apart"><h2>批次记录</h2>
-      ${j.undo&&j.editable&&!r.running&&['passed','waiting','isolated'].includes(j.status)?qaBtn('undo','撤销上次修订'):''}</div>
-    <div class="qaSummary">${j.changed.length} 轮已修订　·　${j.isolated.length} 轮已隔离　·　${j.issues.length} 个待处理问题　·　${(j.advice||[]).length} 条非阻断建议</div>
-    <div class="qaSummary">适用规则　${e(rules)}　·　流程版本 ${e(j.protocol.slice(0,12))}</div>
-    ${qaInfo('场景、难度、配额与受影响轮次',j.summary)}
-    ${j.first_check?qaInfo('首组质检记录（'+j.first_check.turns+' 轮，'+j.first_check.issues.length+' 个问题）',j.first_check):''}
-    ${j.sample?'<p>首组样本　'+e(j.sample)+'</p>':''}
-    ${j.status!=='author_rejected'&&j.author_returns?.length?qaInfo('出题退回记录与原因',j.author_returns):''}
-    ${changed.map(qaChanges).join('')}
-    ${qaInfo('完整任务记录',j.history)}${qaInfo('模型、独立会话与输入摘要',j.receipts)}</div>
-    <div class="qaBlock card qaFooter"><h2>本项目经验与规则</h2>
-    ${r.tips.map(t=>`<div class="qaHint"><b>${e(t.task+' · '+t.code)}</b>　${e(t.prevent)}<br>${e(t.allowed)}　·　${t.batches} 批</div>`).join('')||'<p>暂无已确认的经验。</p>'}
-  ${r.rules.map(x=>`<section class="qaRule"><div class="apart"><b>${e(x.id)}　v${x.version}　${e(statusNames[x.state])}</b>
-  <div class="actions">${qaBtn('suspend','暂停规则','line',x.id)}${x.version>1?qaBtn('rollback','回滚到观察','line',x.id):''}</div></div>
-  ${qaInfo('适用范围、对照验证与观察记录',r.versions.filter(v=>v.id===x.id))}</section>`).join('')}</div>`;
-}
-
-function qualityRender(){
-  const m=qaModel();
-  $('#quality').innerHTML=qaHeader(m)+`<div class="qaGrid">${qaSidebar(m)}<section id="qaDetail" class="card qaBlock"></section></div>`+qaFooter(m);
-  qaList(m)
-}
 function qaModal(title,body,action,payload,label){
   qaDialog={job:qualityState.current.id,revision:qualityState.current.version,action,payload};
   showDialog(title,body,qaBtn(action,label,'primary'),true);
@@ -348,6 +318,21 @@ function qaModal(title,body,action,payload,label){
 }
 modal.addEventListener('close',()=>{qaDialog=null});
 
+function qaRevise(keys){
+  if(!keys.length)return toast('请选择要修订的题');
+  const j=qualityState.current;
+  const selected=new Set(keys);
+  for(const group of j.revisionGroups||[]){
+    if(group.some(k=>selected.has(k)))group.forEach(k=>selected.add(k));
+  }
+  const extra=selected.size-keys.length;
+  keys=[...selected];
+  const lines=keys.map(k=>`<li>${e(k)}　${e(j.rows[k].text)}</li>`).join('');
+  const claim=j.issues.some(q=>keys.includes(q.key)&&q.field==='evidence_plan.claim'&&q.decision==='repair');
+  const note=claim?'<p>当考点说明与题面和证据明确冲突时，A 可重写一次说明。B 独立核验关联轮次，通过后直接更新说明并保留原题，未通过转人工。</p>':'';
+  qaModal('请求修订或重建考点说明',`<p>仅请求处理以下 ${keys.length} 轮。需要语义判断时会调用模型。首审报告保留原样，题稿改动须经确认后才会应用。</p>${extra?hint('本次包含 '+extra+' 轮关联题，须一起核验。请核对完整列表后再确认。'):''}${note}<ol>${lines}</ol>`,
+    'confirm-revise',{keys},'确认请求修订')
+}
 function qaConfirm(keys){
   const j=qualityState.current;
   if(!keys.length)return toast('请先勾选修订建议');
@@ -379,7 +364,7 @@ function qaDraw(){
     const idx=i+Math.floor(Math.random()*(pool.length-i));
     [pool[i],pool[idx]]=[pool[idx],pool[i]]
   }
-  qaBrowseAll();qaSample=pool.slice(0,n);qualityKey=qaSample[0];modal.close();qualityRender()
+  batchView='issues';qaBrowseAll();qaSample=pool.slice(0,n);qualityKey=qaSample[0];modal.close();qualityRender()
 }
 
 function qaEdit(j,k){
@@ -435,7 +420,7 @@ function qaFlag(j,k){
 document.addEventListener('input',ev=>{
   if(ev.target.id==='qaQuery'){
     if(!qaCanLeave()){ev.target.value=qaQuery;return}
-    qaQuery=ev.target.value;qaList(qaModel())
+    qaQuery=ev.target.value;qaChosen.clear();qaList(qaModel())
   }
 });
 document.addEventListener('change',ev=>{
@@ -448,7 +433,7 @@ document.addEventListener('change',ev=>{
     if(!qaCanLeave()){t.value=t.id==='qaScene'?qualityScene:qualityFilter;return}
     if(t.id==='qaScene')qualityScene=t.value;
     else qualityFilter=t.value;
-    qualityRender()
+    qaChosen.clear();qualityRender()
   }
   if(t.id==='qaSampleScene'){
     const count=qaPool().length;
@@ -479,6 +464,7 @@ async function qaAction(el) {
     const d=qaDialog;
     if(!d||d.action!==qa||d.job!==j.id||d.revision!==j.version)throw Error('当前版本已变化，请关闭窗口并刷新');
     if(qa==='draw')return qaDraw();
+    if(qa==='confirm-revise')return qualityLoad({...data,op:'revise',keys:d.payload.keys});
     if(qa==='confirm-apply')return qualityLoad({...data,op:'apply',keys:d.payload.keys});
     const reason=$('#qaWhy').value.trim();
     if(!reason)throw Error('请填写具体原因');
@@ -487,19 +473,31 @@ async function qaAction(el) {
     return
   }
   if(qa!=='decide'&&qa!=='download'&&!qaCanLeave())return;
+  if(qa==='count')batchView='issues';
   switch(qa){
+    case 'view':
+    case 'browse':
+    case 'book-page':
+    case 'clear-book':
+    case 'history-mode':
+    case 'analysis-mode':
+    case 'open-row':
+    case 'clear-queue':
+      return batchAction(qa,id,el);
     case 'count':
       qaBrowseAll();qualityFilter=id==='all'?'':id;qualityKey=undefined;qualityRender();return;
     case 'end-sample':
       qaBrowseAll();qualityRender();return;
     case 'related':
-      qaBrowseAll();qualityKey=id;qualityRender();return;
+      batchView='issues';qaBrowseAll();qualityKey=id;qualityRender();return;
     case 'key':
       qualityKey=id;qaList(qaModel(),true);
       if(innerWidth<=800 || $('#qaDetail').getBoundingClientRect().top<0)$('#qaDetail').scrollIntoView({block:'start'});
       return;
     case 'sample': return qaSampleDialog(qaModel());
-    case 'selected': return qaConfirm([...qaChosen]);
+    case 'selected': return j.status==='reviewed'?qaRevise([...qaChosen]):qaConfirm([...qaChosen]);
+    case 'revise-all':return qaRevise([...qaModel().repairable]);
+    case 'revise-one':return qaRevise([k]);
     case 'all': return qaConfirm(qaModel().available);
     case 'single': return qaConfirm([k]);
     case 'edit': return qaEdit(j,k);
@@ -526,3 +524,394 @@ document.addEventListener('click',ev=>{
   const el=ev.target.closest('button[data-qa]');
   if(el&&!el.disabled&&!waiting)qaAction(el).catch(warning)
 });
+
+'use strict';
+// The live document comes exclusively from the batch API. Never populate the
+// separate, editable local-file workspace when opening an inspector view.
+let batchView='issues', groupNumber=0, bookFilter={}, analysisMode='coverage', historyMode='changes';
+const batchTabs={
+  issues:['问题核验','scan'], library:['题库浏览','book'], analysis:['覆盖分析','chart'],
+  history:['修订记录','history'], export:['导出','down']
+};
+function resetBatchView(){
+  batchView='issues';groupNumber=0;
+  bookFilter={}; analysisMode='coverage'; historyMode='changes';
+}
+function batchNav(){
+  return Object.entries(batchTabs).map(([id,[name,symbol]])=>
+    `<button data-qa="view" data-id="${id}" ${batchView===id?'class="active" aria-current="page"':''}>${icon(symbol)}${name}</button>`).join('');
+}
+
+const batchStatus=(s)=>Object.hasOwn(statusNames,s)?statusNames[s]:s;
+const risksCount=(groups,key)=>groups.get(key)?.length?groups.get(key).length+' 项问题':'';
+const subheading=(title,sub='')=>`<div class="bxTitle"><h2>${e(title)}</h2>${sub?`<p>${e(sub)}</p>`:''}</div>`;
+const timeLabel=s=>Number.isFinite(s)?(s>=60?Math.floor(s/60)+' 分 '+Math.floor(s%60)+' 秒':s.toFixed(1)+' 秒'):'未记录';
+const groupTitle=j=>({production:'生产批次',demo:'演示批次',development:'开发验证',holdout:'独立验收'}[j.purpose]||'双模型批次');
+const stateTag=(m,k)=>tag(m.j.isolated.includes(k)?'隔离中':qaLabels[m.state(k)],{preview:'review',passed:'mint',manual:'pending',unseen:'ghost'}[m.state(k)]);
+function batchAction(action,id,el){
+  if(action==='view'&&Object.hasOwn(batchTabs,id))batchView=id;
+  if(action==='clear-queue'){qaBrowseAll();qualityKey=undefined}
+  if(action==='analysis-mode')analysisMode=id;
+  if(action==='history-mode')historyMode=id;
+  if(action==='browse'){
+    bookFilter={page:0};
+    if(['scene','tier','task','tool','session','status','signal'].includes(el.dataset.by))bookFilter[el.dataset.by]=id;
+    batchView='library';
+  }
+  if(action==='book-page'){bookFilter.page=Number(id);drawBook(qaModel());$('#bookHead').scrollIntoView({block:'nearest'});return}
+  if(action==='clear-book')bookFilter={};
+  if(action==='open-row'){
+    const part=batchRows(qualityState.current);
+    if(part.partial&&part.rows[id]){
+      const row=part.rows[id];
+      return showDialog((part.group?'第 '+part.group+' 组 · ':'已保存的原稿 · ')+id,`<div class="qaBlock">${hint('该轮尚未并入全批。内容只供核对，最终编号以合并结果为准。')}<h2>${e(row.text)}</h2><p>${e(row.reply)}</p>${rowRubric(row)}${qaInfo('原稿字段',row)}</div>`,'',true);
+    }
+    qaBrowseAll();qualityKey=id;batchView='issues';
+  }
+  qualityRender();
+  if(['view','browse','open-row'].includes(action))window.scrollTo(0,0);
+  if(action==='open-row'&&innerWidth<=800)$('#qaDetail')?.scrollIntoView({block:'start'});
+}
+
+function qaMetrics(m){
+  const {counts}=m;
+  if(!counts.all)return '';
+  return `<div class="qaMetrics card">${Object.entries(qaLabels).map(([key,label])=>{
+    const sym={all:'layer',passed:'circle',preview:'edit',manual:'user',unseen:'clock'}[key];
+    const current=qualityFilter===(key==='all'?'':key)&&!qaSample;
+    return `<button class="qaMetric qaMetric-${key}" data-qa="count" data-id="${key}" aria-pressed="${current}">
+      <span class="bxIcon">${icon(sym)}</span><span class="bxValue"><small>${label}</small><strong>${counts[key]}</strong></span>
+      ${key==='all'?`<span class="bxMiniRing" style="--pass:${counts.passed/counts.all*100}%" title="已通过轮次占比">${Math.round(counts.passed/counts.all*100)}%</span>`:''}</button>`;
+  }).join('')}</div>`;
+}
+
+function qaHeader(m){
+  const {r,j,counts,available,writable,repairable}=m;
+  const initial=j.initial_report, exporting=batchView==='export', reviewing=batchView==='issues';
+  const rejected=j.status==='author_rejected';
+  const status=r.running?'处理中':initial?.status==='passed'&&j.status==='passed'&&!j.cycle?'首审通过':
+    j.status==='reviewed'&&(j.cycle||j.design_history?.length)?'复检完成':batchStatus(j.status);
+  const canRun=!r.viewOnly&&!r.running&&j.protocolCurrent!==false&&['pending','repair','paused'].includes(j.status);
+  const native=r.native&&j.provider!=='custom';
+  const tools=[];
+  if(reviewing&&counts.all){
+    tools.push(qaBtn('sample','自主抽检','line','','search',!counts.passed));
+    if(writable&&repairable.size)tools.push(qaBtn('revise-all','请求全部修订（'+repairable.size+'）','line','','edit'));
+    if(writable&&available.length&&j.status==='preview')tools.push(qaBtn('all','应用全部预览（'+available.length+'）','primary','','circle'));
+  }
+  if(!exporting&&(reviewing||batchView==='library')){
+    if(initial&&!j.exportable)tools.push(qaBtn('download','下载首审包','primary','initial','down',r.running));
+    else if(counts.all&&j.mode!=='audit'){
+      tools.push(qaBtn('download','导出评测集',j.exportable?'primary':'line','work','down',!j.exportable||r.running));
+      if(j.platformReady&&j.exportable)tools.push(qaBtn('download','导出平台包','line','formal','box',r.running));
+    }
+  }
+  if(canRun&&native)tools.push(qaBtn('resume','继续原生任务','primary','','refresh'));
+  const meta=[groupTitle(j),r.viewOnly?'只读查看':'','版本 '+j.version,j.target?'目标 '+j.target+' 轮':'',j.summary?.sessions?j.summary.sessions+' 个会话':'',
+    initial&&j.performance?.ready?'首审 '+timeLabel(j.performance.elapsed_s):''].filter(Boolean);
+  return `<section class="qaTop">
+    <div class="bxHead">
+      <div class="bxName">
+        <div class="actions"><h1>${e(j.title)}</h1>${tag(status,j.status==='passed'?'mint':rejected?'error':r.running?'info':'review')}</div>
+        <div class="bxMeta">${meta.map(x=>`<span>${e(x)}</span>`).join('')}</div>
+      </div>
+      <div class="actions bxJob"><small id="qaSync" role="status"></small>
+      <select aria-label="切换批次" id="qaJob">${r.jobs.map(x=>opt(x.id,j.id,x.title+' · '+x.id.slice(0,6))).join('')}</select>
+      ${qaBtn('refresh','刷新','line','','refresh')}</div>
+    </div>
+    <div class="bxActionRow"><div class="bxModels">${icon('layer')}<span>出题</span> ${e(j.models[0])}<i></i><span>质检</span> ${e(j.models[1])}</div><div class="actions">${tools.join('')}</div></div>
+    <div id="qaProgress" role="status">${qaProgress(j)}</div>
+    ${batchView!=='history'&&r.running?`<div id="qaPerformance">${qaPerformance(j)}</div>`:''}
+    ${j.protocolCurrent===false?`<div class="bxReadOnly">${icon('history')} 旧版批次仅供查看。请在原版本中处理需要复检的内容。</div>`:''}
+    ${canRun&&!native?hint(j.provider==='custom'?'请在原外接模型工作包中继续处理。':'当前窗口未启用原生执行，可在同一项目中恢复任务。'):''}
+    ${j.error&&!rejected?`<p class="qaCall">${e(j.error)}</p>`:''}
+    ${m.grouped.has('')&&reviewing?`<div class="qaCall">整批存在待处理问题。${qaBtn('related','查看批次问题','link')}</div>`:''}
+  </section>`;
+}
+
+function groupProgress(j){
+  const returns=j.author_returns||[], groups=j.groups||[], failed=returns.at(-1);
+  const rejected=j.status==='author_rejected';
+  const rows=groups.map(g=>{
+    const problem=returns.filter(n=>n.group===g.group).at(-1);
+    const status=g.saved?['已保存','mint']:rejected&&problem?['已退回','error']:g.locked?['设计已锁定','info']:['尚未归档','ghost'];
+    return ['第 '+e(g.group)+' 组', e(g.turns)+' 轮',e(Object.keys(g.quotas?.scenes||g.quotas?.tasks||{}).join('、')||g.request?.slice(0,30)||'按委托出题'),tag(...status),e(g.returns??0)];
+  });
+  return `<section class="card qaBlock bxPending">
+    <div class="bxState ${rejected?'bxStopped':''}"><span class="bxIcon">${icon(rejected?'alert':'clock')}</span>
+      <div><h2>${rejected?'出题已停止':j.status==='paused'?'等待恢复任务':j.progress?.stage||'正在准备题稿'}</h2>
+      <p>${rejected?e(j.error||failed?.errors?.[0]||'分组原稿未通过校验。'):j.partial?'已保存的轮次可在题库浏览中查看。合并完成后才能核验整批。':'整批合并后，这里会展示各轮的判据和核验结论。'}</p>
+      ${rejected?'<p>请核对下方的退回记录和分组要求。已保存的原稿会保留，本批不会自动重试。</p>':''}</div></div>
+    <div class="bxFacts">${[['目标轮数',j.target||'—'],['已保存轮次',j.savedTurns??'—'],['已保存分组',groups.length?j.savedGroups+' / '+groups.length:'—'],['退回次数',returns.length]].map(([label,v])=>`<div><span>${label}</span><b>${e(v)}</b></div>`).join('')}</div>
+    ${!j.groups?hint('此窗口仍在使用旧版服务。用新版 launch.py view '+j.id+' 查看已保存的分组。'):''}
+    ${j.partialError?hint(j.separateGroups?.length?'无法合并全批，已按组保留可核对的原稿和统计。'+j.partialError:j.partialError):''}
+    ${j.partial||j.separateGroups?.length?qaBtn('browse','查看已保存原稿','pale','','book'):''}
+    ${rows.length?`<h3>分组进度</h3>${table(['分组','计划','场景或要求','当前状态','退回次数'],rows)}`:''}
+    ${returns.length?returnTimeline(j):''}
+    ${j.request?qaInfo('原始建集要求与分组计划',{要求:j.request,分组:groups}):''}
+  </section>`;
+}
+function returnTimeline(j){
+  return `<div class="bxReturn"><h3>出题退回记录</h3>${[...(j.author_returns||[])].reverse().map(item=>`<div>
+    <b>第 ${e(item.group)} 组 · 第 ${e(item.attempt)} 次交稿</b>
+    ${(item.errors||[]).map(reason=>`<p>${e(reason)}</p>`).join('')}
+    </div>`).join('')}</div>`;
+}
+function rowRubric(row){
+  const dim={reply:'回复质量',tools:'工具使用',context_memory:'上下文记忆',intent:'意图理解',safety:'安全性'};
+  const rows=[];
+  for(const [k,points] of Object.entries(row.points||{})){
+    if(!Array.isArray(points))continue;
+    for(const v of points){
+      rows.push([e(dim[k]||k),e(v?.yes??v?.[0]??'—'),e(v?.no??v?.[1]??'—')]);
+    }
+  }
+  return rows.length?`<details><summary>评分判据（${rows.length}）</summary>${table(['维度','得分条件','失分条件'],rows)}</details>`:'';
+}
+
+function batchRows(j){
+  if(j.separateGroups?.length){
+    const section=j.separateGroups.find(g=>g.group===groupNumber)||j.separateGroups[0];
+    return {...section,partial:true};
+  }
+  return j.partial&&!Object.keys(j.rows).length
+    ? {rows:j.partialRows||{},scope:j.partialScope||{},partial:true}
+    : {rows:j.rows,scope:j.scope,partial:false};
+}
+function batchLibrary(m){
+  const {rows,scope,partial}=batchRows(m.j);
+  const keys=Object.keys(rows);
+  if(!keys.length)return blankBatch(m.j,'题库');
+  const unique=items=>[...new Set(items.filter(Boolean))];
+  const filter=(by,name,values)=>`<select data-book="${by}" aria-label="${e(name)}">${opt('',bookFilter[by],name)}${opts(unique(values),bookFilter[by])}</select>`;
+  return `<section class="qaBlock bxBook card"><div id="bookHead" class="apart">
+    ${subheading('题库浏览',partial?'正在查看已保存的分组，题号和统计以全批合并后为准。':'按会话和轮次查看原话与参考回复。点击题号可查看完整判据。')}
+    <span id="bookCount" role="status"></span></div>
+    <div class="bxFilters">
+      <label class="qaSearch">${icon('search')}<input type="search" id="bookQuery" aria-label="检索题库" placeholder="查题号、原话、参考回复" value="${e(bookFilter.text)}"></label>
+      ${filter('scene','全部场景',Object.values(scope))}
+      ${filter('task','全部任务',keys.map(k=>rows[k].task))}
+      ${filter('tier','全部难度',keys.map(k=>rows[k].difficulty))}
+      <select data-book="status" aria-label="全部状态">${opt('',bookFilter.status,'全部状态')}${Object.entries(qaLabels).filter(([key])=>key!=='all').map(([key,value])=>opt(key,bookFilter.status,value)).join('')}</select>
+      ${qaBtn('clear-book','重置','link','','refresh')}
+    </div>
+    <div class="bxApplied">${['session','tool','signal'].filter(k=>bookFilter[k]).map(k=>tag('已筛选 · '+bookFilter[k],'mint')).join('')}</div>
+    <div id="bookTable"></div><div id="bookPager" class="apart"></div>
+  </section>`;
+}
+
+function expressionSignals(rows){
+  const keys=Object.keys(rows), count=x=>Array.from(String(x||'').replace(/\s/g,'')).length;
+  const groups=new Map();
+  const signals={'原话重复':[], '回复较长':[], '直接提及工具名':[]};
+  for(const k of keys){
+    const row=rows[k],text=String(row.text||'').trim().replace(/\s+/g,'');
+    if(text){if(!groups.has(text))groups.set(text,[]);groups.get(text).push(k)}
+    if(count(row.reply)>100)signals['回复较长'].push(k);
+    if((M.tools||[]).some(tool=>String(row.reply||'').includes(tool)))signals['直接提及工具名'].push(k);
+  }
+  for(const same of groups.values())if(same.length>1)signals['原话重复'].push(...same);
+  const average=field=>keys.length?(keys.reduce((v,k)=>v+count(rows[k][field]),0)/keys.length).toFixed(1):'—';
+  return {signals,questions:average('text'),answers:average('reply')};
+}
+
+function drawBook(m){
+  if(!$('#bookTable'))return;
+  const f=bookFilter,{rows,scope,partial}=batchRows(m.j);
+  const signal=f.signal?new Set(expressionSignals(rows).signals[f.signal]||[]):null;
+  const q=(f.text||'').trim().toLowerCase();
+  const keys=Object.keys(rows).filter(k=>{
+    const row=rows[k];
+    return (!q||[k,row.text,row.reply,row.task].some(x=>String(x||'').toLowerCase().includes(q)))&&
+      (!f.scene||f.scene===scope[k])&&(!f.tier||f.tier===row.difficulty)&&(!f.task||f.task===row.task)&&
+      (!f.session||f.session===k.split('/')[0])&&(!f.status||m.state(k)===f.status)&&
+      (!f.tool||row.tool_policy?.calls?.some(x=>x.name===f.tool))&&(!signal||signal.has(k));
+  });
+  const size=20, pages=Math.ceil(keys.length/size);
+  f.page=Math.max(0,Math.min(pages-1,f.page||0));
+  $('#bookCount').textContent=new Set(keys.map(k=>k.split('/')[0])).size+' 个会话 · '+keys.length+' 轮';
+  $('#bookTable').innerHTML=keys.length?table(['题号','场景与任务','难度','用户原话','参考回复','状态'],keys.slice(f.page*size,(f.page+1)*size).map(k=>{
+    const row=rows[k];
+    return [qaBtn('open-row',k,'link',k),`${e(scope[k])}<small>${e(row.task)}</small>`,tag(row.difficulty,'ghost'),e(row.text),e(row.reply),partial?tag('未合并','ghost'):stateTag(m,k)];
+  }),'bxRows'):noData('没有匹配的轮次','更换筛选条件，或重置后查看全部题目。','search',qaBtn('clear-book','清除筛选','pale'));
+  $('#bookPager').innerHTML=pages>1?`<small>第 ${f.page+1} / ${pages} 页</small><div class="actions">${qaBtn('book-page','上一页','line',f.page-1,'left',!f.page)}${qaBtn('book-page','下一页','line',f.page+1,'right',f.page>=pages-1)}</div>`:'';
+}
+document.addEventListener('input',ev=>{
+  if(ev.target.id==='bookQuery'){
+    bookFilter.text=ev.target.value;bookFilter.page=0;drawBook(qaModel());
+  }
+});
+document.addEventListener('change',ev=>{
+  if(ev.target.id==='savedGroup'){
+    groupNumber=Number(ev.target.value);bookFilter={};qualityRender();return;
+  }
+  const by=ev.target.dataset.book;
+  if(by){bookFilter[by]=ev.target.value;bookFilter.page=0;drawBook(qaModel())}
+});
+function blankBatch(j,view){
+  const stopped=j.status==='author_rejected';
+  return `<div class="card qaBlock">${noData(stopped?'当前批次未生成可用题稿':'还没有可查看的'+view,stopped?'可在问题核验中查看退回原因与分组记录。':'分组原稿保存后，此处将显示可用数据。','layer',qaBtn('view','查看批次进度','pale','issues'))}</div>`;
+}
+function jump(by,key,label,cls='link'){
+  return `<button data-qa="browse" data-by="${by}" data-id="${e(key)}" class="${cls}">${e(label)}${icon('right')}</button>`;
+}
+function sectionSwitch(kind,selected,items){
+  return `<div class="bxSwitch">${Object.entries(items).map(([k,label])=>
+    `<button data-qa="${kind}-mode" data-id="${k}" aria-pressed="${selected===k}">${label}</button>`).join('')}</div>`;
+}
+function distribution(title,data,by,total,subtitle=''){
+  return `<section class="card qaBlock bxData">${subheading(title,subtitle)}<div class="bxBars">${Object.entries(data).map(([key,num])=>{
+    const pct=Math.max(0,Math.min(100,num*100/(total||1)));
+    const bar=`<span>${e(key)}</span><span class="bxRail"><i style="width:${pct}%"></i></span><b>${e(num)}</b><small>${Math.round(pct*10)/10}%</small>`;
+    return by&&num?`<button class="bxBar" data-qa="browse" data-by="${by}" data-id="${e(key)}" title="在题库查看">${bar}</button>`:`<div class="bxBar">${bar}</div>`;
+  }).join('')}</div></section>`;
+}
+function analysisPage(m){
+  const {j}=m,{rows,partial}=batchRows(j);
+  if(!j.analytics)return hint('此窗口仍在使用旧版服务。用新版 launch.py view '+j.id+' 查看已保存分组的覆盖分析。');
+  const section=batchRows(j), c=section.analytics||j.analytics||{}, n=Number(c.turns||0);
+  if(!n)return blankBatch(j,'覆盖统计');
+  const meta=`<div class="apart bxSection">${subheading('覆盖分析',`${partial?'已保存分组':'当前题稿'} · ${c.sessions} 个会话 · ${n} 轮${partial?'，合并后重新统计':''}`)}
+    ${sectionSwitch('analysis',analysisMode,{coverage:'场景与难度',tools:'工具与记忆',feel:'表达肤感'})}</div>`;
+  if(analysisMode==='feel'){
+    const {questions,answers,signals}=expressionSignals(rows);
+    return meta+`<section class="card qaBlock">
+      ${subheading('对话表达检查','仅用本地规则定位值得试听或复读的原话和参考回复。提示不参与质检判定，也不影响导出。')}
+      <div class="bxFacts"><div>平均原话字数<b>${questions}</b></div><div>平均回复字数<b>${answers}</b></div>
+        <div>原话重复轮数<b>${signals['原话重复'].length}</b></div><div>超过 100 字的回复<b>${signals['回复较长'].length}</b></div></div>
+      ${table(['提示','检查口径','涉及轮次','查看'],Object.entries(signals).map(([key,keys],i)=>[
+        e(key),['忽略空白后出现相同原话，多轮承接可能合理','参考回复超过 100 个非空白字符，建议复读','参考回复包含工具目录中的英文名'][i],keys.length,keys.length?jump('signal',key,'查看题目'):'—']))}
+      <h3>参考回复节选</h3><p class="muted">按回复长度从长到短列出前五轮。结合场景和用户要求判断表达是否自然。</p>
+      ${Object.keys(rows).sort((a,b)=>[...String(rows[b].reply||'').replace(/\s/g,'')].length-[...String(rows[a].reply||'').replace(/\s/g,'')].length).slice(0,5).map(k=>`<div class="bxVoice">${qaBtn('open-row',k,'link',k)}<div><b>${e(rows[k].text)}</b><p>${e(rows[k].reply)}</p></div></div>`).join('')}
+    </section>`;
+  }
+  if(analysisMode==='tools'){
+    const tools=Object.entries(c.tools||{}).filter(([,v])=>v?.declared_turns||v?.requests);
+    const source=Object.keys(rows).filter(k=>rows[k].sources?.length);
+    return meta+`<div class="bxDash">
+      ${!c.tools?'<section class="card qaBlock">'+subheading('正常路径工具请求','主表未提供完整工具规则，无法推算调用次数。')+'</section>':distribution('正常路径工具请求',Object.fromEntries(Object.entries(c.normal_calls||{}).map(([k,v])=>[k+' 次请求',v])),null,n,'共 '+(c.normal_requests||0)+' 次基准请求 · 可选工具涉及 '+(c.optional_turns||0)+' 轮')}
+      ${distribution('上下文与来源',c.context||{},null,n,'明确记录来源的轮次共 '+source.length+' 轮')}
+      <section class="card qaBlock bxFull">${subheading('工具覆盖','按正常路径统计。可选跳过、内部动作及重试不计入基准请求。点击英文名可查看声明该工具的题目。')}
+      ${tools.length?table(['工具名','涉及轮数','基准请求','声明轮数'],tools.map(([k,v])=>[jump('tool',k,k),v.turns,v.requests,v.declared_turns])):hint(c.tools?'此批未声明外部工具。':'主表未提供完整工具规则，无法推算调用次数。')}
+      ${c.unresolved_paths?.length?hint('以下轮次的工具路径尚待核实，未计入基准请求。'+c.unresolved_paths.join('、')):''}
+      ${source.length?`<h3>记忆来源</h3>${table(['当前轮','来源轮'],source.map(k=>[qaBtn('open-row',k,'link',k),rows[k].sources.map(id=>rows[id]?qaBtn('open-row',id,'link',id):e(id)).join(' ')]))}`:''}
+      </section></div>`;
+  }
+  const scenes=c.scenes||{}, quotas=section.quotas||j.quotas||j.summary?.quotas||{};
+  const scale=Object.entries(c.difficulty||{}).map(([k,v])=>[k,v]);
+  if(c.invalid_difficulty)scale.push(['未定档',c.invalid_difficulty]);
+  const colors=['#247a60','#66b99b','#e5b660','#bbc7c2'];
+  let deg=0;
+  const stops=scale.map(([,v],i)=>`${colors[i%4]} ${deg}% ${deg+=100*v/n}%`);
+  const donut=`<section class="card qaBlock bxData">${subheading('难度分布','按轮次统计 · 选择难度可查看对应题目')}
+    <div class="bxDonutRow"><div class="bxDonut" style="background:conic-gradient(${stops.length?stops.join(','):'#edf3ef 0% 100%'})"><div><b>${n}</b>总轮数</div></div>
+    <div>${scale.map(([key,v],i)=>`<button data-qa="browse" data-by="tier" data-id="${e(key)}" ${!v||key==='未定档'?'disabled':''}><i style="background:${colors[i%4]}"></i>${e(key)}${key==='未定档'?'':'难度'}<b>${e(v)} 轮</b><small>${Math.round(1000*v/n)/10}%</small></button>`).join('')}</div></div></section>`;
+  const quota=(key)=>{const v=quotas.scenes?.[key];return v==null?'—':Array.isArray(v)?e(v.join('–')):e(v)};
+  const tasks=Object.entries(M.scenes).map(([scene,names])=>[
+    e(scene),quota(scene),e(scenes[scene]||0),
+    names.map(k=>c.tasks?.[k]?jump('task',k,k+' '+c.tasks[k],'pale small'):tag(k+' 0','ghost')).join(' ')]);
+  const lengths=Object.fromEntries(Object.entries(c.session_lengths||{}).map(([len,count])=>[len+' 轮会话',count]));
+  return meta+`<div class="bxDash">
+    ${distribution('场景覆盖',scenes,'scene',n,'按轮次统计 · 选择场景可查看对应题目')}
+    ${donut}
+    <section class="card qaBlock bxFull">${subheading('场景与任务明细','计划按整批配额展示，未指定时显示为横线。')}
+    ${table(['一级场景','计划轮数','当前轮数','二级任务与轮数'],tasks)}</section>
+    ${distribution('评测维度',c.dimensions||{},null,n,'同一轮可以涉及多个维度')}
+    ${distribution('会话长度',lengths,null,c.sessions,'按会话统计')}
+    </div>`;
+}
+
+function historyPage(m){
+  const {r,j}=m;
+  const header=`<div class="apart bxSection">${subheading('修订记录',j.changed.length+' 轮有改动 · '+j.isolated.length+' 轮隔离中 · 当前版本 '+j.version)}
+    ${sectionSwitch('history',historyMode,{changes:'改动与裁决',timeline:'运行记录',rules:'经验与规则'})}</div>`;
+  if(historyMode==='rules'){
+    return header+`<div class="card qaBlock">${subheading('本批适用规则',j.rules.map(r=>r.id+' v'+r.version).join('、')||'本批没有附加规则')}
+      <h3>本项目经验</h3>
+      ${r.tips.map(t=>`<div class="qaHint"><b>${e(t.task+' · '+t.code)}</b>　${e(t.prevent)}<br>${e(t.allowed)}　·　${e(t.batches)} 批</div>`).join('')||'<p class="muted">暂无已确认的经验。</p>'}
+      ${r.rules.map(x=>`<section class="qaRule"><div class="apart"><b>${e(x.id)}　v${e(x.version)}　${e(batchStatus(x.state))}</b>
+      ${r.viewOnly?'':`<div class="actions">${qaBtn('suspend','暂停规则','line',x.id)}${x.version>1?qaBtn('rollback','回滚到观察','line',x.id):''}</div>`}</div>
+      ${qaInfo('适用范围、对照验证与观察记录',r.versions.filter(v=>v.id===x.id))}</section>`).join('')}</div>`;
+  }
+  const when=h=>Number.isFinite(h.time)?new Date(h.time*1000).toLocaleString('zh-CN',{hour12:false}):'';
+  if(historyMode==='timeline'){
+    const p=j.performance||{}, phases={probe:'首组核验汇入',draft:'原稿合并',qa:'全批质检',report:'首审包可下载'};
+    return header+`<section class="card qaBlock">${subheading('运行概览',j.id+' · 流程版本 '+j.protocol.slice(0,12))}
+      <div id="qaPerformance">${qaPerformance(j)}</div>
+      <div class="bxFacts">${Object.entries(p.milestones||{}).map(([key,v])=>`<div>${e(phases[key]||key)}<b>${timeLabel(v)}</b></div>`).join('')}</div>
+      ${p.resubmissions?.length?table(['分组','交稿次数','距上一稿返回'],p.resubmissions.map(x=>['第 '+e(x.group)+' 组','第 '+e(x.attempt)+' 次',x.gap_s==null?'未知':e(x.gap_s)+' 秒'])):''}
+      ${j.author_returns?.length?returnTimeline(j):''}
+      ${j.first_check?qaInfo('首组独立核验记录',j.first_check):''}
+      ${qaInfo('模型与独立会话回执',j.receipts)}
+      ${j.numbering&&Object.keys(j.numbering).length?qaInfo('组内编号与整批编号',j.numbering):''}
+    </section><section class="card qaBlock">${subheading('批次时间线','按版本从新到旧排列，展开可查看本次事件。')}
+      ${[...j.history].reverse().map(h=>qaInfo('v'+h.version+'　'+when(h)+'　'+h.action,h.change||{})).join('')}</section>`;
+  }
+  const entries=j.history.filter(h=>h.change?.diff||h.change?.scope!==undefined||h.change?.reason||h.change?.selected||h.change?.proposal);
+  const undo=j.undo&&m.writable&&['passed','reviewed','waiting','isolated'].includes(j.status);
+  const candidates=m.available.map(k=>`<details><summary>${e(k)} · 待确认</summary>${qaProposal(j.candidates[k])}${qaBtn('open-row','查看并确认','pale',k,'arrow')}</details>`).join('');
+  const designs=(j.design_history||[]).map(x=>`<details><summary>${e(x.key)} · 考点说明${x.status==='approved'?'已更新':'保留原设计'}</summary><p>${e(x.reason)}</p>
+    ${qaDiff({说明:x.before},{说明:x.after||x.before})}${qaBtn('open-row','核对原题','link',x.key,'right')}</details>`).join('');
+  const revisions=entries.reverse().map(h=>{
+    const d=h.change;
+    const rows=(d.diff||[]).map(item=>`<div class="bxEdit">${j.rows[item.key]?qaBtn('open-row',item.key,'link',item.key):e(item.key)}${qaDiff(item.before,item.after)}</div>`).join('');
+    return `<div class="bxEvent"><div class="apart"><h3>${e(h.action)} ${e(d.scope||'')}</h3><small>v${e(h.version)} · ${e(when(h))}</small></div>
+      ${d.reason?`<p>${e(d.reason)}</p>`:''}
+      ${d.linked?.length?`<p>影响轮次　${e(d.linked.join('、'))}</p>`:''}
+      ${rows||qaInfo('查看记录',d)}</div>`;
+  }).join('');
+  return header+`<section class="card qaBlock">
+    <div class="apart">${subheading('题稿与裁决','修订预览需确认后才会写入当前版本，首次报告保留原样。')}
+      ${undo?qaBtn('undo','撤销上次修订','line','','undo'):''}</div>
+    ${candidates}${designs}${revisions}
+    ${!candidates&&!designs&&!revisions?noData('尚未修订题稿','出题退回、模型耗时和分组进度可在运行记录中查看。','history',qaBtn('history-mode','查看运行记录','pale','timeline')):''}
+    </section>`;
+}
+
+function exportPage(m){
+  const {r,j}=m;
+  const initial=j.initial_report, available=!!j.exportable&&!r.running;
+  const reason=r.running?'当前任务正在运行，请等待本次检查完成。':j.protocolCurrent===false?'请使用创建该批次的版本继续处理。':
+    j.mode==='audit'?'当前为只读核验，不能正式导出。':j.purpose!=='production'?'仅生产批次可以正式交付。':
+    j.provider!=='native'?'外接模型结果仅供核验。':j.issues.length?'尚有 '+j.issues.length+' 项问题待处理。':
+    j.status==='author_rejected'?'出题已退回，尚无完整原稿。':!available?'当前版本仍需完整质检、回执及规则核对。':'';
+  const packs=[
+    ['initial','file','首审原稿与报告','保留首次审核时的原稿、16 列主表、逐题依据、反例和修正建议。',initial?'首次审核 · 版本 '+initial.version+' · '+initial.checked+' 轮':'默认新建批次完成首审后可下载。','下载首审包',initial&&!r.running],
+    ['work','book','正式评测集','包含当前通过质检的主表、建集稿与核验报告，可用于后续复核。',reason||'当前版本已通过整批质检。','导出评测集',available],
+    ['formal','box','平台导入包','按平台契约预检、分包和回读。只将包内 platform 目录中的 JSON 导入平台。',!j.platformReady?'需要匹配版本的平台离线校验环境。':reason||'导出时会执行离线预检。','导出平台包',available&&j.platformReady]
+  ];
+  const examined=!!m.rows.length&&m.rows.every(k=>j.blind[k]&&j.review[k]);
+  const passed=j.status==='passed'&&!j.issues.length;
+  const gates=[
+    [j.turns===j.target&&j.turns?'原稿轮数与目标一致':'等待完整原稿',!!j.turns&&j.turns===j.target],
+    [examined?'逐轮盲审与开卷结论齐全':'等待完整质检记录',examined],
+    [passed?'所有阻断问题已解决':j.issues.length?'待处理 '+j.issues.length+' 个问题':'尚未整批通过',passed],
+    [available?'正式交付条件通过':'暂不满足正式交付条件',available]
+  ];
+  return `<div class="apart bxSection">${subheading('导出','仅下载到本机。首审包用于核对，正式交付以当前版本为准。')}
+    ${qaBtn('view','返回问题核验','line','issues','left')}</div>
+    <div class="bxPacks">${packs.map(([kind,ico,title,text,note,name,enabled])=>`<section class="qaBlock card bxPack">
+      <div class="apart"><span class="bxIcon">${icon(ico)}</span>${tag(enabled?'可下载':'暂不可用',enabled?'mint':'ghost')}</div>
+      <h2>${title}</h2><p>${text}</p><small>${e(note)}</small>
+      ${qaBtn('download',name,enabled?'primary':'line',kind,'down',!enabled)}
+    </section>`).join('')}</div>
+    <div class="card qaBlock">${subheading('正式交付检查','下载前会再次核验当前版本、生产用途、模型回执和适用规则。')}
+      <div class="bxGates">${gates.map(([text,ok])=>`<div class="${ok?'done':''}">${icon(ok?'circle':'clock')} ${text}</div>`).join('')}</div>
+      ${j.issues.length?`<div class="apart"><span>${j.issues.length} 个问题仍需处理</span>${qaBtn('count','查看待处理问题','link','issues','right')}</div>`:''}
+    </div>`;
+}
+
+function qualityRender(){
+  const m=qaModel(), j=m.j;
+  $('#nav').innerHTML=batchNav();
+  const issueView=()=>m.rows.length?qaMetrics(m)+`<div class="qaGrid">${qaSidebar(m)}<section id="qaDetail" class="card qaBlock"></section></div>`:groupProgress(j);
+  const page={issues:issueView,library:batchLibrary,analysis:analysisPage,history:historyPage,export:exportPage}[batchView];
+  const split=j.separateGroups?.length&&['library','analysis'].includes(batchView);
+  const switcher=split?`<div class="apart bxGroupSwitch">
+    <div><strong>分组查看 · 仅限原稿</strong><p>各组无法合并，题号和统计仅限当前分组。全批共保存 ${e(j.savedTurns)} 轮。</p></div>
+    <select id="savedGroup" aria-label="选择已保存分组">${j.separateGroups.map(g=>opt(g.group,batchRows(j).group,'第 '+g.group+' 组 · '+g.analytics.turns+' 轮')).join('')}</select>
+    </div>`:'';
+  $('#quality').innerHTML=qaHeader(m)+switcher+page(m);
+  if($('#qaDetail'))qaList(m);
+  if($('#bookTable'))drawBook(m);
+}

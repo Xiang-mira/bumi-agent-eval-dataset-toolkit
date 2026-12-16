@@ -39,7 +39,11 @@ class ParallelTests(unittest.TestCase):
             with self.assertRaisesRegex(Unavailable,'模拟并发'):
                 Engine(self.st,native).run(k)
             self.assertEqual(self.st.get(k)['status'],'paused')
-            self.assertEqual(self.st.audit_calls(k),5)
+            # Only in-flight work may finish after the failure. All persisted
+            # receipts must survive recovery; the failed group alone is retried.
+            before=self.st.receipts(k)
+            self.assertTrue(1<=len(before)<=5)
+            self.assertEqual(self.st.audit_calls(k),len(before))
             os.environ['BUMI_AUTHOR_WORKERS']='1'
             result=Engine(self.st,native).run(k)
         self.assertEqual(result['status'],'passed',result.get('error'))
@@ -48,7 +52,9 @@ class ParallelTests(unittest.TestCase):
         self.assertEqual([c['turns'][0]['text'][:3] for c in result['doc']['cases']],
                          ['第1次','第2次','第3次','第4次'])
         self.assertEqual(result['reused'],dict(blind=1,review=1))
-        self.assertEqual(self.st.audit_calls(k),12)
+        self.assertEqual(self.st.audit_calls(k,result['receipt_hashes']),12)
+        for receipt in before:
+            self.assertIn(receipt,self.st.receipts(k))
 
     def test_probe_invalidated_by_changed_facts_and_tampering(self):
         provider=Fixture()

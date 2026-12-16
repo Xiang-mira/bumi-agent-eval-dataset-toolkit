@@ -4,7 +4,7 @@
 
 使用 Python 3.11 或更高版本，安装 scripts/requirements.txt 中的 openpyxl 与 tzdata。离线平台验证另需 Git、Node.js 22 或更高版本，以及已核对版本的本地平台仓库。无需启动平台、语音服务或裁判服务。
 
-Windows 若 python 指向商店占位程序，改用 py -3 或 Codex 自带的 `$HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe`。PowerShell 用调用运算符 & 执行带空格的路径。脚本接受绝对路径。以下命令从技能根目录运行，各 --out 必须是尚不存在的目录。不要在原题库、平台源码或其他已有项目中建临时文件。
+Windows 若 `python` 指向商店占位程序，改用已安装依赖的 Python 3.11+ 解释器。PowerShell 可用 `& ".\.venv\Scripts\python.exe"` 调用已配置的虚拟环境。脚本接受绝对路径。以下命令从技能根目录运行，各 --out 必须是尚不存在的目录。不要在原题库、平台源码或其他已有项目中建临时文件。
 
 ```sh
 python -B -X utf8 scripts/bumi.py audit 题库.xlsx --sheet 评测数据集 --out out/check
@@ -16,9 +16,11 @@ python -B -X utf8 scripts/bumi.py sample assets/example.json --turns 4 --out out
 python -B -X utf8 scripts/bumi.py export out/new/dataset.xlsx --spec out/new/draft.json --repo 平台源码目录 --out out/checked
 ```
 
+以下命令只在本地处理文件，不启动原生模型。双模型批次的首审包用于核对，带 `quality_pending` 标记的稿件须回原批次处理。请勿删除标记或将首审底稿当作正式交付稿。
+
 - audit 读取未合并的 XLSX、带表头的二维 JSON 或本地建集稿。XLSX 可加 --spec 比对底稿。扫描全部行，不依赖当前筛选。只有平台 JSON 时不逐题报缺档。
 - extract 只提取可还原的本地字段。保留原表，有运行记录时另存原始证据后再处理空白评分模板。提取稿还需补齐业务目标、定档依据、分支和完成条件。
-- build 可用 --template 指定同列位的空白 XLSX。默认模板深绿表头、白底、细框线、可筛选。J 列用逗号连接多个维度，按包含文字筛选。Excel 本地表不模拟飞书多选控件。
+- build 可用 --template 指定同列位的空白 XLSX。默认模板使用深绿表头、浅绿一级场景列和细框线，支持筛选。J 列用逗号连接多个维度，按包含文字筛选。Excel 本地表不模拟飞书多选控件。
 - --base 取修订前的建集稿。--protect 可列多个完整会话或轮次。--columns 限制原题主表可改列，仍须复核配套规则。抽测按原顺序重编号，renumber 留对照，单独核对抽测覆盖。
 - 返回码 2 表示有阻断或调用失败。仅在导出时，尚未给出复核依据的风险也会阻止放行。检查 report.json 和 report.md。已确认的错误、尚未补全的必需信息都会阻止导出。review 是语义复核线索，逐一判断后再执行导出，不能用 review 注释豁免明确错误。
 
@@ -52,7 +54,7 @@ python -B -X utf8 scripts/bumi.py export out/new/dataset.xlsx --spec out/new/dra
 
 离线校验依赖单独授权的平台源码，基线为提交 `51139b762f7cd19f1b44718f0231adee39690bcb`。v3 对应 v7 量表，v2 对应 v6。默认仓库路径为 ~/.codex/bumi-platform-51139b7。执行前核对目标部署信息。未核实部署时只说明已通过该提交的离线校验。新版本先重新验证文件结构、字段映射和导入兼容性，不自动降级。
 
-1. 正常路径、可选路径、失败路径分别核对。依赖同一工具不同次回执时明示调用索引和取证时间。readback_after 用于同轮写后读取。静态值和语义字段不能对同一参数重复评分。工具组须覆盖辅助查询及全部工具语义项。
+1. 正常路径、可选路径、失败路径分别核对。依赖同一工具不同次回执时明示调用索引和取证时间。`readback_after` 仅写在提醒写入后同一轮的 `get_reminders` 调用对象内，值为对应的写入工具名。静态值和语义字段不能对同一参数重复评分。工具组须覆盖辅助查询及全部工具语义项。
 2. completion 必须包含 required_checks、required_branches、verification_turns 三组数组，至少一组非空。考点用实际 ID，工具评分组 ID 不能当考点 ID。多条必需分支必须同时成立。回查轮只能列符合平台条件的无条件、带结果断言的必调提醒查询或时钟查询。跨会话来源、主表难度和独立设备证据保留在本地。
 3. 保留完整会话和来源依赖区间分包。每包 1 至 2,000 个用例，每例 1 至 32 轮，每轮原话最多 4,000 字符、最多 8 个分支，每例含自动项与分支最多 128 个。文件与展开后的两类请求各限 8 MiB。优先保持原顺序。依赖跨度过大时只分开彼此独立的组，保留来源先于目标，按 mapping.json 对照原始行号与分包位置。无法安全拆分时保留草稿。
 4. verify_export.py 从指定提交提取所需文件，前端运行原始 JSON 解析，后端独立运行原始 strict 归一函数及其依赖，不加载无关的语音服务。核对投影、工具规则和原始输入。只将“正式交付/platform”下的 JSON 用于导入。manifest.json 记录版本与摘要，mapping.json 保留来源和考点位置。

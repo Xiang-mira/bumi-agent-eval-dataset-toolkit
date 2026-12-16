@@ -157,7 +157,7 @@ def consistency(case,t,n,row,calls,err):
                         'last',names[:i].count(name)) and not r.get('before') for b in final
                     for r in refs(b)+list(sources(b.get('predicate')))):
                 err('END-02','完成条件未明确核对写后读回','绑定本轮回查，首查不能证明修改结果','completion')
-    for name in {'web_search','capture_robot_camera','identify_visible_people','locate_target'} & set(names):
+    for name in sorted({'web_search','capture_robot_camera','identify_visible_people','locate_target'} & set(names)):
         if not any(c['name']==name and not c.get('optional') for c in calls) or mode!='required':
             continue
         if pts.get('reply') and not any(r.get('tool')==name and r.get('turn')==n

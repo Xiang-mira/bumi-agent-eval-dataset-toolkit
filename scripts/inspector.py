@@ -24,9 +24,10 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
 
-    def __init__(self, port, repo=REPO, quality=None, native=False):
+    def __init__(self, port, repo=REPO, quality=None, native=False, *, view_only=False):
         self.quality=quality
-        self.native=native
+        self.view_only=view_only
+        self.native=native and not view_only
         self.running=set()
         self.auto_run=False
         self.default_job=None
@@ -39,22 +40,24 @@ class Server(ThreadingHTTPServer):
         self.origin = 'http://127.0.0.1:' + str(self.server_port)
 
     def start_job(self,k,revision):
-        from dual import Engine, Native
-        if not self.native or not self.quality:
+        from dual import Engine, Native, protocol
+        if self.view_only or not self.native or not self.quality:
             raise ValueError('未启用原生任务执行')
         with self.guard:
             if k in self.running:
                 raise ValueError('正在执行，请勿重复提交')
             state=self.quality.get(k)
             f=state['frozen']
-            if (state['version']!=revision or state['status'] not in ('pending','repair','paused')
+            if (type(revision) is not int or state['version']!=revision or state['status'] not in ('pending','repair','paused')
                     or f.get('provider')!='native'):
                 raise ValueError('请刷新检查原生任务状态')
+            if f.get('protocol')!=protocol():
+                raise ValueError('请使用创建批次时的程序版本恢复任务')
             self.running.add(k)
 
         def resume():
             try:
-                provider=Native(f['author'],f['reviewer'],self.native_timeout)
+                provider=Native(f['author'],f['reviewer'],f.get('timeout') or self.native_timeout)
                 Engine(self.quality,provider).run(k,expected_version=revision)
             except Exception as exc:
                 print('原生任务暂停',type(exc).__name__,flush=True)
@@ -125,23 +128,42 @@ class Handler(BaseHTTPRequestHandler):
 
     def quality_task(self,data):
         from dual import adjudicate, snapshot, protocol
+        import performance
         import review_queue
+        from inspector_batch import batch_view
         store=self.server.quality
         if not store:
-            return {'configured':False}
+            return dict(configured=False,jobs=[],current=None,native=False,autoRun=False,running=False,viewOnly=self.server.view_only)
         op=data.get('op','show')
+        if self.server.view_only and op not in ('show','poll','download'):
+            raise ValueError('批次只读窗口仅支持查看与下载，不能运行任务、改稿、裁决或调整规则')
         k=data.get('job')
         if op=='show' and not k:
             jobs=store.list_jobs()
             k=self.server.default_job or (jobs[0]['id'] if jobs else None)
+        if op in ('decide','apply','edit','flag','download','revise','rule','resume') and type(data.get('revision')) is not int:
+            raise ValueError('请选择当前有效版本')
         if op=='poll':
-            return dict(running=k in self.server.running,**store.poll(k))
-        if op in ('decide','apply','edit','flag','download'):
+            return dict(running=k in self.server.running,viewOnly=self.server.view_only,
+                        **store.poll(k),performance=performance.summary(store,k))
+        if op in ('decide','apply','edit','flag','download','revise'):
             if not k or k in self.server.running:
                 raise ValueError('请先选定批次并等待本次检查完成')
             if op=='download':
+                if data['kind']=='initial':
+                    import initial_report
+                    state=store.get(k)
+                    if type(data['revision']) is not int or data['revision']!=state['version']:
+                        raise ValueError('任务已更新，请刷新后重新下载')
+                    raw=initial_report.download(store,state)
+                    return f"bumi-initial-v{state['initial_report']['version']}.zip",raw
                 return review_queue.download(store,k,data['revision'],data['kind'],self.server.repo)
-            if op=='decide':
+            if op=='revise':
+                from dual import request_revision
+                if not isinstance(data.get('keys'),list) or not data['keys']:
+                    raise ValueError('请选择要修订的题号')
+                result=request_revision(store,k,data['revision'],data['keys'])
+            elif op=='decide':
                 result=adjudicate(store,k,data['revision'],data['key'],data['choice'],data['reason'])
             else:
                 result=review_queue.mutate(store,k,data['revision'],op,keys=data.get('keys'),
@@ -150,6 +172,8 @@ class Handler(BaseHTTPRequestHandler):
                     and result['status'] in ('pending','repair') and result['frozen']['provider']=='native'):
                 self.server.start_job(k,result['version'])
         elif op=='rule':
+            # A stale tab from another project must fail before changing a rule.
+            store.get(k)
             rule=next((x for x in store.rules(False) if x['id']==data['rule']),None)
             if not rule or data['choice'] not in ('suspend','rollback'):
                 raise ValueError('未找到可处理的规则')
@@ -162,7 +186,13 @@ class Handler(BaseHTTPRequestHandler):
         current=snapshot(store,k,state=state) if state else None
         if current:
             from dataset_io import PARENT
+            current.update(batch_view(state))
+            if self.server.view_only:
+                current['editable']=False
             current.update(protocolCurrent=state['frozen']['protocol']==protocol(),
+                           performance=performance.summary(store,k),adaptive=state['frozen'].get('adaptive',False),
+                           report_first=state['frozen'].get('report_first',False),
+                           timeout=state['frozen'].get('timeout'),
                            protected=(state.get('doc') or {}).get('batch',{}).get('protect',[]),
                            columns=state.get('columns'),provider=state['frozen']['provider'],
                            platformReady=(self.server.repo/'.git').exists()
@@ -175,6 +205,7 @@ class Handler(BaseHTTPRequestHandler):
             current['goals']={c['sample_id']:{key:c[key] for key in ('task_goal','preconditions','completion') if key in c}
                               for c in (state.get('doc') or {}).get('cases',[])}
         return dict(configured=True,jobs=store.list_jobs(),native=self.server.native,autoRun=self.server.auto_run,
+                    viewOnly=self.server.view_only,
                     running=k in self.server.running,current=current,
                     rules=store.rules(False),versions=store.all_versions(),tips=store.tips())
 

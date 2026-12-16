@@ -236,13 +236,14 @@ function cleanExit() {
 }
 
 function nav() {
-  if(active==='quality'){
-    $('#nav').innerHTML=btn('nav:quality','批次质检','user','active') + btn('nav:issues','本地文件工具','folder','');
-    $('#toolbar').innerHTML='<div class="local">仅限本机</div>';
-    return
-  }
-  $('#nav').innerHTML = Object.entries(allTabs).map(([a, [t, i]]) => btn('nav:' + a, t, i, active === a ? 'active' : '')).join('');
-  $('#toolbar').innerHTML = `<div class="local">仅限本机</div>${btn('load','导入数据','up','primary')}`
+  const batch=active==='quality';
+  document.body.classList.toggle('batch-mode',batch);
+  $('.brand span').textContent=batch?'批次质检':'本地文件工具';
+  $('#nav').innerHTML=batch?batchNav():Object.entries(allTabs).filter(([a])=>a!=='quality')
+    .map(([a, [t, i]]) => btn('nav:' + a, t, i, active === a ? 'active' : '')).join('');
+  $('#toolbar').innerHTML='<div class="local">仅限本机</div>'+(batch?
+    btn('nav:issues','本地文件工具','folder','line switch-mode'):
+    btn('nav:quality','批次质检','layer','line switch-mode')+btn('load','导入数据','up','primary'));
 }
 
 function hero() {
@@ -250,7 +251,7 @@ function hero() {
     name = S.name,
     count = S.platform?.cases?.length ?? cv.sessions,
     turns = S.platform ? S.platform.cases.reduce((s, c) => s + c.turns.length, 0) : cv.turns;
-  return `<section class="hero apart"><div style="min-width:0"><div class="heads"><h1>${e(name)}</h1>${tag(S.demo?'示例数据':typeLabels[S.kind],'mint')}${S.doc?.batch.schema?tag(S.doc.batch.schema,'ghost'):''}</div><div class="meta"><span>${e(count)} 个会话</span><i></i><span>${e(turns)} 轮对话</span><i></i><span>${S.doc?'工作副本 · 已修改 '+S.history.length+' 次':'只读查看'}</span>${S.notes.length?btn('notes','导入说明','info','link small'):''}</div></div><div class="actions">${btn('downloads','下载','down')}${btn('recheck','重新检测','refresh', 'line',S.kind==='report')}${(active==='export'?btn('nav:issues','返回核验','scan','primary'):btn('nav:export','平台导出','share','primary',false,'前往平台导出'))}</div></section>`
+  return `<section class="hero apart"><div style="min-width:0"><div class="heads"><h1>${e(name)}</h1>${tag(S.qualityPending?'首审原稿 · 只读':S.demo?'示例数据':typeLabels[S.kind],'mint')}${S.doc?.batch.schema?tag(S.doc.batch.schema,'ghost'):''}</div><div class="meta"><span>${e(count)} 个会话</span><i></i><span>${e(turns)} 轮对话</span><i></i><span>${S.doc&&!S.qualityPending?'工作副本 · 已修改 '+S.history.length+' 次':'只读查看'}</span>${S.notes.length?btn('notes','导入说明','info','link small'):''}</div></div><div class="actions">${btn('downloads','下载','down')}${btn('recheck','重新检测','refresh', 'line',S.kind==='report')}${(active==='export'?btn('nav:issues','返回核验','scan','primary'):btn('nav:export','平台导出','share','primary',false,'前往平台导出'))}</div></section>`
 }
 
 function stats() {
@@ -272,7 +273,7 @@ function render() {
     return
   }
   if(new URLSearchParams(location.search).has('job')) qaRoute(null);
-  const alert = S.mismatch ? `<div class="note">${icon('alert')}<div><strong>主表和建集稿不一致</strong>　核对差异后再继续修订。</div>${btn('sync','查看差异','arrow','line small push')}</div>` :
+  const alert = S.qualityPending ? hint('该原稿仅供核对。需要修订或正式导出时，请返回原批次处理。') : S.mismatch ? `<div class="note">${icon('alert')}<div><strong>主表和建集稿不一致</strong>　核对差异后再继续修订。</div>${btn('sync','查看差异','arrow','line small push')}</div>` :
     S.kind === 'sheet' ? hint('仅导入了表格。可以定位主表问题，实际工具参数、合法分支和记忆来源需要配套建集稿。') :
     S.kind === 'report' ? hint('正在查看历史问题清单。结论可能已过期，导入当前建集稿后再修订或导出。') : '';
   const plain = S.kind === 'report' || S.kind === 'platform';
@@ -336,7 +337,7 @@ function fillList() {
     return `<button class="pick ${ix===n?'on':''}" data-a="issue:${n}"><div class="top">${statusTag(v)}<span>${e(v.category)}</span><span class="mono">${e(v.code)}</span></div><span class="summary">${e(v.reason.slice(0,80))}${icon('right')}</span><p>${e(ikey(v).replace('/','  /  ')||'整批检查')}${v.field?'　·　'+e(colName(v.field)):''}</p></button>`
   }).join('') || noData(items.length ? '暂无记录' : !data && !S.blocked ? '待处理问题已清零' : '没有匹配的记录', !data && !S.blocked ? '可查看已复核项或进入导出检查。' : '调整筛选条件后重试。', 'scan', !data && !S.blocked ? btn('level:info', '查看提示与已复核', '', 'link') : btn('clearFilter', '清空筛选', '', 'link'));
   $('#range').textContent = items.length ? `${offset+1} – ${Math.min(offset+60,items.length)} / ${items.length} ${data?'轮':'项'}` : '0 项';
-  $('#paginate').innerHTML = items.length > 60 ? btn('prevPage', '', 'left', 'square small', !offset, '上一页') + btn('nextPage', '', 'right', 'square small', offset + 60 >= items.length, '下一页') : data ? '' : btn('handoff', '反馈给出题角色', 'share', 'link small', !S.blocked, '下载本批修订单');
+  $('#paginate').innerHTML = items.length > 60 ? btn('prevPage', '', 'left', 'square small', !offset, '上一页') + btn('nextPage', '', 'right', 'square small', offset + 60 >= items.length, '下一页') : data ? '' : btn('handoff', '反馈给出题角色', 'share', 'link small', !S.blocked||S.qualityPending, '下载本批修订单');
 }
 
 function field(title, k, val, type = '', msg = '', ico = '') {
@@ -379,7 +380,7 @@ function detailView() {
   if (current) edit = structuredClone(current.t);
   if (!row || !S.canEdit || !current) {
     let caseIndex = i && S.doc ? S.doc.cases.findIndex(c => i.reason.includes(c.sample_id)) : -1;
-    node.innerHTML = `<div class="apart head"><h2>${e(ikey(i)||row&&row[0]+' / '+row[4]||'批次核验')}</h2>${tag(S.mismatch?'待对账':typeLabels[S.kind])}</div><div class="scroll content">${pre(i)}${S.mismatch?btn('sync','对账并选择版本','book','primary'):''}${row?[5,6,7,8,9,10].map(j=>readout(M.headers[j],row[j])).join(''):S.doc?readout('批次配置',S.doc.batch):hint('此处为只读记录。请导入原始建集稿后修订。')}</div><div class="foot">${S.canEdit?btn('batch','编辑批次配置','cog')+(caseIndex>=0?btn('openCase:'+caseIndex,'编辑会话规则','edit'):''):btn('load','导入配套资料','up')}${btn('handoff','反馈给出题角色','share','line push',!S.blocked)}</div>`;
+    node.innerHTML = `<div class="apart head"><h2>${e(ikey(i)||row&&row[0]+' / '+row[4]||'批次核验')}</h2>${tag(S.mismatch?'待对账':typeLabels[S.kind])}</div><div class="scroll content">${pre(i)}${S.mismatch&&!S.qualityPending?btn('sync','对账并选择版本','book','primary'):''}${row?[5,6,7,8,9,10].map(j=>readout(M.headers[j],row[j])).join(''):S.doc?readout('批次配置',S.doc.batch):hint('此处为只读记录。请导入原始建集稿后修订。')}</div><div class="foot">${S.canEdit?btn('batch','编辑批次配置','cog')+(caseIndex>=0?btn('openCase:'+caseIndex,'编辑会话规则','edit'):''):btn('load','导入配套资料','up')}${btn('handoff','反馈给出题角色','share','line push',!S.blocked||S.qualityPending)}</div>`;
     return
   }
   const more = issues.filter(x => x.level !== 'info' && ikey(x) === current.k).length;
@@ -676,13 +677,13 @@ async function upload(merge) {
 }
 
 function downloads() {
-  showDialog('保存副本与报告', `<div class="block"><h3>工作副本</h3><p class="sub">保存当前批次，稍后可重新导入。工作包和修订单都可能包含完整题库，分享前请核对范围。</p><div class="actions" style="margin-top:12px">${btn('download:work','工作包 ZIP','box','line',!S.canEdit)}${btn('download:draft','建集稿 JSON','file','line',!S.doc)}</div></div><div class="block"><h3>核验记录</h3><div class="actions">${btn('download:report','问题清单 JSON','down')}${btn('download:markdown','核验报告 MD','file','line',S.kind==='report')}${btn('download:history','修订记录','history','line',!S.history.length)}</div></div><div class="actions">${btn('handoff','反馈给出题角色','share','line',!S.blocked)}${btn('return','合并修订稿','up','line',!S.doc)}${btn('nav:export','正式导出','arrow','primary push')}</div>`)
+  showDialog('保存副本与报告', `<div class="block"><h3>工作副本</h3><p class="sub">保存当前批次，稍后可重新导入。工作包和修订单都可能包含完整题库，分享前请核对范围。</p><div class="actions" style="margin-top:12px">${btn('download:work','工作包 ZIP','box','line',!S.canEdit)}${btn('download:draft','建集稿 JSON','file','line',!S.doc)}</div></div><div class="block"><h3>核验记录</h3><div class="actions">${btn('download:report','问题清单 JSON','down')}${btn('download:markdown','核验报告 MD','file','line',S.kind==='report')}${btn('download:history','修订记录','history','line',!S.history.length)}</div></div><div class="actions">${btn('handoff','反馈给出题角色','share','line',!S.blocked||S.qualityPending)}${btn('return','合并修订稿','up','line',!S.doc||S.qualityPending)}${btn('nav:export','正式导出','arrow','primary push')}</div>`)
 }
 
 function handoff() {
   const codes = {};
   issues.filter(i => i.level !== 'info').forEach(i => codes[i.code] = (codes[i.code] || 0) + 1);
-  showDialog('反馈给出题角色', `<p>单个题目可以直接在这里修改。遇到重复问题、跨会话重编或规则误报时，下载修订单，交给 <code>$bumi-eval-dataset</code> 统一修订。</p><label class="field">选择问题范围<select id="handoffCode">${opt('','','所有待处理问题')+Object.entries(codes).map(([k,v])=>opt(k,'',k+' · '+v+' 项 · '+issues.find(i=>i.code===k).module)).join('')}</select></label>${hint('修订单会包含本批完整工作稿、问题依据与修订历史。文件仅下载到本机。共享规则需单独确认后再改。')}<div class="rule"></div><p class="sub">优先合并带版本校验的返回包。以普通建集稿合并时，请逐项核对全部差异。</p>${btn('return','合并 Skill 修订稿','up','line',!S.doc)}`, btn('order', '下载修订单', 'down', 'primary'))
+  showDialog('反馈给出题角色', `<p>单个题目可以直接在这里修改。遇到重复问题、跨会话重编或规则误报时，下载修订单，交给 <code>$bumi-eval-dataset</code> 统一修订。</p><label class="field">选择问题范围<select id="handoffCode">${opt('','','所有待处理问题')+Object.entries(codes).map(([k,v])=>opt(k,'',k+' · '+v+' 项 · '+issues.find(i=>i.code===k).module)).join('')}</select></label>${hint('修订单会包含本批完整工作稿、问题依据与修订历史。文件仅下载到本机。共享规则需单独确认后再改。')}<div class="rule"></div><p class="sub">优先合并带版本校验的返回包。以普通建集稿合并时，请逐项核对全部差异。</p>${btn('return','合并 Skill 修订稿','up','line',!S.doc||S.qualityPending)}`, btn('order', '下载修订单', 'down', 'primary'))
 }
 async function preview(action, values) {
   const x = await api(action, values);
@@ -893,7 +894,11 @@ async function act(name) {
       modal.close();
       if(active==='quality') {
         if (!qaCanLeave()) return;
-        if(b!=='quality') qaRoute(null);
+        if(b!=='quality') {
+          clearTimeout(qualityTimer);
+          qaEpoch++;
+          qaRoute(null);
+        }
       }
       active = b;
       group = sc = q = level = tier = dataQ = '';
@@ -1183,7 +1188,7 @@ document.addEventListener('change', ev => {
   }
 });
 window.addEventListener('beforeunload', event => {
-  if (dirty) {
+  if (dirty || $('#qaReason')?.value.trim() || (modal.open && qaDialog && $('#qaWhy')?.value.trim())) {
     event.preventDefault();
     event.returnValue = ''
   }

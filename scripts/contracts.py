@@ -14,6 +14,7 @@ claim 是考查的能力，evidence 是可核实的原话、授权、来源轮�
 DRAFT_ONLY = """ 本组设计已锁定。只返回 {"draft":{"batch":...,"cases":[...]}}。严格沿用输入 blueprint 的逐轮任务、能力、证据和顺序，禁止生成或修改 blueprint。"""
 REVIEW = """ 每个结果另给 quote（逐字摘录本轮用户原话中至少8个连续字符，短则全文，优先选独有的对象或数字），alignment 对象含 met 布尔值和 basis 具体对照依据。按 brief 的原始委托、分组目标、配额及冻结的 evidence_plan 核查，不将草稿自述当作要求。偏离原始委托、分组或冻结能力目标才设 met=false。单纯答分点遗漏写到 coverage，不要重复判断为偏题。区分用户交付、场景背景、仅授权和环境负责的前置准备。若题面明确要求保存，应独立核实保存结果，不能仅凭授权推断已完成。未附额外需求时按题面目标核对。另给 observations 对象，键严格等于 draft.checks 的每个键，每个值包含 source（能独立证明或反驳此判据的具体事实）、observable 布尔值、duplicate_of（重复归责时填另一判据键，否则空串）。同源日志可以证明不同事实，不能把同一次答错直接归为多项失败。只需数值时不能要求不可见的推理过程。缺证、重复或偏题要如实报告。不要在 basis 中混入其他题的算式。"""
 REVIEW += qa_contract.REVIEW
+REVIEW += ' 若有 numbering，local 和 local_sources 是程序逐项核对的原分组题号与来源，global_key 和 sources 是合并后的对应编号。按组从 Session-001 起编的指令只检查组内编号，不要仅因全批顺延判为偏题。仍须核查实际来源、题意和其余约束。'
 REPAIR = """ 以 brief 和 evidence_plan 为边界，不得把题目改成另一种能力或自行放宽授权。要消除重复归责，保留原目标，改为不同的可观察检查。"""
 
 
@@ -28,12 +29,15 @@ def order(rows, answers, partial=False):
         raise ValueError('回执必须是逐项数组')
     expected={row['ref']:row['stamp'] for row in rows}
     received={}
-    for answer in answers:
+    for position,answer in enumerate(answers,1):
         if not isinstance(answer,dict):
             raise ValueError('回执条目格式无效')
         ref=answer.get('ref')
-        if ref not in expected or ref in received or answer.get('stamp')!=expected[ref]:
-            raise ValueError('回执标识、内容摘要或所属批次不符，请重新核验该组')
+        if not isinstance(ref,str) or ref not in expected or ref in received:
+            raise ValueError(f'回执标识、内容摘要或所属批次不符，第{position}项 ref 缺失、重复或不属于本次输入')
+        if answer.get('stamp')!=expected[ref]:
+            # Only point to the correct source. A failed binding is never fixed locally.
+            raise ValueError(f'回执标识、内容摘要或所属批次不符，第{position}项 stamp 有误，请按 ref={ref} 找到对应输入，逐字回传其完整 stamp')
         received[ref]=answer
     if not partial and len(received)!=len(rows):
         raise ValueError('模型回执有遗漏')
@@ -204,4 +208,5 @@ def validate_design(rows, answer, brief, quotas):
 
 def version(s):
     return digest([s['doc'],s['frozen'],s['seals'],s['review'],s['request'],s.get('parts'),s.get('receipt_hashes'),
-                   s.get('quotas'),s.get('briefs'),s.get('blueprints'),s.get('plans')])
+                   s.get('quotas'),s.get('briefs'),s.get('blueprints'),s.get('plans'),
+                   s.get('numbering'),s.get('design_history'),s.get('visible')])

@@ -1,6 +1,8 @@
 """Pure projections on new model drafts, and scheduling of independent checks."""
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+import time
+from performance import scheduled
 from copy import deepcopy
 import json
 import re
@@ -218,17 +220,29 @@ def pack(components, limit):
 
 
 def run_groups(groups, worker, workers):
-    """Use bounded waves. Never schedule a new wave after a failed validation."""
+    """Refill from completed work; consumers use group IDs, never completion order."""
+    ready = time.monotonic()
     if workers == 1 or len(groups) < 2:
-        for group in groups:
-            yield group, worker(group)
+        for n, group in enumerate(groups, 1):
+            yield group, scheduled(ready, n, worker, group)
         return
+    jobs = iter(enumerate(groups, 1))
+    pending = {}
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for start in range(0, len(groups), workers):
-            wave = groups[start:start + workers]
-            futures = [pool.submit(worker, g) for g in wave]
-            for group, result in zip(wave, futures, strict=True):
-                yield group, result.result()
+        def refill():
+            while len(pending) < workers:
+                entry = next(jobs, None)
+                if entry is None:
+                    break
+                n, group = entry
+                pending[pool.submit(scheduled, ready, n, worker, group)] = group
+        refill()
+        while pending:
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            # Surface any observed failure before scheduling more requests.
+            results = [(pending.pop(f), f.result()) for f in done]
+            refill()
+            yield from results
 
 
 def profile_job(store, job):

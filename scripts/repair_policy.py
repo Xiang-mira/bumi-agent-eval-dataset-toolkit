@@ -1,10 +1,44 @@
 """Propose narrowly provable changes to A. Ambiguous intent, authority and quotas stay for C2."""
 from copy import deepcopy
 import re
-from check_dependencies import normal, policy
+from check_dependencies import normal, policy, TURN_FIELDS, MODES
 from design_checks import count_tests, _delays
 from dataset_io import LEVELS, point
 from review_state import reason_valid
+
+
+def format_hint(data):
+    """Show A the editable surface once per request, not once per turn."""
+    text=(' changes 仅允许以下轮次字段：'+','.join(sorted(TURN_FIELDS))+
+          '。顶层输入的 brief、contract、evidence_plan、context 只读，不能把它们复制到轮次。'
+          '不能修改考点设计来规避缺陷，不能加入只读字段。')
+    if any(x.get('context',{}).get('tools') or 'tool_policy' in x['turn'] for x in data):
+        text+=(' tool_policy.mode 只用 '+','.join(MODES)+
+               '。每项调用必须显式写 arguments 对象，不猜参数。仅明确禁止全部工具时用 forbidden，'
+               '不能将禁止写入扩大为禁止读取。required_checks 不可引用工具评分组或虚构的 t1_tools_1。'
+               'auto_tools_N 仅在对应轮有 required、forbidden 或 v3 optional 策略时存在。'
+               '不改变完成条件时省略 case_changes。')
+    return text
+
+
+def validate_structure(key,old,new):
+    extra=set(new)-TURN_FIELDS
+    missing=set(old)-set(new)
+    if extra or missing:
+        detail='新增或只读字段' if extra else '缺少字段'
+        raise ValueError(f'{key} 请保留完整轮次，不能添加未定义字段或删除原有字段。{detail} '
+                         +', '.join(sorted(extra or missing))[:120])
+    if old.get('tool_policy')==new.get('tool_policy'):
+        return
+    policy_value=new.get('tool_policy')
+    if not isinstance(policy_value,dict) or policy_value.get('mode') not in MODES:
+        raise ValueError(f'{key} tool_policy.mode 必须是 '+', '.join(MODES))
+    calls=policy_value.get('calls',[])
+    if not isinstance(calls,list):
+        raise ValueError(f'{key} tool_policy.calls 必须是数组')
+    for n,call in enumerate(calls,1):
+        if not isinstance(call,dict) or not isinstance(call.get('arguments'),dict):
+            raise ValueError(f'{key} 第 {n} 个工具调用缺少有效的 arguments 对象')
 
 
 def context(doc,key,turns,case,facts=None):

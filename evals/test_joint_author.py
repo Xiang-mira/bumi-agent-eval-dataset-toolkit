@@ -23,11 +23,30 @@ class JointAuthor(unittest.TestCase):
                    purpose='development', turns=turns, **kwargs)['id']
 
     def test_seven_groups_fifty_turns(self):
-        barrier=threading.Barrier(3,timeout=10)
+        occupied=threading.Barrier(3,timeout=15)
+        lock=threading.Lock()
+        filled=threading.Event()
+        admitted=[]
+        case=self
         class Library(Fixture):
+            probing=False
             def call(self, role, prompt, data):
+                if role=='blind' and not self.probing:
+                    self.probing=True
+                    occupied.wait()
+                    case.assertTrue(filled.wait(15),'首组质检阻塞了后续组出题')
                 if role=='author' and data['group']>1:
-                    barrier.wait()
+                    # Synchronize by admission, not group number. OS scheduling may
+                    # dequeue group 4 before 2 and simulated responses can be instant.
+                    with lock:
+                        admitted.append(data['group'])
+                        order=len(admitted)
+                    if order<=2:
+                        occupied.wait()
+                    if order==1:
+                        case.assertTrue(filled.wait(15),'空位未补入下一组')
+                    elif order==3:
+                        filled.set()
                 result, receipt = super().call(role, prompt, data)
                 if role == 'author':
                     doc = batch(data['turns'])
@@ -52,9 +71,15 @@ class JointAuthor(unittest.TestCase):
         self.assertEqual(result['status'],'passed',result.get('error',result['issues'][:2]))
         author = [data for role,data in provider.calls if role=='author']
         self.assertEqual(len(author),7)
-        self.assertEqual([r for r,_ in provider.calls][:3],['author','blind','review'])
-        self.assertEqual({x['group'] for x in author[1:4]},{2,3,4})
-        self.assertEqual({x['group'] for x in author[4:]},{5,6,7})
+        self.assertEqual(provider.calls[0][0],'author')
+        self.assertEqual({x['group'] for x in author},set(range(1,8)))
+        self.assertTrue(all(x['previous']==author[1]['previous'] for x in author[1:]))
+        self.assertEqual(len(result['receipt_hashes']),self.store.audit_calls(key,result['receipt_hashes']))
+        from performance import summary
+        stats=summary(self.store,key)
+        self.assertTrue(stats['ready'])
+        self.assertEqual(stats['peak'],3)
+        self.assertEqual(stats['checked'],50)
         self.assertEqual(result['reused'],dict(blind=5,review=5))
         for phase in ('blind','review'):
             self.assertEqual(sum(len(rows) for role,rows in provider.calls if role==phase),50)
@@ -64,6 +89,20 @@ class JointAuthor(unittest.TestCase):
         for sent,group in zip(sorted(author,key=lambda x:x['group']),result['blueprints'],strict=True):
             self.assertEqual([x['ref'] for x in sent['slots']],[x['ref'] for x in group['plan']])
         self.assertEqual(profile_job(self.store,key)['by_role'],dict(combined=7,blind=6,review=6))
+
+    def test_completed_timestamp_survives_process_exit_before_runner_returns(self):
+        import performance
+        provider=Fixture()
+        key=self.begin(provider)
+        with patch.object(performance,'finish',side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                Engine(self.store,provider).run(key)
+        first=performance.summary(self.store,key)
+        self.assertTrue(first['ready'])
+        self.assertEqual(first['checked'],1)
+        with patch.object(performance,'time') as clock:
+            clock.time.return_value=10**10
+            self.assertEqual(performance.summary(self.store,key)['elapsed_s'],first['elapsed_s'])
 
     def test_invalid_design_not_locked_or_sent_to_review(self):
         for fault in ['count','anchor','stamp','evidence','quota']:
@@ -90,6 +129,18 @@ class JointAuthor(unittest.TestCase):
                 self.assertEqual(result['status'],'author_rejected')
                 self.assertEqual(result['blueprints'],[])
                 self.assertEqual([r for r,_ in provider.calls],['author','author'])
+
+    def test_binding_error_points_to_the_wrong_slot_but_never_repairs_it(self):
+        from contracts import bind,order
+        rows=bind([{'slot':i} for i in range(3)],'batch','author')
+        draft=deepcopy(rows)
+        draft[2]['stamp']=rows[1]['stamp']
+        with self.assertRaisesRegex(ValueError,'第3项 stamp.*'+rows[2]['ref']):
+            order(rows,draft)
+        self.assertNotEqual(draft[2]['stamp'],rows[2]['stamp'])
+        draft[2]['ref']=[]
+        with self.assertRaisesRegex(ValueError,'第3项 ref'):
+            order(rows,draft)
 
     def test_recovery_after_design_lock_reuses_joint_receipt(self):
         provider=Fixture()

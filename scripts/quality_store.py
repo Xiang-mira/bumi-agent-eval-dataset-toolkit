@@ -26,6 +26,8 @@ class Store:
         self.db=self.path/'quality.sqlite3'
         with self.connect() as db:
             db.executescript("""
+              CREATE TABLE IF NOT EXISTS perf(job TEXT,kind TEXT,at REAL,data TEXT);
+              CREATE INDEX IF NOT EXISTS perf_job ON perf(job);
               CREATE TABLE IF NOT EXISTS progress(job TEXT PRIMARY KEY,stage TEXT,done INTEGER,total INTEGER);
               CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,version INTEGER,state TEXT);
               CREATE TABLE IF NOT EXISTS events(job TEXT,version INTEGER,kind TEXT,at REAL,data TEXT,
@@ -75,19 +77,23 @@ class Store:
 
     def audit_calls(self,k,expected=None):
         with self.connect() as db:
-            sessions=set()
-            recorded={}
-            for call,raw,result in db.execute('SELECT key,receipt,result FROM calls WHERE job=?',(k,)):
-                r=json.loads(raw)
-                if (not isinstance(r,dict) or r.get('output')!=digest(json.loads(result)) or
-                    not isinstance(r.get('thread'),str) or not r['thread'] or
-                    r['thread'] in sessions or r.get('status')!='completed'):
-                    raise ValueError('任务收据损坏或会话重复')
-                sessions.add(r['thread'])
-                recorded[call]=digest(r)
-            if expected is not None and (not expected or recorded!=expected):
-                raise ValueError('模型回执与本次作业的完整记录不符，暂停交付')
-            return len(sessions)
+            return self._audit_calls(db,k,expected)
+
+    @staticmethod
+    def _audit_calls(db,k,expected=None):
+        sessions=set()
+        recorded={}
+        for call,raw,result in db.execute('SELECT key,receipt,result FROM calls WHERE job=?',(k,)):
+            r=json.loads(raw)
+            if (not isinstance(r,dict) or r.get('output')!=digest(json.loads(result)) or
+                not isinstance(r.get('thread'),str) or not r['thread'] or
+                r['thread'] in sessions or r.get('status')!='completed'):
+                raise ValueError('任务收据损坏或会话重复')
+            sessions.add(r['thread'])
+            recorded[call]=digest(r)
+        if expected is not None and (not expected or recorded!=expected):
+            raise ValueError('模型回执与本次作业的完整记录不符，暂停交付')
+        return len(sessions)
 
     def progress(self,k,stage,done,total):
         # Progress is transient. Only completed, versioned records can authorize delivery.
@@ -118,7 +124,6 @@ class Store:
     def save(self,state,kind,detail=None,*,record_tips=False,retract=False):
         k=state['id']
         v=state.get('version',0)
-        now=time.time()
         with self.connect() as db:
             row=db.execute('SELECT version,hash FROM events WHERE job=? ORDER BY version DESC LIMIT 1',(k,)).fetchone()
             current,prev=row or (0,'')
@@ -134,11 +139,28 @@ class Store:
                 detail=dict(detail or {},removed=self._withdraw(db,k))
             if state['status'] not in ('pending','repair','paused'):
                 db.execute('DELETE FROM progress WHERE job=?',(k,))
+            # A process can exit after committing the preview, before returning
+            # to the runner. Commit the first outcome with the very same version.
+            result=None
+            if (state.get('mode')=='create' and state.get('cycle')==0
+                    and state['status'] in ('reviewed','passed','waiting','preview','author_rejected')
+                    and 'workers' in state.get('frozen',{})
+                    and not db.execute("SELECT 1 FROM perf WHERE job=? AND kind='outcome'",(k,)).fetchone()):
+                from performance import first_result
+                result=first_result(state)
+                if result['ready']:
+                    self._audit_calls(db,k,state.get('receipt_hashes',{}))
+            now=time.time()
+            if (kind=='对抗质检' and state.get('mode')=='create' and state.get('cycle')==0
+                    and not state.get('frozen',{}).get('report_first')):
+                db.execute("INSERT INTO perf VALUES(?,'milestone',?,?)",(k,now,dump({'stage':'qa'})))
             body=dict(state,version=v+1)
             record={'state':digest(body),'change':detail or {},'status':state['status']}
             h=digest([k,v+1,kind,now,record,prev])
             db.execute('INSERT INTO events VALUES(?,?,?,?,?,?,?)',(k,v+1,kind,now,dump(record),prev,h))
             db.execute('INSERT OR REPLACE INTO jobs VALUES(?,?,?)',(k,v+1,dump(body)))
+            if result is not None:
+                db.execute("INSERT INTO perf VALUES(?,'outcome',?,?)",(k,time.time(),dump(result)))
         state['version']=v+1
         return state
 

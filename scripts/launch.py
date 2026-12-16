@@ -1,11 +1,13 @@
 """One-time local configuration and one-command native authoring + quality review."""
 import argparse
+from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
 import queue
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -15,17 +17,19 @@ import uuid
 import webbrowser
 
 import dual
+import native_transport
 from fast_checks import check_plan, profile_job
 from dataset_io import read_json, save
 from inspector import REPO, Server
 from native_session import Native, Unavailable
 from qa_contract import profile
-from quality_store import Store
+from quality_store import Store, project_root
 
 DEFAULT_AUTHOR = 'gpt-6.2-sol'
 DEFAULT_REVIEWER = 'gpt-6.3-astra'
 RUNNABLE = ('pending', 'repair', 'paused')
 FORMAT = 'bumi-local-launch-v1'
+_create_lock = threading.Lock()
 
 
 def default_config():
@@ -52,7 +56,10 @@ def models():
     events = queue.Queue()
     with tempfile.TemporaryDirectory(prefix='bumi-catalog-') as workspace:
         env = {k: v for k, v in os.environ.items() if k.upper() not in
-               ('OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_API_BASE')}
+               ('OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_API_BASE',
+                'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'CODEX_TOOL_CALL_ID', 'CODEX_APP_TOOLS_PIPE_PATH')
+               and not k.startswith('BUMI_')}
+        native_transport.apply(env)
         proc = subprocess.Popen([cli, 'app-server', '--stdio', '-c', 'model_provider="openai"'],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 cwd=workspace, env=env, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -127,35 +134,92 @@ def configure(args):
     return dict(config=str(target), **settings)
 
 
+@contextmanager
+def creation_settings(args):
+    """Scope CLI overrides to job creation. The runner reads the frozen settings."""
+    settings = {}
+    if args.workers is not None:
+        settings['BUMI_WORKERS'] = str(args.workers)
+    if args.adaptive:
+        settings['BUMI_ADAPTIVE'] = '1'
+    previous = {name: os.environ.get(name) for name in settings}
+    try:
+        os.environ.update(settings)
+        yield
+    finally:
+        for name, value in previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
 def create(store, cfg, args):
     if not args.request.strip():
         raise ValueError('需要明确的建集需求。')
     provider = Native(cfg['author'], cfg['reviewer'], cfg['timeout'])
     contract = cfg.get('tool_contract')
-    state = dual.job(store, args.name or f"评测集 · {args.turns} 轮", provider,
-                     mode='create', turns=args.turns, request=args.request, limit=args.limit,
-                     parts=read_json(args.plan) if args.plan else None,
-                     quotas=read_json(args.quotas) if args.quotas else None,
-                     tool_contract=read_json(contract) if contract else None)
+    with _create_lock, creation_settings(args):
+        state = dual.job(store, args.name or f"评测集 · {args.turns} 轮", provider,
+                         mode='create', turns=args.turns, request=args.request, limit=args.limit,
+                         report_first=not args.auto_repair,
+                         parts=read_json(args.plan) if args.plan else None,
+                         quotas=read_json(args.quotas) if args.quotas else None,
+                         tool_contract=read_json(contract) if contract else None)
     return state['id']
 
 
-def service_file(store, key):
+class ViewStore(Store):
+    """Inspect an existing project without creating, upgrading or writing its database."""
+    def __init__(self,root,project):
+        self.path=project_root(root,project)
+        self.db=self.path/'quality.sqlite3'
+        if not self.db.is_file():
+            raise ValueError('未找到已有项目，请核对本机配置和批次编号。')
+
+    @contextmanager
+    def connect(self):
+        with closing(sqlite3.connect(self.db.resolve().as_uri()+'?mode=ro',uri=True,timeout=15)) as db:
+            # Old databases may predate progress and timing. Missing telemetry
+            # stays empty and only exists within this connection.
+            tables={name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if 'perf' not in tables:
+                db.execute('CREATE TEMP TABLE perf(job TEXT,kind TEXT,at REAL,data TEXT)')
+            if 'progress' not in tables:
+                db.execute('CREATE TEMP TABLE progress(job TEXT,stage TEXT,done INTEGER,total INTEGER)')
+            db.execute('PRAGMA query_only=ON')
+            db.execute('BEGIN')
+            yield db
+
+
+def service_lock(key, view):
+    return ('inspector-view-' if view else 'inspector-') + key
+
+
+def service_file(store, key, *, view=False):
     if not re.fullmatch('[0-9a-f]{32}', key):
         raise ValueError('批次编号不正确。')
-    return store.path/'launch'/(key+'.json')
+    return store.path/'launch'/(key+('.view.json' if view else '.json'))
 
 
-def active(store, key):
+def active(store, key, *, view=False):
     # The kernel lock is authoritative. Never reopen a stale port after an unclean exit.
-    marker = service_file(store, key)
-    try:
-        with store.executing('inspector-'+key):
-            return None
-    except ValueError:
-        if not marker.is_file():
-            raise ValueError('本批检测器正在启动，请稍后重试。') from None
-        return read_json(marker)
+    marker = service_file(store, key, view=view)
+    for attempt in range(6):
+        try:
+            with store.executing(service_lock(key,view)):
+                return None
+        except ValueError:
+            try:
+                info = read_json(marker)
+                if info.get('job')!=key or bool(info.get('viewOnly'))!=view:
+                    raise ValueError('检测器批次或查看模式不匹配。')
+                return info
+            except FileNotFoundError:
+                # Startup publishes the marker after locking. Shutdown unlinks it before unlocking.
+                if attempt == 5:
+                    raise ValueError('本批检测器正在启动或停止，请稍后重试。') from None
+                time.sleep(.04)
 
 
 def signal(store, key, info, command):
@@ -169,19 +233,19 @@ def signal(store, key, info, command):
     return request
 
 
-def serve(cfg, key, port, ready):
-    store = Store(cfg['root'], cfg['project'])
-    marker = service_file(store, key)
-    with store.executing('inspector-'+key):
-        with Server(port, Path(cfg['repo']), store, True) as host:
+def serve(cfg, key, port, ready, *, view=False):
+    store = (ViewStore if view else Store)(cfg['root'], cfg['project'])
+    marker = service_file(store, key, view=view)
+    with store.executing(service_lock(key,view)):
+        with Server(port, Path(cfg['repo']), store, native=not view, view_only=view) as host:
             host.default_job = key
-            host.auto_run = True
+            host.auto_run = not view
             host.native_timeout = cfg['timeout']
             host.timeout = .3
             instance = uuid.uuid4().hex
             stop = marker.with_name(instance+'.stop')
             resume = marker.with_name(instance+'.resume')
-            info = dict(job=key, pid=os.getpid(), instance=instance, url=host.origin+'/?job='+key)
+            info = dict(job=key, pid=os.getpid(), instance=instance, url=host.origin+'/?job='+key,viewOnly=view)
 
             def start():
                 state = store.get(key)
@@ -191,14 +255,17 @@ def serve(cfg, key, port, ready):
                     host.start_job(key, state['version'])
 
             try:
-                start()
+                if view:
+                    store.history(key)
+                else:
+                    start()
                 write_json(marker, info)
                 ready(info)
                 while True:
                     host.handle_request()
                     if stop.exists() and not host.running:
                         break
-                    if resume.exists():
+                    if not view and resume.exists():
                         resume.unlink(missing_ok=True)
                         try:
                             start()
@@ -213,7 +280,7 @@ def serve(cfg, key, port, ready):
                 resume.unlink(missing_ok=True)
 
 
-def background(cfg, key, port):
+def background(cfg, key, port, *, view=False):
     """Start a detached inspector; pass only local project settings and job identity."""
     with tempfile.TemporaryDirectory(prefix='bumi-start-') as directory:
         answer = Path(directory)/'ready.json'
@@ -222,7 +289,7 @@ def background(cfg, key, port):
         proc = subprocess.Popen([sys.executable, '-B', '-X', 'utf8', str(Path(__file__).resolve()), '_serve'],
                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs)
         with proc.stdin:
-            proc.stdin.write(json.dumps([cfg, key, port, str(answer)]).encode())
+            proc.stdin.write(json.dumps([cfg, key, port, str(answer), view]).encode())
         until = time.monotonic()+20
         while time.monotonic() < until:
             if answer.is_file():
@@ -231,8 +298,11 @@ def background(cfg, key, port):
                     raise ValueError(data['error'])
                 return data
             if proc.poll() is not None:
-                raise ValueError('检测器进程已退出，请使用 resume 任务编号 --foreground 诊断。')
+                action = 'view' if view else 'resume'
+                raise ValueError(f'检测器进程已退出，请使用 {action} 任务编号 --foreground 诊断。')
             time.sleep(.1)
+        if view:
+            raise ValueError('只读检测器启动未确认，请用 view 重新查看。')
         raise ValueError('检测器启动未确认，保留批次。请用 resume 恢复，避免重复建集。')
 
 
@@ -240,6 +310,8 @@ def show(info, no_browser=False):
     if not re.fullmatch(r'http://127\.0\.0\.1:[0-9]+/\?job='+info['job'], info['url']):
         raise ValueError('本机检测器地址无效。')
     result = {k: info[k] for k in ('job','pid','url')}
+    if info.get('viewOnly'):
+        result.update(viewOnly=True,model_requests_sent=0)
     if not no_browser:
         try:
             opened = webbrowser.open(info['url'])
@@ -265,15 +337,40 @@ def run(args):
     cfg = read_json(args.config)
     if not isinstance(cfg, dict) or cfg.get('format') != FORMAT:
         raise ValueError('配置文件格式不正确，请重新 setup。')
-    store = Store(cfg['root'], cfg['project'])
+    view = args.cmd == 'view' or (args.cmd == 'stop' and args.view)
+    store = (ViewStore if view else Store)(cfg['root'], cfg['project'])
     if args.cmd == 'list':
         return store.list_jobs()
     if args.cmd == 'profile':
-        return profile_job(store, args.job)
+        import performance
+        report = profile_job(store, args.job)
+        state = store.get(args.job)
+        report.update(version=state['version'], initial_report=state.get('initial_report'),
+                      eligible=state.get('eligible', []) if state['status']=='reviewed' else [])
+        report['performance'] = performance.summary(store, args.job)
+        if args.requests:
+            report['requests'] = [row for row in performance.records(store, args.job) if row['kind']=='request']
+        return report
+    if args.cmd == 'report':
+        import initial_report
+        if args.out.suffix.lower() != '.zip':
+            raise ValueError('请用 --out 指定新的 .zip 文件')
+        state = store.get(args.job)
+        archive = initial_report.download(store, state)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        with args.out.open('xb') as target:
+            target.write(archive)
+        return dict(job=args.job, path=str(args.out), initial_report=state['initial_report'], model_requests_sent=0)
     key = create(store, cfg, args) if args.cmd == 'create' else args.job
+    if args.cmd == 'revise':
+        current_state = store.get(key)
+        keys = current_state.get('eligible', []) if args.all else args.keys
+        if not keys:
+            raise ValueError('没有可请求修订的题目')
+        dual.request_revision(store, key, args.revision, keys)
     try:
         state = store.get(key)
-        current = active(store, key)
+        current = active(store, key, view=view)
         if args.cmd == 'stop':
             if current:
                 signal(store, key, current, 'stop')
@@ -284,7 +381,11 @@ def run(args):
             archived = {'1b0258a594727249b4a88ed3e476cf8b1789aac48d29e857e75c88a49ff11199',
                         'b20aca1827f95c4ac2e7915df3bec8f02034f4b1d8c0de9608d95e01e88d6740',
                         '4d2060b6acfccec431996a20fb3402ebf5c7a32123d8439cf0e083f7018f57cf',
-                        '039591660b297e84d47c4acb93727f8887322dcceede0f6ebd2e40eb90448fa1'}
+                        '039591660b297e84d47c4acb93727f8887322dcceede0f6ebd2e40eb90448fa1',
+                        '4de19fa29cd00b60e7e9e0eb82bbeb574aa2dccb924856b96d2e049f7e0226ab',
+                        '1a5175f438e48c28649724919fc364485bd748c63427df5a770e8bf8634738b4',
+                        'c1faa0cab81afb04de11d9ddea406dbe68f39aba0964ff1a99e5dd68b60d5ff4',
+                        'a7a2e0d7136ba00cbdfbd49327de5b2cbb0dff9ffc6f75168eec24db690a791c'}
             saved = default_config().parent/'versions'/old[:16]/'scripts'/'launch.py'
             if old not in archived or not saved.is_file():
                 raise ValueError('需要与批次冻结版本一致的程序')
@@ -298,14 +399,16 @@ def run(args):
                 raise ValueError('原版恢复失败，已保留批次')
             return
         if current:
-            if state['status'] in RUNNABLE:
+            if not view and state['status'] in RUNNABLE:
                 signal(store, key, current, 'resume')
             show(current, args.no_browser)
         elif args.foreground:
-            serve(cfg, key, args.port, lambda data: show(data, args.no_browser))
+            serve(cfg, key, args.port, lambda data: show(data, args.no_browser),view=view)
         else:
-            show(background(cfg, key, args.port), args.no_browser)
-    except (OSError, ValueError, Unavailable) as error:
+            show(background(cfg, key, args.port,view=view), args.no_browser)
+    except (OSError, ValueError, Unavailable, sqlite3.Error) as error:
+        if view:
+            raise ValueError(f'{error} 请核对只读检测器配置和批次编号。') from error
         raise ValueError(f'{error} 可用 resume {key} 恢复。') from error
 
 
@@ -318,7 +421,12 @@ def parse(argv=None):
     check.add_argument('--turns', type=int, required=True)
     check.add_argument('--plan', type=Path)
     check.add_argument('--quotas', type=Path)
-    commands.add_parser('profile', help='只读统计已完成调用与题量').add_argument('job')
+    report = commands.add_parser('profile', help='只读统计题量、调用、并发与耗时')
+    report.add_argument('job')
+    report.add_argument('--requests', action='store_true', help='附加已结束的逐请求计时，包含失败和缓存命中')
+    initial = commands.add_parser('report', help='只读下载首次原稿和质检报告，不发起模型请求')
+    initial.add_argument('job')
+    initial.add_argument('--out', type=Path, required=True, help='新的 ZIP 文件路径')
     setup = commands.add_parser('setup', help='保存项目、原生型号及环境配置')
     setup.add_argument('--root', type=Path, required=True)
     setup.add_argument('--project', required=True)
@@ -328,7 +436,9 @@ def parse(argv=None):
     setup.add_argument('--repo', type=Path, help='可选的评测平台 Git 副本')
     setup.add_argument('--tool-contract', type=Path)
     commands.add_parser('list', help='列出已保存的批次')
-    for cmd, title in [('create','一键建集、质检并打开检测器'), ('resume','恢复批次并打开检测器')]:
+    for cmd, title in [('create','一键建集、质检并打开检测器'), ('resume','恢复批次并打开检测器'),
+                       ('view','用当前检测器只读查看已有批次，不启动或恢复模型任务'),
+                       ('revise','按题号请求修订或重建考点，准备预览后等待确认')]:
         p = commands.add_parser(cmd, help=title)
         p.add_argument('--port', type=int, default=0, help='默认自动分配本机端口')
         p.add_argument('--no-browser', action='store_true')
@@ -338,11 +448,24 @@ def parse(argv=None):
             p.add_argument('--turns', type=int, required=True)
             p.add_argument('--request', required=True)
             p.add_argument('--limit', type=int, default=10)
+            p.add_argument('--workers', type=int, choices=range(1, 9),
+                           help='本批次出题和质检共享的并发上限，默认 3 路')
+            p.add_argument('--adaptive', action='store_true',
+                           help='允许在本批次的并发上限内动态调整，默认关闭')
+            p.add_argument('--auto-repair', action='store_true',
+                           help='首审后自动准备修订建议，仍需人工确认。默认先交付首审原稿与报告')
             p.add_argument('--plan', type=Path)
             p.add_argument('--quotas', type=Path)
         else:
             p.add_argument('job')
-    commands.add_parser('stop', help='待本批检测器空闲后停服').add_argument('job')
+            if cmd == 'revise':
+                p.add_argument('--revision', type=int, required=True, help='list 返回的当前任务版本')
+                choice = p.add_mutually_exclusive_group(required=True)
+                choice.add_argument('--keys', nargs='+', help='需要修订的题号')
+                choice.add_argument('--all', action='store_true', help='全部可修订的题目')
+    stop = commands.add_parser('stop', help='待本批检测器空闲后停服')
+    stop.add_argument('job')
+    stop.add_argument('--view', action='store_true', help='只关闭本批次的只读查看服务')
     args = parser.parse_args(argv)
     args.config = args.config.expanduser().resolve()
     if not 0 <= getattr(args, 'port', 0) <= 65535:
@@ -354,10 +477,10 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['_serve']:
         # Read settings once, then release the launcher pipe. Native workers open their
         # own stdio streams and can finish or resume after the calling terminal exits.
-        settings, job_id, listen_port, reply_path = json.loads(sys.stdin.buffer.read())
+        settings, job_id, listen_port, reply_path, view = json.loads(sys.stdin.buffer.read())
         sys.stdin.close()
         try:
-            serve(settings, job_id, listen_port, lambda info: write_json(Path(reply_path), info))
+            serve(settings, job_id, listen_port, lambda info: write_json(Path(reply_path), info),view=view)
         except Exception as exc:
             write_json(Path(reply_path), {'error': str(exc)})
             raise SystemExit(1) from None

@@ -58,9 +58,21 @@ class QueueTests(unittest.TestCase):
         k = job(self.store, '批次', self.p, doc, **kwargs)['id']
         return self.engine.run(k)
 
+    def test_repair_respects_read_only_material_and_tool_schema(self):
+        import repair_policy
+        before={'text':'十分钟后提醒我取件'}
+        for change,expected in [
+                ({'evidence_plan':{}},'evidence_plan'),
+                ({'tool_policy':{'mode':'forbid','calls':[]}},'tool_policy.mode'),
+                ({'tool_policy':{'mode':'required','calls':[{'name':'create_reminder'}]}},'arguments')]:
+            with self.assertRaisesRegex(ValueError, FIRST+'.*'+expected):
+                repair_policy.validate_structure(FIRST,before,dict(before,**change))
+        repair_policy.validate_structure(FIRST,before,dict(before,tool_policy={'mode':'forbidden','calls':[]}))
+        self.assertEqual(before,{'text':'十分钟后提醒我取件'})
+
     def test_first_group_issue_then_resume(self):
         p = FirstGroup()
-        k = job(self.store, '分组', p, request='提醒管理', mode='create', turns=2, limit=1)['id']
+        k = job(self.store, '分组', p, request='提醒管理', mode='create', turns=2, limit=1, report_first=False)['id']
         with self.assertRaisesRegex(Unavailable, '模拟第二组'):
             Engine(self.store, p).run(k)
         state = self.store.get(k)

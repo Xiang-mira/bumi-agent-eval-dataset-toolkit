@@ -150,6 +150,8 @@ def delta(old, new, limit=1000):
 def impact_guard(base, edited):
     if not isinstance(edited, dict) or not isinstance(edited.get('batch'), dict):
         raise ValueError('建集稿须包含 batch 与 cases')
+    if 'quality_pending' in base or 'quality_pending' in edited:
+        raise ValueError('不能将原生任务的只读副本合并为修订稿，请回到原批次处理')
     original = base['batch']
     if any(base.get(k) != edited.get(k) for k in ('renumber', 'origin_map')):
         raise ValueError('禁止改写抽样来源映射')
@@ -244,6 +246,8 @@ class Work:
         if data['problems']:
             data['notes'].append('源交付包有差异，已保留主表与底稿。请核实后重新导出。')
         doc = data['doc']
+        if doc and 'quality_pending' in doc:
+            data['notes'].append('这是原生任务的只读副本。请在原批次完成修订、质检和正式导出。')
         if doc and len(data['rows']) > 64000:
             raise ValueError('单次处理最多 64000 轮，请按完整依赖组分批')
         check = []
@@ -269,6 +273,10 @@ class Work:
     @property
     def doc(self):
         return self.state[0]
+
+    @property
+    def quality_pending(self):
+        return self.original is not None and 'quality_pending' in self.original
 
     def assess(self, data=None, state=None, folder=None, include_error=True):
         data = data or self.imported
@@ -316,7 +324,7 @@ class Work:
         issues = report['issues']
         active = blockers(issues)
         tips = []
-        if (self.history and not self.demo and self.doc and not active and not self.state[1]
+        if (self.history and not self.demo and self.doc and not active and not self.state[1] and not self.quality_pending
                 and data['kind'] in ('draft', 'paired') and signature(self.doc) not in self.learned):
             tips = lessons.candidates(self.original, self.doc)
         return {'lessonCandidates': tips, 'version': self.version, 'name': self.name, 'demo': self.demo, 'history': self.history,
@@ -324,10 +332,12 @@ class Work:
                 'platform': data['platform'], 'notes': data['notes'], 'mismatch': self.state[1],
                 'canonical': make_grid(self.doc) if self.state[1] else [],
                 'report': report, 'receipt': self.receipt, 'source': self.source_hash,
-                'ready': bool(self.doc and not active and self.receipt and not self.state[1] and not archived),
-                'canPreflight': bool((self.doc or data['platform']) and not self.state[1] and
+                'qualityPending': self.quality_pending,
+                'ready': bool(self.doc and not active and self.receipt and not self.state[1] and not archived
+                              and not self.quality_pending),
+                'canPreflight': bool((self.doc or data['platform']) and not self.state[1] and not self.quality_pending and
                                      not any(i['code'] != 'PLATFORM-01' for i in active)),
-                'blocked': len(active), 'canEdit': bool(self.doc and not self.state[1])}
+                'blocked': len(active), 'canEdit': bool(self.doc and not self.state[1] and not self.quality_pending)}
 
     def commit(self, newstate, title, focus='', details=None):
         old = self.state
@@ -442,6 +452,8 @@ class Work:
 
     def change(self, p):
         action = p['action']
+        if self.quality_pending and action != 'recheck':
+            raise ValueError('当前为只读副本，请回到原批次修订和复检')
         if action in ('undo', 'redo'):
             self.travel(action == 'redo')
         elif action == 'remember':
@@ -503,6 +515,8 @@ class Work:
 
     def attachment(self, p):
         mode = p['action']
+        if self.quality_pending and mode in ('formal', 'handoff', 'work'):
+            raise ValueError('当前为只读副本，请回到原批次处理和导出')
         with tempfile.TemporaryDirectory(prefix='bumi-review-') as tmp:
             folder = Path(tmp)
             rows, report = self.assess(folder=folder)

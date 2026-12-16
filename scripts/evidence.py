@@ -35,6 +35,35 @@ def tool_contract():
     return {**dict(re.findall(r'\x60([a-z_]+)\x60\s*\|\s*([^|\n]+)',text)), **TOOLS_DOC}
 
 
+def related_sessions(doc):
+    """Real dependency components for editing, including transitive sources.
+
+    The blind scheduler uses wider contiguous ranges for conservative isolation.
+    Independent cases inside such a range must still be editable separately.
+    """
+    links = {c['sample_id']: set() for c in doc['cases']}
+    for case in doc['cases']:
+        sid = case['sample_id']
+        for turn in case['turns']:
+            for ref in turn.get('sources', []):
+                other = ref.split('/')[0]
+                if other in links:
+                    links[sid].add(other)
+                    links[other].add(sid)
+    visited = set()
+    for sid in links:
+        if sid in visited:
+            continue
+        found = {sid}
+        pending = [sid]
+        while pending:
+            new = links[pending.pop()] - found
+            found.update(new)
+            pending.extend(new)
+        visited.update(found)
+        yield found
+
+
 def components(doc):
     """Keep source and target in one contiguous interval even with interleaved cases."""
     cases = doc['cases']
@@ -90,6 +119,22 @@ def blind_groups(doc, visible=None, limit=16, *, skip=()):
                     block.append((key,item))
                 prior.append(t['text'])
     yield from pack(groups, limit)
+
+
+def verify_seals(state, views=None):
+    """Require exact coverage and an unchanged blind view for every retained row."""
+    from review_state import digest, flatten
+    if views is None:
+        views = dict(pair for group in blind_groups(state['doc'], state['visible'], state['limit'])
+                     for pair in group)
+    keys = set(flatten(state['doc']))
+    if (len(keys) != state['target'] or set(views) != keys or set(state['seals']) != keys
+            or set(state['review']) != keys):
+        raise ValueError('缺少逐轮复检或题量不符')
+    for key, view in views.items():
+        seal = state['seals'][key]
+        if seal.get('input') != digest(view) or seal.get('seal') != digest([view, seal.get('value')]):
+            raise ValueError(key + ' 当前版本与盲审封存材料不符')
 
 
 def case_outline(c,cfg):

@@ -7,7 +7,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 from review_state import affected, digest, flatten, reason_valid
 
-READY = ('preview', 'waiting', 'passed', 'isolated')
+READY = ('reviewed', 'preview', 'waiting', 'passed', 'isolated')
 CASE_FIELDS = ('completion', 'completion_review')
 
 
@@ -17,7 +17,7 @@ def editable(state):
 
 
 def clear(state):
-    for field in ('candidates', 'candidate_base', 'checkedVersion', 'error', 'eligible'):
+    for field in ('candidates', 'candidate_base', 'checkedVersion', 'error', 'eligible', 'revision_requested', 'revision_available'):
         state.pop(field, None)
 
 
@@ -29,16 +29,74 @@ def _meta(case):
     return {f: case[f] for f in CASE_FIELDS if f in case}
 
 
-def prepare(engine, state, edited, keys):
+def finish_without_preview(state):
+    """An opt-in attempt must not consume unselected, independent findings."""
+    state['status'] = 'waiting'
+    if not state.get('revision_requested'):
+        return
+    import contracts
+    state.pop('revision_requested')
+    state['eligible'] = state.pop('revision_available', [])
+    state['status'] = 'reviewed'
+    state['checkedVersion'] = contracts.version(state)
+
+
+def _validated_components(engine, state, edited, keys, invalid):
+    """Keep valid independent previews if a different component cannot be applied."""
+    from evidence import related_sessions
+    if not invalid:
+        try:
+            engine.validate_patch(state, edited, keys)
+            return edited, {}
+        except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+            # Only split on an explicit request for multiple independent previews.
+            if not state.get('revision_requested') or len(keys) == 1:
+                raise
+    original = state['doc']
+    groups = [(sessions, [k for k in keys if k.split('/')[0] in sessions])
+              for sessions in related_sessions(original)]
+    groups = [(sessions, part) for sessions, part in groups if part]
+    if invalid and not state.get('revision_requested'):
+        raise ValueError(next(iter(invalid.values())))
+    valid, rejected = [], {}
+    merged = deepcopy(original)
+    proposed = _cases(edited)
+    def copy_group(target, sessions):
+        for n, case in enumerate(target['cases']):
+            sid = case['sample_id']
+            if sid in sessions:
+                target['cases'][n] = deepcopy(proposed[sid])
+    for sessions, part in groups:
+        problem = next((invalid[k] for k in part if k in invalid), None)
+        if problem is None:
+            try:
+                patch = deepcopy(original)
+                copy_group(patch, sessions)
+                engine.validate_patch(state, patch, part)
+            except (ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+                problem = str(exc)[:220]
+        if problem is not None:
+            rejected.update(dict.fromkeys(part, problem))
+        else:
+            copy_group(merged, sessions)
+            valid.extend(part)
+    if not valid:
+        raise ValueError(next(iter(rejected.values()), '没有可应用的独立修订'))
+    # Cross-component changes still have to satisfy the complete batch contract.
+    engine.validate_patch(state, merged, valid)
+    return merged, rejected
+
+
+def prepare(engine, state, edited, keys, *, shared_basis=None, invalid=None):
     """Validate but never replace the actual draft before confirmation."""
-    engine.validate_patch(state, edited, keys)
+    edited, rejected = _validated_components(engine, state, edited, keys, invalid or {})
     before = state['doc']
     old, new = flatten(before), flatten(edited)
     original, revised = _cases(before), _cases(edited)
     changed, linked = affected(before, edited)
     # Only attribute a downstream impact to its own connected questions.
-    from evidence import components
-    component = {case['sample_id']: n for n, group in enumerate(components(edited)) for case in group}
+    from evidence import related_sessions
+    component = {sid: n for n, group in enumerate(related_sessions(edited)) for sid in group}
     groups = {}
     for dependent in linked:
         groups.setdefault(component[dependent.split('/')[0]], []).append(dependent)
@@ -48,25 +106,34 @@ def prepare(engine, state, edited, keys):
         sid = k.split('/')[0]
         a, b = _meta(original[sid]), _meta(revised[sid])
         fields = {f for f in set(old[k]) | set(new[k]) if old[k].get(f) != new[k].get(f)}
-        meaningful = fields - {'review'} or a != b or (fields and any(
+        # A shared completion changes every turn's dependency hash. Only count
+        # the row when it has its own edit or a specific reason for that change.
+        basis = (shared_basis or {}).get(k)
+        shared = (a.get('completion') != b.get('completion') and reason_valid(basis))
+        meaningful = fields - {'review'} or shared or (fields and any(
             x['key'] == k and x['code'].startswith(('REVIEW-', 'DONE-', 'LINK-')) for x in state['issues']))
         if k not in changed or not meaningful:
             stalled.add(k)
             state['rounds'][k] = state['rounds'].get(k, 0) + 1
             for issue in state['issues']:
                 if issue['key'] == k:
-                    issue.update(decision='human', impact='出题角色未提出有效改动，保留原题，请人工处理。')
+                    reason = '修订未应用。'+rejected[k] if k in rejected else '出题角色未提出有效改动，保留原题，请人工处理。'
+                    issue.update(decision='human', impact=reason)
             continue
         major = ('text' in fields or len(fields - {'review'}) > 1 or
                  state['decisions'].get(k, {}).get('action') == 'regenerate')
         candidate = dict(before=old[k], after=new[k], kind='rewrite' if major else 'edit',
                          linked=sorted(groups.get(component[sid], [])))
         if a != b:
+            if shared:
+                candidate['case_basis'] = basis
             candidate.update(case_before=a, case_after=b,
                              linked=sorted(set(candidate['linked']) | {j for j in changed if j.startswith(sid + '/') and j != k}))
         candidates[k] = candidate
     state.update(candidates=candidates, candidate_base=digest(before), stalled=sorted(stalled),
                  status='preview' if candidates else 'waiting')
+    if not candidates:
+        finish_without_preview(state)
     engine.store.save(state, '修订稿待确认' if candidates else '无实质进展，转人工',
                       dict(keys=list(candidates), proposal=digest(candidates)))
 

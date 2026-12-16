@@ -66,17 +66,39 @@ class FastChecks(unittest.TestCase):
             self.assertLessEqual(len(affected),1)
 
     def test_bounded_workers_and_failure_boundary(self):
-        barrier = threading.Barrier(3,timeout=5)
+        started = threading.Barrier(3,timeout=10)
+        release = threading.Event()
         seen = []
         def task(n):
             seen.append(n)
-            barrier.wait()
+            if n < 3:
+                started.wait()
+            if n in (0,2):
+                self.assertTrue(release.wait(10))
+            if n==3:
+                release.set()
+            return n
+        self.assertCountEqual(list(run_groups(list(range(6)),task,3)),[(n,n) for n in range(6)])
+        self.assertEqual(sorted(seen),list(range(6)))
+        # With one slot no later task may start after an observed failure.
+        seen.clear()
+        def fail(n):
+            seen.append(n)
             if n==1:
                 raise ValueError('invalid receipt')
             return n
         with self.assertRaisesRegex(ValueError,'invalid receipt'):
-            list(run_groups(list(range(6)),task,3))
-        self.assertCountEqual(seen,[0,1,2])
+            list(run_groups(list(range(6)),fail,1))
+        self.assertEqual(seen,[0,1])
+
+    def test_repair_preserves_linked_order(self):
+        from dual import repair_width
+        doc=dict(cases=[dict(sample_id='a',turns=[{},{}]),dict(sample_id='b',turns=[{}])])
+        groups=[['a/T01','a/T02'],['b/T01']]
+        self.assertEqual(repair_width(doc,groups,3),3)
+        self.assertEqual(repair_width(doc,[['a/T01'],['a/T02']],3),1)
+        doc['cases'][1]['turns'][0]['sources']=['a/T01']
+        self.assertEqual(repair_width(doc,groups,3),1)
 
     def test_concurrent_review_still_verifies_each_receipt(self):
         with TemporaryDirectory() as tmp:

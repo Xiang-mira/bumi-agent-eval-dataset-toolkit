@@ -126,12 +126,15 @@ class RoleContracts(unittest.TestCase):
                     out['items'][0]['alignment']=dict(met=False,basis='用户指定的业务情境未得到保留。')
                     r['output']=digest(out)
                 return out,r
-        p=Drift()
-        k=job(self.st,'wrong',p,mode='create',request='提醒管理',turns=1)['id']
-        result=Engine(self.st,p).run(k)
-        self.assertEqual(result['status'],'waiting')
-        self.assertIn('BRIEF-01',[x['code'] for x in result['issues']])
-        self.assertNotIn('repair',[r for r,x in p.calls])
+        for report_first,status in [(True,'reviewed'),(False,'waiting')]:
+            p=Drift()
+            k=job(self.st,'wrong',p,mode='create',request='提醒管理',turns=1,report_first=report_first)['id']
+            result=Engine(self.st,p).run(k)
+            self.assertEqual(result['status'],status)
+            self.assertEqual('initial_report' in result,report_first)
+            self.assertFalse(result['eligible'])
+            self.assertIn('BRIEF-01',[x['code'] for x in result['issues']])
+            self.assertNotIn('repair',[r for r,x in p.calls])
 
     def test_order_refs_stamps_and_foreign_scope(self):
         rows=contracts.bind([{'user':t['text']} for t in flatten(self.ex).values()][:2],'a','blind')
