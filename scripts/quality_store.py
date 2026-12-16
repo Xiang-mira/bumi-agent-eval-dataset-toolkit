@@ -26,6 +26,7 @@ class Store:
         self.db=self.path/'quality.sqlite3'
         with self.connect() as db:
             db.executescript("""
+              CREATE TABLE IF NOT EXISTS progress(job TEXT PRIMARY KEY,stage TEXT,done INTEGER,total INTEGER);
               CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,version INTEGER,state TEXT);
               CREATE TABLE IF NOT EXISTS events(job TEXT,version INTEGER,kind TEXT,at REAL,data TEXT,
                        previous TEXT,hash TEXT,PRIMARY KEY(job,version));
@@ -83,6 +84,20 @@ class Store:
                 sessions.add(r['thread'])
             return len(sessions)
 
+    def progress(self,k,stage,done,total):
+        # Progress is transient. Only completed, versioned records can authorize delivery.
+        with self.connect() as db:
+            db.execute('INSERT OR REPLACE INTO progress VALUES(?,?,?,?)',(k,stage,done,total))
+
+    def poll(self,k):
+        with self.connect() as db:
+            result=db.execute("""SELECT j.version,json_extract(j.state,'$.status'),p.stage,p.done,p.total
+                              FROM jobs j LEFT JOIN progress p ON j.id=p.job WHERE j.id=?""",(k,)).fetchone()
+        if not result:
+            raise ValueError('未找到本项目的任务')
+        version,status,stage,done,total=result
+        return dict(version=version,status=status,progress=dict(stage=stage,done=done,total=total) if stage else None)
+
     def list_jobs(self):
         with self.connect() as db:
             return [dict(id=k,version=v,status=s,title=name) for k,v,s,name in db.execute(
@@ -112,6 +127,8 @@ class Store:
                 learned['rules']=self._propose(db,learned['tips'])
             if retract:
                 detail=dict(detail or {},removed=self._withdraw(db,k))
+            if state['status'] not in ('pending','repair','paused'):
+                db.execute('DELETE FROM progress WHERE job=?',(k,))
             body=dict(state,version=v+1)
             record={'state':digest(body),'change':detail or {},'status':state['status']}
             h=digest([k,v+1,kind,now,record,prev])

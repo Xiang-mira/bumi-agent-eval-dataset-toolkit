@@ -28,12 +28,45 @@ class Server(ThreadingHTTPServer):
         self.quality=quality
         self.native=native
         self.running=set()
+        self.auto_run=False
+        self.default_job=None
+        self.native_timeout=300
         self.repo = Path(repo)
         self.guard = threading.Lock()
         self.sessions = {}
         self.token = secrets.token_urlsafe(28)
         super().__init__(('127.0.0.1', port), Handler)
         self.origin = 'http://127.0.0.1:' + str(self.server_port)
+
+    def start_job(self,k,revision):
+        from dual import Engine, Native
+        if not self.native or not self.quality:
+            raise ValueError('未启用原生任务执行')
+        with self.guard:
+            if k in self.running:
+                raise ValueError('正在执行，请勿重复提交')
+            state=self.quality.get(k)
+            f=state['frozen']
+            if (state['version']!=revision or state['status'] not in ('pending','repair','paused')
+                    or f.get('provider')!='native'):
+                raise ValueError('请刷新检查原生任务状态')
+            self.running.add(k)
+
+        def resume():
+            try:
+                provider=Native(f['author'],f['reviewer'],self.native_timeout)
+                Engine(self.quality,provider).run(k,expected_version=revision)
+            except Exception as exc:
+                print('原生任务暂停',type(exc).__name__,flush=True)
+            finally:
+                with self.guard:
+                    self.running.discard(k)
+        try:
+            threading.Thread(target=resume,daemon=True).start()
+        except Exception:
+            with self.guard:
+                self.running.discard(k)
+            raise
 
     def current(self, sid, allow_new):
         with self.guard:
@@ -91,53 +124,49 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(200, body, mime)
 
     def quality_task(self,data):
-        from dual import adjudicate, snapshot, Engine, Native
+        from dual import adjudicate, snapshot, protocol
+        import review_queue
         store=self.server.quality
         if not store:
             return {'configured':False}
         op=data.get('op','show')
         k=data.get('job')
-        jobs=store.list_jobs()
-        if not k and jobs:
-            k=jobs[0]['id']
-        if op=='decide':
-            if k in self.server.running:
-                raise ValueError('仍在复检，请稍后确认')
-            adjudicate(store,k,data['revision'],data['key'],data['choice'],data['reason'])
+        if op=='show' and not k:
+            jobs=store.list_jobs()
+            k=self.server.default_job or (jobs[0]['id'] if jobs else None)
+        if op=='poll':
+            return dict(running=k in self.server.running,**store.poll(k))
+        if op in ('decide','apply','edit','flag','download'):
+            if not k or k in self.server.running:
+                raise ValueError('请先选定批次并等待本次检查完成')
+            if op=='download':
+                return review_queue.download(store,k,data['revision'],data['kind'],self.server.repo)
+            if op=='decide':
+                result=adjudicate(store,k,data['revision'],data['key'],data['choice'],data['reason'])
+            else:
+                result=review_queue.mutate(store,k,data['revision'],op,keys=data.get('keys'),
+                                           key=data.get('key'),turn=data.get('turn'),reason=data.get('reason'))
+            if (self.server.native and (op!='decide' or self.server.auto_run)
+                    and result['status'] in ('pending','repair') and result['frozen']['provider']=='native'):
+                self.server.start_job(k,result['version'])
         elif op=='rule':
             rule=next((x for x in store.rules(False) if x['id']==data['rule']),None)
             if not rule or data['choice'] not in ('suspend','rollback'):
                 raise ValueError('未找到可处理的规则')
             store.rule_save(rule,data['choice'],data['reason'],data['revision'])
         elif op=='resume':
-            if not self.server.native:
-                raise ValueError('未启用原生任务执行')
-            state=store.get(k)
-            if state['version']!=data['revision'] or state['status'] not in ('pending','repair','paused'):
-                raise ValueError('请刷新检查任务状态')
-            host=self.server
-            with host.guard:
-                if k in host.running:
-                    raise ValueError('正在执行，请勿重复提交')
-                host.running.add(k)
-            def resume():
-                try:
-                    f=state['frozen']
-                    Engine(store,Native(f['author'],f['reviewer'],300)).run(k)
-                except Exception as exc:
-                    print('原生任务暂停',type(exc).__name__,flush=True)
-                finally:
-                    with host.guard:
-                        host.running.discard(k)
-            threading.Thread(target=resume,daemon=True).start()
+            self.server.start_job(k,data['revision'])
         elif op!='show':
             raise ValueError('未知质量工作区操作')
-        current=snapshot(store,k) if k else None
+        state=store.get(k) if k else None
+        current=snapshot(store,k,state=state) if state else None
         if current:
             from dataset_io import PARENT
-            state=store.get(k)
-            if current['version']!=state['version']:
-                raise ValueError('数据刚刚更新，请刷新后查看')
+            current.update(protocolCurrent=state['frozen']['protocol']==protocol(),
+                           protected=(state.get('doc') or {}).get('batch',{}).get('protect',[]),
+                           columns=state.get('columns'),provider=state['frozen']['provider'],
+                           platformReady=(self.server.repo/'.git').exists()
+                                         and (self.server.repo/'src/agentDatasetV3.js').is_file())
             current['scope']={key:PARENT.get(row.get('task'),'未定场景') for key,row in current['rows'].items()}
             current['visible']=state.get('visible',{})
             current['rules']=[dict(id=r['id'],version=r['version']) for r in state['frozen']['rules']]
@@ -145,7 +174,7 @@ class Handler(BaseHTTPRequestHandler):
             current['isolated']=state.get('isolated',[])
             current['goals']={c['sample_id']:{key:c[key] for key in ('task_goal','preconditions','completion') if key in c}
                               for c in (state.get('doc') or {}).get('cases',[])}
-        return dict(configured=True,jobs=store.list_jobs(),native=self.server.native,
+        return dict(configured=True,jobs=store.list_jobs(),native=self.server.native,autoRun=self.server.auto_run,
                     running=k in self.server.running,current=current,
                     rules=store.rules(False),versions=store.all_versions(),tips=store.tips())
 
@@ -170,7 +199,11 @@ class Handler(BaseHTTPRequestHandler):
                 if data.get('version') != work.version:
                     return self.respond(409, {'error': '副本已有更新，请刷新以获取最新版本'})
                 if action=='quality':
-                    return self.respond(200,self.quality_task(data))
+                    result=self.quality_task(data)
+                    if isinstance(result,tuple):
+                        name,body=result
+                        return self.respond(200,body,'application/zip',name)
+                    return self.respond(200,result)
                 if action in ('load', 'demo'):
                     if action == 'demo':
                         from inspector_work import example

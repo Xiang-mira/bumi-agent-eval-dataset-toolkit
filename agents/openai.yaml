@@ -1,4 +1,4 @@
 interface:
   display_name: "布米题库 · 出题与质检"
-  short_description: "原生双模型出题与盲审，自动修订，异常交给检测器裁决并复用已验证经验"
-  default_prompt: "请用 $bumi-eval-dataset 核实两个原生型号，按能力和证据出题、盲审、修正并复检，将争议交给检测器并记录可复用经验。"
+  short_description: "描述需求即可建集并自动质检，在本机集中预览修订、抽检和导出整批评测集"
+  default_prompt: "请用 $bumi-eval-dataset 构建 20 轮布米提醒管理评测集，重点考查目标不唯一、用户改口和写入失败。完成自动质检后，在检测器展示整批结果和修订建议，等我确认再应用。"

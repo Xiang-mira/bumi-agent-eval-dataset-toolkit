@@ -90,7 +90,7 @@ def distill(state,existing):
     for rev in state['revisions']:
         for issue in rev['reasons']:
             k=issue['key']
-            if (issue.get('category','defect')!='defect' or issue['code']!='SEM-01' or k not in before or k not in after
+            if (issue.get('category','defect')!='defect' or issue['code'] not in ('SEM-01','MANUAL-01') or k not in before or k not in after
                     or same_question(before[k],after[k]) or not any(x['key']==k for x in rev['changes'])):
                 continue
             if (after[k]['task'],root_code(issue)) in used:

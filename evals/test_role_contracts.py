@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_dual import Fixture, ROOT
+from test_dual import accept_previews, Fixture, ROOT
 import contracts
 import evidence
 from dual import Engine, Store, job, adjudicate
@@ -31,7 +31,7 @@ class RoleContracts(unittest.TestCase):
         draft=deepcopy(self.rem)
         flatten(draft)[self.key]['branches'][0]['predicate']['all'][1]['value']=2
         k=job(self.st,'fix',provider,draft)['id']
-        result=Engine(self.st,provider).run(k)
+        result=accept_previews(Engine(self.st,provider),k)
         self.assertEqual(result['status'],'passed')
         return result
 

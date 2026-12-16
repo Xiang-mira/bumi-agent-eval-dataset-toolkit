@@ -1,23 +1,26 @@
-flowchart TB
-    H[(历史出题经验)] -. 下次出题前读取 .-> A("① 出题模型 A<br/>先定能力与证据")
-    A -->|初版数据集| Q("② 质检模型 B<br/>先盲审，再核对反例")
-    Q --> D{还有问题吗？}
-    D -->|有| F("质检反馈<br/>争议交检测器人工裁决")
-    F --> R("修正当批数据集<br/>同步更新关联题目")
-    R -->|整批复检| Q
-    D -->|无| S([交付数据集])
-    S -. 本批有修订时 .-> L("沉淀经验与规则候选<br/>复检后记录，规则验证后再启用")
-    L -. 保存 .-> H
+flowchart TD
+    A["A 出题模型<br/>读取建集需求与项目经验<br/>确定考点和证据，分组生成首稿"] --> P{"程序检查首稿"}
+    P -->|退回修正| A
+    P -->|重复错误稿或第三次未通过| STOP["停止该组，保留退回原因"]
+    P -->|通过| M["首组局部问题留待整批确认<br/>其余独立组继续生成，合并题稿"]
+    M --> B["B 质检模型<br/>盲审并封存独立结论<br/>开卷核对原稿和检查结果，推演反例"]
+    B --> V["本机检测器 · 集中查看主批次<br/>保留全部题目，可自主抽检和反馈"]
+    V -->|待修正| R["自动准备完整修订稿<br/>A 按规则小修，必要时重写<br/>对照原稿、原因、差异与关联影响"]
+    V -->|待裁决| H["用户确认或裁决<br/>批量应用、逐题编辑<br/>补充依据或指定修法"]
+    R --> H
+    H -->|修改或补充依据后整批复检| B
+    H -->|问题未解决| W["暂缓整批导出"]
+    V -->|全部通过| D["用户主动导出完整评测集<br/>平台包另做离线导入与一致性校验"]
+    V -.生产批次全部通过且有已确认修订.-> L["沉淀项目经验<br/>候选规则经跨批次验证后启用"]
+    L -.下次出题前读取.-> A
 
-    classDef role fill:#075843,stroke:#075843,color:#fff,stroke-width:2px,font-weight:bold
-    classDef decision fill:#fff6de,stroke:#b67a23,color:#69440b,stroke-width:1.5px
-    classDef fix fill:#fffaf0,stroke:#c48d3a,color:#734918,stroke-width:1.5px
-    classDef memory fill:#ecf8ef,stroke:#47966f,color:#17543c,stroke-width:1.5px
-    classDef done fill:#c8f2d9,stroke:#197851,color:#124732,stroke-width:2px,font-weight:bold
-    class A,Q role
-    class D decision
-    class F,R fix
-    class H,L memory
-    class S done
-    linkStyle default stroke:#52816d,stroke-width:2px
-    linkStyle 3,4,5 stroke:#bd812b,stroke-width:2px
+    classDef role fill:#085545,stroke:#085545,color:#fff,stroke-width:2px,font-weight:bold
+    classDef check fill:#edf8f2,stroke:#91c6a9,color:#103c34,stroke-width:1.6px
+    classDef fix fill:#fffaef,stroke:#bc6b17,color:#794614,stroke-width:1.6px
+    classDef done fill:#c9f1d9,stroke:#6eba96,color:#064d3f,stroke-width:2px,font-weight:bold
+    class A,B role
+    class P,V,M,L check
+    class R,H,STOP,W fix
+    class D done
+    linkStyle default stroke:#10725b,stroke-width:2px
+    linkStyle 1,2,6,7,8,9,10 stroke:#bc6b17,stroke-width:2px

@@ -88,6 +88,18 @@ class Fixture:
                      rerouted=False,sandbox=dict(type='readOnly',networkAccess=False))
 
 
+def accept_previews(engine,k):
+    """Test user reviews and explicitly accepts each regenerated version."""
+    from review_queue import mutate
+    state=engine.run(k)
+    for _ in range(3):
+        if state['status']!='preview':
+            break
+        mutate(engine.store,k,state['version'],'apply',keys=list(state['candidates']))
+        state=engine.run(k)
+    return state
+
+
 class DualTests(unittest.TestCase):
     def setUp(self):
         temp=tempfile.TemporaryDirectory()
@@ -173,7 +185,7 @@ class DualTests(unittest.TestCase):
 
     def test_cross_batch_and_undo(self):
         k=self.begin(self.bad)
-        s=self.engine.run(k)
+        s=accept_previews(self.engine,k)
         self.assertEqual(s['status'],'passed')
         self.assertEqual(s['cycle'],1)
         self.assertEqual(self.st.tips()[0]['code'],'BR-08')
@@ -189,7 +201,7 @@ class DualTests(unittest.TestCase):
         self.assertEqual(self.st.rules(False)[0]['state'],'suspended')
 
     def test_rule_activation(self):
-        self.engine.run(self.begin(self.bad))
+        accept_previews(self.engine,self.begin(self.bad))
         entries=[dict(turn=flatten(d)[self.topic],fault=f) for d,f in [(self.good,False),(self.bad,True)]]
         v=observe(self.st,'BR-08',entries)
         self.assertEqual(v['state'],'observing')

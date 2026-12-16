@@ -69,7 +69,7 @@ const lv = {
   };
 const statusTag = i => `<span class="tag ${i.level}">${icon(i.reviewed?'circle':sym[i.level])}${i.reviewed?'已复核':lv[i.level]}</span>`;
 const allTabs = {
-  quality: ['人工裁决', 'user'],
+  quality: ['批次质检', 'user'],
   issues: ['问题核验', 'scan'],
   data: ['题库浏览', 'book'],
   stats: ['覆盖分析', 'chart'],
@@ -122,7 +122,11 @@ function toast(txt, error = false) {
 
 function warning(ex) {
   const msg = ex.message || String(ex);
-  if (modal.open && $('#modal .inline-error')) $('#modal .inline-error').textContent = msg;
+  if (modal.open && $('#modal .inline-error')) {
+    const line = $('#modal .inline-error');
+    line.textContent = msg;
+    line.scrollIntoView({block:'nearest'})
+  }
   else toast(msg, true);
 }
 async function api(action, values = {}, file = false) {
@@ -232,6 +236,11 @@ function cleanExit() {
 }
 
 function nav() {
+  if(active==='quality'){
+    $('#nav').innerHTML=btn('nav:quality','批次质检','user','active') + btn('nav:issues','本地文件工具','folder','');
+    $('#toolbar').innerHTML='<div class="local">仅限本机</div>';
+    return
+  }
   $('#nav').innerHTML = Object.entries(allTabs).map(([a, [t, i]]) => btn('nav:' + a, t, i, active === a ? 'active' : '')).join('');
   $('#toolbar').innerHTML = `<div class="local">仅限本机</div>${btn('load','导入数据','up','primary')}`
 }
@@ -258,10 +267,11 @@ function render() {
   const top = window.scrollY;
   nav();
   if (active === 'quality') {
-    $('#app').innerHTML = '<div id="quality" class="loading">正在读取本地裁决记录…</div>';
-    qualityLoad();
+    $('#app').innerHTML = '<div id="quality" class="loading">正在读取本机批次…</div>';
+    qualityLoad({job:new URLSearchParams(location.search).get('job') || qualityState?.current?.id});
     return
   }
+  if(new URLSearchParams(location.search).has('job')) qaRoute(null);
   const alert = S.mismatch ? `<div class="note">${icon('alert')}<div><strong>主表和建集稿不一致</strong>　核对差异后再继续修订。</div>${btn('sync','查看差异','arrow','line small push')}</div>` :
     S.kind === 'sheet' ? hint('仅导入了表格。可以定位主表问题，实际工具参数、合法分支和记忆来源需要配套建集稿。') :
     S.kind === 'report' ? hint('正在查看历史问题清单。结论可能已过期，导入当前建集稿后再修订或导出。') : '';
@@ -881,6 +891,10 @@ async function act(name) {
     case 'nav':
       if (!cleanExit()) return;
       modal.close();
+      if(active==='quality') {
+        if (!qaCanLeave()) return;
+        if(b!=='quality') qaRoute(null);
+      }
       active = b;
       group = sc = q = level = tier = dataQ = '';
       offset = ix = sel = 0;
@@ -1174,6 +1188,11 @@ window.addEventListener('beforeunload', event => {
     event.returnValue = ''
   }
 });
-api('open').then(r => apply(r, true)).catch(ex => {
-  $('#app').innerHTML = noData('未能连接检测器', ex.message, 'fail')
+window.addEventListener('DOMContentLoaded', () => {
+  api('open').then(r => {
+    if(new URLSearchParams(location.search).get('job')) active='quality';
+    apply(r);
+  }).catch(ex => {
+    $('#app').innerHTML = noData('未能连接检测器', ex.message, 'fail')
+  });
 });

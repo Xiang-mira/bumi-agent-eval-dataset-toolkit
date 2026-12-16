@@ -85,6 +85,8 @@ def main(args):
         wait()
         assert inspect('S.blocked') >= 5
         assert page.locator('.pick.on').inner_text().find('DIFF-03') >= 0
+        if args.screenshot:
+            page.screenshot(path=str(args.screenshot))
         click('nav:export')
         assert page.locator('[data-a="download:formal"]').is_disabled()
         click('nav:issues')
@@ -221,5 +223,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--repo', type=Path, default=REPO)
     parser.add_argument('--channel', default='msedge')
+    parser.add_argument('--screenshot', type=Path, help='保存内置示例的检测器预览图')
     parser.add_argument('--large-demo', action='store_true', help='Check filtering and pagination on 500 synthetic turns')
     main(parser.parse_args())

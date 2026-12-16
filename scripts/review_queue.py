@@ -1,0 +1,176 @@
+"""Version-bound proposals and deliberate human actions on one complete batch."""
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from io import BytesIO
+from zipfile import ZipFile, ZIP_DEFLATED
+
+from review_state import affected, digest, flatten, reason_valid
+
+READY = ('preview', 'waiting', 'passed', 'isolated')
+CASE_FIELDS = ('completion', 'completion_review')
+
+
+def editable(state):
+    return bool(state.get('doc') and state['mode'] != 'audit' and state['purpose'] != 'holdout'
+                and state['status'] in READY and not state.get('sample_probe'))
+
+
+def clear(state):
+    for field in ('candidates', 'candidate_base', 'checkedVersion', 'error', 'eligible'):
+        state.pop(field, None)
+
+
+def _cases(doc):
+    return {case['sample_id']: case for case in doc['cases']}
+
+
+def _meta(case):
+    return {f: case[f] for f in CASE_FIELDS if f in case}
+
+
+def prepare(engine, state, edited, keys):
+    """Validate but never replace the actual draft before confirmation."""
+    engine.validate_patch(state, edited, keys)
+    before = state['doc']
+    old, new = flatten(before), flatten(edited)
+    original, revised = _cases(before), _cases(edited)
+    changed, linked = affected(before, edited)
+    # Only attribute a downstream impact to its own connected questions.
+    from evidence import components
+    component = {case['sample_id']: n for n, group in enumerate(components(edited)) for case in group}
+    groups = {}
+    for dependent in linked:
+        groups.setdefault(component[dependent.split('/')[0]], []).append(dependent)
+    candidates = {}
+    stalled = set(state.get('stalled', []))
+    for k in keys:
+        sid = k.split('/')[0]
+        a, b = _meta(original[sid]), _meta(revised[sid])
+        fields = {f for f in set(old[k]) | set(new[k]) if old[k].get(f) != new[k].get(f)}
+        meaningful = fields - {'review'} or a != b or (fields and any(
+            x['key'] == k and x['code'].startswith(('REVIEW-', 'DONE-', 'LINK-')) for x in state['issues']))
+        if k not in changed or not meaningful:
+            stalled.add(k)
+            state['rounds'][k] = state['rounds'].get(k, 0) + 1
+            for issue in state['issues']:
+                if issue['key'] == k:
+                    issue.update(decision='human', impact='出题角色未提出有效改动，保留原题，请人工处理。')
+            continue
+        major = ('text' in fields or len(fields - {'review'}) > 1 or
+                 state['decisions'].get(k, {}).get('action') == 'regenerate')
+        candidate = dict(before=old[k], after=new[k], kind='rewrite' if major else 'edit',
+                         linked=sorted(groups.get(component[sid], [])))
+        if a != b:
+            candidate.update(case_before=a, case_after=b,
+                             linked=sorted(set(candidate['linked']) | {j for j in changed if j.startswith(sid + '/') and j != k}))
+        candidates[k] = candidate
+    state.update(candidates=candidates, candidate_base=digest(before), stalled=sorted(stalled),
+                 status='preview' if candidates else 'waiting')
+    engine.store.save(state, '修订稿待确认' if candidates else '无实质进展，转人工',
+                      dict(keys=list(candidates), proposal=digest(candidates)))
+
+
+def hold_unresolved(state, updated):
+    """A different row changing cannot erase an outstanding semantic concern."""
+    updated = set(updated)
+    state['unresolved'] = [deepcopy(i) for i in state['issues']
+                           if i['key'] not in updated and i['code'] == 'SEM-01']
+
+
+def _load(store, k, revision):
+    from dual import protocol
+    store.history(k)
+    s = store.get(k)
+    if type(revision) is not int or s['version'] != revision:
+        raise ValueError('任务已更新，请刷新后重新确认')
+    if s['frozen']['protocol'] != protocol():
+        raise ValueError('实现已变化，请在新批次重新核验')
+    return s
+
+
+def _apply(engine, state, keys):
+    candidates = state.get('candidates', {})
+    if (state['status'] != 'preview' or digest(state['doc']) != state.get('candidate_base')
+            or not isinstance(keys, list) or not keys or not all(isinstance(k, str) for k in keys)
+            or len(set(keys)) != len(keys) or not set(keys) <= candidates.keys()):
+        raise ValueError('请选择当前版本中尚未应用的有效修订稿')
+    doc = deepcopy(state['doc'])
+    rows, cases = flatten(doc), _cases(doc)
+    for key in keys:
+        item = candidates[key]
+        if item['before'] != rows[key]:
+            raise ValueError('原题有更新，请重新审阅')
+        rows[key].clear()
+        rows[key].update(deepcopy(item['after']))
+        if 'case_after' in item:
+            sid = key.split('/')[0]
+            if any(j.startswith(sid + '/') and j not in keys for j in candidates):
+                raise ValueError('改动涉及会话完成条件，请一起选中本会话的修订稿')
+            cases[sid].update(deepcopy(item['case_after']))
+    return engine.apply(state, doc, keys)
+
+
+def mutate(store, k, revision, op, *, keys=None, key=None, turn=None, reason=None):
+    from dual import Engine
+    with store.executing(k):
+        state = _load(store, k, revision)
+        if not editable(state):
+            raise ValueError('当前任务在运行或为只读，不能改动')
+        engine = Engine(store, None)
+        if op == 'apply':
+            return _apply(engine, state, keys)
+        if op not in ('edit', 'flag') or key not in flatten(state['doc']):
+            raise ValueError('请选择当前批次的一道题')
+        protect = state['doc']['batch'].get('protect', [])
+        if key in protect or key.split('/')[0] in protect or key in state.get('isolated', []):
+            raise ValueError('当前题目受保护或已隔离，无法修改')
+        if not reason_valid(reason) or len(reason) > 1500:
+            raise ValueError('请写明发现的问题或修改依据')
+        issue = dict(key=key, code='MANUAL-01', id=digest([k, revision, key, reason])[:24],
+                     severity='P1', decision='repair', category='defect', field='人工抽检',
+                     reason=reason, impact='人工反馈待复检', example='', fix='依据反馈修正题目及相应判据')
+        state['issues'].append(issue)
+        state['decisions'].pop(key, None)
+        state['stalled'] = [j for j in state.get('stalled', []) if j != key]
+        if op == 'edit':
+            doc = deepcopy(state['doc'])
+            row = flatten(doc)[key]
+            if not isinstance(turn, dict) or row == turn:
+                raise ValueError('请提供已修改的完整题目')
+            if turn.get('review') == row.get('review') or not turn.get('review'):
+                turn = dict(turn, review=reason)
+            row.clear()
+            row.update(deepcopy(turn))
+            return engine.apply(state, doc, [key], manual=True)
+        hold_unresolved(state, [])
+        clear(state)
+        issue['reported'] = True
+        state.setdefault('flags', {})[key] = issue
+        retract = bool(state.get('learned'))
+        state.update(learned=None, status='repair', eligible=[key], cycle=state['cycle'] + 1)
+        return store.save(state, '抽检反馈已退回出题角色', issue, retract=retract)
+
+
+def download(store, k, revision, kind, repo):
+    """Only a checked production version can leave the live batch workspace."""
+    from dual import deliver
+    from inspector_work import as_zip
+    if kind not in ('work', 'formal'):
+        raise ValueError('未知交付格式')
+    with store.executing(k), TemporaryDirectory() as tmp:
+        state = _load(store, k, revision)
+        folder = Path(tmp) / 'export'
+        deliver(store, k, folder, repo if kind == 'formal' else None, verified=True)
+        if kind == 'formal':
+            content = as_zip(folder / '正式交付')
+        else:
+            data = BytesIO()
+            with ZipFile(data, 'w', ZIP_DEFLATED) as archive:
+                for path in sorted(folder.iterdir()):
+                    if path.is_file():
+                        archive.write(path, path.name)
+            content = data.getvalue()
+        if store.rules() != state['frozen']['rules'] or store.get(k)['version'] != revision:
+            raise ValueError('审核版本变化，请刷新后复核')
+        return f'bumi-{kind}-v{revision}.zip', content

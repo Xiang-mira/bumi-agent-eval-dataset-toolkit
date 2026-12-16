@@ -7,7 +7,7 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/'scripts'),str(ROOT/'evals')]
 from dual import Store, Engine, job, adjudicate, deliver
-from test_dual import Fixture
+from test_dual import accept_previews, Fixture
 from dataset_io import read_json
 from evidence import components
 from batch_plan import merge,plan
@@ -163,7 +163,7 @@ class BatchTests(unittest.TestCase):
         t['difficulty']='高'
         original=t['review']
         k=job(self.store,'test',p,d)['id']
-        r=Engine(self.store,p).run(k)
+        r=accept_previews(Engine(self.store,p),k)
         self.assertEqual(r['status'],'passed',r['issues'])
         self.assertEqual(r['cycle'],1)
         self.assertEqual(flatten(r['doc'])[self.key]['difficulty'],grade)
@@ -271,7 +271,7 @@ class BatchTests(unittest.TestCase):
         flatten(src)[self.key]['branches'][0]['predicate']['all'][1]['value']=2
         p=Unhelpful()
         k=job(self.store,'upper bound',p,src)['id']
-        s=Engine(self.store,p).run(k)
+        s=accept_previews(Engine(self.store,p),k)
         self.assertEqual(s['status'],'waiting')
         self.assertEqual(s['rounds'][self.key],3)
         self.assertEqual(len(s['revisions']),3)
@@ -289,7 +289,7 @@ class BatchTests(unittest.TestCase):
         p=Underreview()
         d=deepcopy(self.rem)
         flatten(d)[self.key]['branches'][0]['predicate']['all'][1]['value']=2
-        s=Engine(self.store,p).run(job(self.store,'waiver',p,d)['id'])
+        s=accept_previews(Engine(self.store,p),job(self.store,'waiver',p,d)['id'])
         self.assertEqual(s['status'],'passed')
         self.assertEqual(s['cycle'],1)
         self.assertEqual(flatten(s['doc'])[self.key]['branches'][0]['predicate']['all'][1]['value'],1)
@@ -320,7 +320,7 @@ class BatchTests(unittest.TestCase):
         for t in flatten(d).values():
             t['branches'][0]['predicate']['all'][1]['value']=2
         task=job(self.store,'separate',self.p,d)
-        result=self.engine.run(task['id'])
+        result=accept_previews(self.engine,task['id'])
         self.assertEqual(result['status'],'waiting')
         self.assertEqual(result['rounds'].get(self.key,0),0)
         self.assertEqual(result['rounds'].get('Session-002/T01'),1)
