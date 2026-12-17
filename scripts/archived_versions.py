@@ -1,0 +1,64 @@
+"""Fingerprint local releases before dispatching a pinned job to an older launcher."""
+import hashlib
+
+from review_state import digest
+
+
+# Map each supported historical job fingerprint to an independently checked
+# snapshot including the launcher and UI. Early protocols covered only a subset.
+ARCHIVES = {
+    '039591660b297e84d47c4acb93727f8887322dcceede0f6ebd2e40eb90448fa1':
+        'fd564398e1bb9e17304af28e75f6ead5688c87c8b6a84da11b52e3efb567eb1c',
+    '14af435a6ea93707803495c229a1f9fb09ae89947463aebf4ab716777f4e66e1':
+        '418ff843eeba44c810f2e7ecf553a4e27b70f94d3e7db11f580c2423505ed964',
+    '154e39d95d29dbe258a830aef20357ccee7d4a11b1135f55cfadd6583c99f2aa':
+        '72eeff3518ffd5e882e933834589c3ba51ea5fdb9f495be9e8e6d6c06634af2e',
+    '1a5175f438e48c28649724919fc364485bd748c63427df5a770e8bf8634738b4':
+        'b739fb5a9bb0917b9549793ad7db1db47c5505632494574a4e4f83a3a9ffc20f',
+    '1b0258a594727249b4a88ed3e476cf8b1789aac48d29e857e75c88a49ff11199':
+        'f45f3e071a587d4a9b09961c0da9e526c3d0c73240366c6f81b2e61b33b8f88f',
+    '3770dab6304746fb5a57dc33e2986387544df80c26de35c82c2ec74dc3f004e5':
+        'cab829052a390964daca7eedbbba7bb052686572cf56223f7df15640bd2b9981',
+    '4d2060b6acfccec431996a20fb3402ebf5c7a32123d8439cf0e083f7018f57cf':
+        '23c9d6ded400a441ed3b9811ee17b25f8600e1412a1a501c3c05fe152ad825db',
+    '4de19fa29cd00b60e7e9e0eb82bbeb574aa2dccb924856b96d2e049f7e0226ab':
+        '380c1a67f6e82d9a79d213b5bde68ec63757d9de6287fa779d28af3a28dcb74a',
+    'a5cdee64d8fd57c281064fdd34066ebeff050273c104c2eec5e7f109411c38f9':
+        '39304cc577dadde3864460a973108d89dadd2bfb8bb7e31e05ec4687991ca38d',
+    'a7a2e0d7136ba00cbdfbd49327de5b2cbb0dff9ffc6f75168eec24db690a791c':
+        '0945335b32cbd4a46ad89f76b0c935e5e394a476707c2fa94ccff7bf331eb359',
+    'b20aca1827f95c4ac2e7915df3bec8f02034f4b1d8c0de9608d95e01e88d6740':
+        'bb1339986d2a1a61824a87a26d4fb9eb2fd6825baa214ac918c70de8f188b4d1',
+    'c1faa0cab81afb04de11d9ddea406dbe68f39aba0964ff1a99e5dd68b60d5ff4':
+        '7c82d4a3335e98fdc884e51ed4aca79ad73bd193f31408c805794277f77adcf6',
+    'e5dfc4f7a899aa73a1b92cd850b943c1d80529e9c0b6e1ab54ca4387186355c9':
+        'f202209349987669be770aa39a6b32915a9b2154d75a6a86818cb6962e0c9f76',
+    'eda1bd7ae1cce015913a5cd9d1152252f9efa0da2a1e4dbc93a179310bbf3a2d':
+        '025d949a1a332689773738f5c16aa9b548a63140f89987cd195592bc5d73a565',
+}
+
+
+def runtime_digest(root):
+    resources = ['assets/tool-parameters.json', 'assets/example.json', 'assets/reminder-draft.json',
+                 'references/tools.md', 'references/scoring.md']
+    for folder, extensions in (('scripts', {'.py','.mjs'}), ('inspector', {'.js','.html','.css','.svg'})):
+        resources.extend(p.relative_to(root).as_posix() for p in (root/folder).glob('*')
+                         if p.is_file() and p.suffix in extensions)
+    return digest({k:hashlib.sha256((root/k).read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+                   for k in resources})
+
+
+def launcher(versions, protocol):
+    """Read program bytes only. Never import an archive to find out its version."""
+    expected = ARCHIVES.get(protocol) if isinstance(protocol,str) else None
+    if not expected:
+        raise ValueError('没有受支持的冻结版本，请使用原版程序或通过 view 只读查看')
+    root = versions / protocol[:16]
+    script = root / 'scripts' / 'launch.py'
+    try:
+        valid = script.is_file() and runtime_digest(root) == expected
+    except OSError:
+        valid = False
+    if not valid:
+        raise ValueError('归档程序缺失或与冻结版本不一致，已保留原任务。可使用 view 只读查看')
+    return script

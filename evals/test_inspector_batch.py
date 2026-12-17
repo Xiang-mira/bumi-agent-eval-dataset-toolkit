@@ -1,7 +1,10 @@
 """Offline batch inspection. All author/reviewer replies are test fixtures."""
 from contextlib import redirect_stdout
+from email.message import Message
 from copy import deepcopy
-from io import StringIO
+from io import BytesIO, StringIO
+from zipfile import ZipFile
+from openpyxl import load_workbook
 import json
 import sqlite3
 import subprocess
@@ -10,7 +13,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_dual import ROOT, Engine, Fixture, Store, job, read_json
 from test_review_queue import FirstGroup, FIRST, SECOND
@@ -18,6 +21,7 @@ import dual
 import launch
 from inspector import ASSETS, Handler, Server
 from inspector_batch import batch_view
+from fast_checks import profile_job
 from inspector_work import Work, impact_guard
 from review_queue import mutate
 from review_report import coverage
@@ -76,6 +80,83 @@ class BatchInspection(unittest.TestCase):
         self.assertEqual(view['partialScope'][SECOND],'行动与办事')
         self.assertFalse(view['rows'] or view['editable'] or view['exportable'] or view['initial_report'])
         self.assertEqual(self.store.get(key),s)
+
+    def test_parallel_groups_preserve_plan_numbers_and_keep_partial_blinds_read_only(self):
+        parts = [dict(turns=1, request='提醒管理') for _ in range(4)]
+        parts[3]['quotas'] = dict(scenes={'行动与办事':1})
+        s = job(self.store,'部分完成',Fixture(),request='提醒管理',mode='create',
+                parts=parts,turns=4,limit=10)
+        key = s['id']
+        s.update(draft_group_ids=[2,4],draft_groups=[self.doc,deepcopy(self.doc)],
+                 failed_groups={'1':'未通过校验'},pending_designs={'2':{},'4':{}},
+                 group_blind={'4':{'proofs':{FIRST:{}}}},blind_groups_done=[4],
+                 author_returns=[dict(group=1,attempt=3,errors=['未通过校验'])])
+        self.store.save(s,'第 2、4 组已保存，第 4 组完成盲审，第 1 组失败，第 3 组仍在出题')
+        view = self.show(key)
+        self.assertEqual((view['savedGroups'],view['savedTurns'],view['turns']),(2,2,0))
+        self.assertEqual([g['saved'] for g in view['groups']],[False,True,False,True])
+        self.assertEqual([g['blind'] for g in view['groups']],[False,False,False,True])
+        self.assertEqual([g['locked'] for g in view['groups']],[False,True,False,True])
+        self.assertEqual(view['groups'][0]['failure'],'未通过校验')
+        self.assertEqual(view['partialNumbering'],{
+            FIRST:dict(group=2,local=FIRST), SECOND:dict(group=4,local=FIRST)})
+        self.assertEqual(list(view['partialRows']),[FIRST,SECOND])
+        self.assertFalse(view['rows'] or view['editable'] or view['exportable'] or view['initial_report'])
+        profile = profile_job(self.store,key)
+        self.assertEqual((profile['saved'],profile['completed_calls'],profile['model_requests_sent']),(2,0,0))
+        self.assertEqual(profile['estimated_blind_groups_for_saved_rows'],[1,1])
+        for k, value in dict(draft_group_ids=[2,4],failed_groups=s['failed_groups'],
+                             blind_groups_done=[4],blind_group_turns=1).items():
+            self.assertEqual(view[k],value)
+            self.assertEqual(profile[k],value)
+        self.assertEqual(self.store.get(key),s)
+
+        # A rejected batch with incompatible fragments still uses the real group IDs.
+        s['draft_groups'][1]['batch']['identity'] = 'different'
+        s.update(status='author_rejected',error='分组未通过',failed_groups={'1':'未通过校验','3':'材料不足'})
+        self.store.save(s,'保留不相容的分组')
+        view = self.show(key)
+        self.assertEqual([g['group'] for g in view['separateGroups']],[2,4])
+        self.assertEqual(view['separateGroups'][1]['quotas'],parts[3]['quotas'])
+        self.assertFalse(view['partialRows'] or view['editable'] or view['exportable'])
+        self.assertTrue(profile_job(self.store,key)['merge_error'])
+
+    def test_partial_blind_receipts_are_visible_but_do_not_finish_groups(self):
+        doc = read_json(ROOT/'assets/example.json')
+        state = dict(mode='create', target=14, limit=10, parts=[dict(turns=7)]*2, frozen={}, status='paused',
+                     draft_group_ids=[2], draft_groups=[doc],
+                     blind_partial={'2':{FIRST:{'group':2}, SECOND:{'group':1}, 'invalid':{'group':2}},
+                                    '1':{FIRST:{'group':1}}})
+        before = deepcopy(state)
+        view = batch_view(state)
+        self.assertEqual(view['blindSavedTurns'], 1)
+        self.assertEqual([g['blindTurns'] for g in view['groups']], [0, 1])
+        self.assertFalse(view['groups'][1]['blind'])
+        self.assertEqual(view['blind_groups_done'], [])
+        self.assertEqual(view['blind_group_turns'], 0)
+        self.assertEqual(state, before)
+        state['failed_groups'] = {'2':'组内校验未通过'}
+        self.assertEqual(batch_view(state)['blindSavedTurns'], 0)
+
+    def test_merged_progress_counts_original_blind_groups_and_reused_rows(self):
+        parts = [dict(turns=1,request='提醒管理') for _ in range(2)]
+        key = job(self.store,'核验合并后进度',self.provider,request='提醒管理',
+                  mode='create',parts=parts,turns=2,limit=10)['id']
+        state = Engine(self.store,self.provider).run(key)
+        self.assertTrue(state['doc'])
+        self.assertNotIn('draft_groups',state)
+        view = self.show(key)
+        profile = profile_job(self.store,key)
+        for record in (view,profile):
+            self.assertEqual(record['draft_group_ids'],[1,2])
+            self.assertEqual(record['blind_groups_done'],[1,2])
+            self.assertEqual(record['blind_group_turns'],2)
+            self.assertFalse(record['failed_groups'])
+        self.assertFalse(view['partial'] or view['partialNumbering'])
+        self.assertEqual((view['reused']['blind'],profile['reused_rows']['blind']),(2,2))
+        self.assertEqual(profile['estimated_blind_groups_for_saved_rows'],[1,1])
+        self.assertEqual(sum(profile['blind_batch_sizes']),2)
+        self.assertEqual(profile['by_role']['blind'],2-profile['cross_group_blind_requests'])
 
     def test_mismatched_group_does_not_hide_rejection_or_duplicate_ids(self):
         second = deepcopy(self.doc)
@@ -164,6 +245,45 @@ class BatchInspection(unittest.TestCase):
                 local.attachment(dict(action=action))
         self.assertIn('quality_pending',json.loads(local.attachment(dict(action='draft'))[1]))
 
+    def test_detached_initial_workbook_and_report_remain_read_only(self):
+        provider = self.provider
+        key = job(self.store, '拆包只读', provider, mode='create', request='提醒管理', turns=2, limit=1)['id']
+        first = Engine(self.store, provider).run(key)
+        _, raw = self.handler.quality_task(dict(op='download', job=key, revision=first['version'], kind='initial'))
+        with ZipFile(BytesIO(raw)) as archive:
+            sheet, grid, report = (archive.read(name) for name in ('dataset.xlsx', 'dataset.json', 'report.json'))
+        local = Work()
+        for files in ({'改名.xlsx':sheet}, {'表.json':grid,'附录.json':report},
+                      {'dataset.json':grid,'dataset.xlsx':sheet}):
+            local.load(files)
+            self.assertTrue(local.quality_pending)
+            self.assertFalse(local.snapshot()['canEdit'])
+            with self.assertRaisesRegex(ValueError, '只读'):
+                local.change(dict(action='preflight'))
+        book = load_workbook(BytesIO(sheet))
+        try:
+            def restore():
+                buf = BytesIO()
+                book.save(buf)
+                local.load({'test.xlsx':buf.getvalue()})
+                return local.snapshot()['canEdit']
+            book.properties.identifier = None
+            self.assertFalse(restore())  # 旧版首审工作簿
+            book.active.title = '普通原题'
+            self.assertTrue(restore())   # 受保护的普通工作簿
+            book.active.title = '首审原稿'
+            book.active.protection.sheet = False
+            self.assertTrue(restore())   # 同名普通分页
+            book.properties.identifier = 'bumi-initial-report-v1'
+            book.active.title = '已改名'
+            self.assertFalse(restore())
+        finally:
+            book.close()
+        unrelated = json.loads(report)
+        unrelated['rows'][0]['text'] = '另一批数据'
+        local.load({'表.json':grid,'附录.json':json.dumps(unrelated).encode()})
+        self.assertTrue(local.snapshot()['canEdit'])
+
     def test_return_and_lesson_guard_preserves_origin_restrictions(self):
         sealed = dict(self.doc,quality_pending={'status':'reviewed'})
         for source, target in ((sealed,self.doc),(self.doc,sealed)):
@@ -184,6 +304,24 @@ class BatchInspection(unittest.TestCase):
             self.assertFalse({'OPENAI_API_KEY','CODEX_THREAD_ID','BUMI_TRANSPORT'}.intersection(child))
             self.assertEqual(child.get('HTTPS_PROXY'),os.environ.get('HTTPS_PROXY'))
             self.assertEqual(os.environ['CODEX_THREAD_ID'],'test')
+
+    def test_local_revision_requires_an_integer_before_mutating(self):
+        sid, work = self.server.current(None, True)
+        self.assertEqual(work.version, 1)
+        handler = self.handler
+        handler.path = '/api'
+        handler.connection = Mock()
+        for version, expected in ((True, 409), (1.0, 409), ('1', 409), (1, 200)):
+            body = json.dumps(dict(action='recheck', sid=sid, version=version)).encode()
+            handler.rfile = BytesIO(body)
+            handler.headers = Message()
+            handler.headers['Content-Type'] = 'application/json'
+            handler.headers['Content-Length'] = str(len(body))
+            handler.headers['X-Bumi'] = self.server.token
+            with patch.object(handler, 'local', return_value=True), patch.object(handler, 'respond') as respond:
+                handler.do_POST()
+                self.assertEqual(respond.call_args.args[0], expected)
+                self.assertEqual(work.version, 2 if expected == 200 else 1)
 
     def test_project_guard_precedes_side_effects_and_rejects_boolean_revision(self):
         other=Store(self.root,'批次 B')

@@ -1,50 +1,31 @@
 flowchart TB
-    PLAN["确定分组计划<br/>核对轮数、配额和授权"] --> FIRST["A 生成首组<br/>考点设计与题稿一次提交"]
-    FIRST --> LOCAL["程序锁定合格设计，再检查题稿"]
-    LOCAL -->|未通过且可重交| FIRST
-    LOCAL -->|重复同一错稿或第三次未通过| STOP["停止出题，保留退回原因"]
-    LOCAL -->|首组通过| FORK["有空位即可并行"]
+    PLAN["统一规划<br/>轮数、场景、配额、共享条件与授权"]
+    subgraph GROUP["各组并行，共享并发名额"]
+        direction LR
+        A["模型 A 出题<br/>考点与题稿一次提交"] --> CHECK["程序组装与校验"]
+        CHECK -->|本组通过| BLIND["模型 B 独立盲审<br/>跨组汇集无依赖的轮次<br/>只看原话与可见材料"]
+        CHECK -->|可重交| FIX["仅退回有问题的组"]
+        FIX -->|修正后复验| CHECK
+        CHECK -->|本组最终未通过| STOP["保留其他组成果<br/>整批暂不交付"]
+    end
+    PLAN --> A
+    BLIND -->|各组齐备| MERGE["按计划合并题稿<br/>核对题号、来源和盲审回执"]
+    MERGE --> SEAL["收齐并封存全部盲审结论"]
+    SEAL --> REVIEW["模型 B 并行开卷核验<br/>对照原稿、证据和判据"]
+    REVIEW --> REPORT["默认交付首审包<br/>只读原稿、逐轮报告和修正建议"]
+    REPORT -->|整批通过| GATE["核对正式导出条件"]
+    REPORT -. 有待办 .-> TODO["按需修订或人工裁决<br/>确认改动后复核"]
+    TODO -->|整批通过| GATE
+    GATE -->|符合条件| EXPORT["用户导出评测集"]
 
-    FORK --> AUTHOR["A 独立生成后续各组"]
-    FORK --> PROBE["B 提前盲审首组<br/>仅封存独立盲审"]
-    AUTHOR --> CHECK["程序逐组校验<br/>本地检查不占模型并发名额"]
-    CHECK -->|设计已锁且可定位时局部重交| AUTHOR
-    CHECK -->|重复同一错稿或第三次未通过| STOP
-    CHECK -->|各组通过| MERGE["按计划顺序合并<br/>核对编号和来源"]
-    MERGE --> QA["B 整批质检"]
-    PROBE -. 输入和回执均匹配时复用首组盲审 .-> QA
-
-    QA --> BLIND["逐轮盲审<br/>不看参考答案和判据"]
-    BLIND --> SEAL["收齐全部轮次的结论并封存"]
-    SEAL --> OPEN["开卷核验<br/>对照题稿、证据和判据"]
-    OPEN --> REPORT["核对题号、回执和文件，保存只读首审包<br/>下载原稿和逐轮报告，保留待办和修正建议"]
-
-    REPORT -->|首审通过| GATE["核对正式导出条件<br/>原生双模型生产批次，版本、规则和回执一致"]
-    REPORT -->|有待办| TODO["用户按需处理"]
-    TODO -->|需要改稿| EDIT["预览修订差异，确认后应用"]
-    EDIT --> RECHECK["全批验收与逐轮核对<br/>变更、关联和未决范围重新审核"]
-    RECHECK -->|整批通过| GATE
-    RECHECK -->|仍有待办| TODO
-    TODO -->|仅考点说明有误| CLAIM["A 只重建说明，每题至多一次<br/>B 独立复核本题和受影响的轮次"]
-    CLAIM -->|核准且整批通过| GATE
-    CLAIM -->|未获核准| MANUAL["人工裁决"]
-    TODO -->|有争议| MANUAL
-    MANUAL -->|补充依据| RECHECK
-    MANUAL -->|指定修法| EDIT
-    MANUAL -->|问题未解决| WAIT["暂缓整批导出"]
-
-    GATE -->|满足条件| EXPORT["用户导出评测集<br/>平台包另需离线导入与对账"]
-    RECHECK -. 生产批次应用修订并通过复检 .-> LEARN["项目经验可供后续出题参考"]
-    CLAIM -->|已核准，仍有其他待办| TODO
-    GATE -->|未满足条件| WAIT
-
-    classDef main fill:#eaf7ef,stroke:#8fc7ac,color:#123c31,stroke-width:1.6px
-    classDef primary fill:#094e3d,stroke:#094e3d,color:#fff,stroke-width:2px,font-weight:bold
-    classDef review fill:#fff,stroke:#a6caba,color:#123c31,stroke-width:1.6px
-    classDef pending fill:#fffbf3,stroke:#e1b680,color:#914814,stroke-width:1.6px
-    class FIRST,FORK,AUTHOR,PROBE,MERGE,LEARN main
-    class QA,REPORT,EXPORT primary
-    class PLAN,LOCAL,CHECK,BLIND,SEAL,OPEN,GATE review
-    class STOP,TODO,EDIT,RECHECK,CLAIM,MANUAL,WAIT pending
-    linkStyle default stroke:#16765a,stroke-width:2px
-    linkStyle 2,3,8,9,18,19,20,22,23,25,26,27,28,29,32,33 stroke:#bd691d,stroke-width:2px
+    classDef main fill:#e8f6ee,stroke:#7fbfa0,color:#123f32,stroke-width:1.5px
+    classDef primary fill:#074f3e,stroke:#074f3e,color:#fff,stroke-width:2px,font-weight:bold
+    classDef review fill:#fff,stroke:#99c7b2,color:#123f32,stroke-width:1.5px
+    classDef pending fill:#fff7e9,stroke:#e5b46d,color:#904410,stroke-width:1.5px
+    class A,BLIND,REVIEW main
+    class REPORT,EXPORT primary
+    class PLAN,CHECK,MERGE,SEAL,GATE review
+    class FIX,STOP,TODO pending
+    style GROUP fill:#f6fbf8,stroke:#acd3c1,color:#154738
+    linkStyle default stroke:#147557,stroke-width:2px
+    linkStyle 2,3,4,11 stroke:#bd691d,stroke-width:2px

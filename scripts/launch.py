@@ -16,12 +16,15 @@ import time
 import uuid
 import webbrowser
 
+import archived_versions
+import batch_plan
 import dual
 import native_transport
+import performance
 from fast_checks import check_plan, profile_job
 from dataset_io import read_json, save
 from inspector import REPO, Server
-from native_session import Native, Unavailable
+from native_session import Native, Unavailable, catalog_page
 from qa_contract import profile
 from quality_store import Store, project_root
 
@@ -86,20 +89,19 @@ def models():
             send('initialize', 1, clientInfo={'name': 'bumi_catalog', 'version': '1.0.0'},
                  capabilities={'experimentalApi': True})
             until = time.monotonic()+30
-            result = set()
+            result, cursors = set(), set()
             while True:
                 event = events.get(timeout=max(0, until-time.monotonic()))
-                if event is None or 'error' in event:
+                if not isinstance(event,dict) or 'error' in event:
                     raise Unavailable('无法读取原生型号，请检查 Codex CLI 登录和网络。')
                 if event.get('id') == 1:
                     send('initialized')
                     send('model/list', 2, limit=100)
                 elif event.get('id') == 2:
-                    data = event['result']
-                    result.update(x['model'] for x in data['data'])
-                    if not data.get('nextCursor'):
+                    cursor = catalog_page(event.get('result'), result, cursors)
+                    if not cursor:
                         return sorted(result)
-                    send('model/list', 2, limit=100, cursor=data['nextCursor'])
+                    send('model/list', 2, limit=100, cursor=cursor)
         except queue.Empty:
             raise Unavailable('读取原生型号超时，请检查 Codex CLI 登录和网络。') from None
         finally:
@@ -140,7 +142,7 @@ def creation_settings(args):
     settings = {}
     if args.workers is not None:
         settings['BUMI_WORKERS'] = str(args.workers)
-    if args.adaptive:
+    if getattr(args,'adaptive',False):
         settings['BUMI_ADAPTIVE'] = '1'
     previous = {name: os.environ.get(name) for name in settings}
     try:
@@ -322,12 +324,33 @@ def show(info, no_browser=False):
     print(json.dumps(result, ensure_ascii=False), flush=True)
 
 
+def run_archived(args, state):
+    """Use only the original launcher for a pinned mutating operation."""
+    saved = archived_versions.launcher(default_config().parent/'versions', state['frozen']['protocol'])
+    if args.cmd == 'revise' and not state['frozen'].get('report_first'):
+        raise ValueError('此批次未启用首审后按需修订，请用原版程序查看待办')
+    command = [sys.executable, '-B', '-X', 'utf8', str(saved), '--config', str(args.config),
+               args.cmd, args.job, '--port', str(args.port)]
+    if args.no_browser:
+        command.append('--no-browser')
+    if args.foreground:
+        command.append('--foreground')
+    if args.cmd == 'revise':
+        command.extend(['--revision', str(args.revision)])
+        command.extend(['--all'] if args.all else ['--keys', *args.keys])
+    if subprocess.call(command):
+        raise ValueError('原版操作失败，已保留批次')
+
+
 def run(args):
     if args.cmd == 'check-plan':
         parts = read_json(args.plan) if args.plan else None
         quotas = read_json(args.quotas) if args.quotas else None
-        check_plan(parts, args.turns, quotas, request=args.request, limit=args.limit)
-        return dict(valid=True, turns=args.turns, model_requests_sent=0)
+        with _create_lock, creation_settings(args):
+            width = performance.settings(Native(DEFAULT_AUTHOR, DEFAULT_REVIEWER))['author_workers']
+        check_plan(parts, args.turns, quotas, request=args.request, limit=args.limit, workers=width)
+        plan = batch_plan.plan(args.turns, args.limit, parts, workers=width, quotas=quotas)
+        return dict(valid=True, turns=args.turns, author_workers=width, plan=plan, model_requests_sent=0)
     if args.cmd == 'models':
         return dict(models=models())
     if args.cmd == 'setup':
@@ -338,11 +361,21 @@ def run(args):
     if not isinstance(cfg, dict) or cfg.get('format') != FORMAT:
         raise ValueError('配置文件格式不正确，请重新 setup。')
     view = args.cmd == 'view' or (args.cmd == 'stop' and args.view)
-    store = (ViewStore if view else Store)(cfg['root'], cfg['project'])
+    # Inspect the original project before any schema migration or job change.
+    project = (cfg['root'], cfg['project'])
+    if args.cmd == 'list' and not (project_root(*project)/'quality.sqlite3').is_file():
+        return []
+    if args.cmd in ('resume','revise'):
+        source = ViewStore(*project)
+        source.history(args.job)
+        original = source.get(args.job)
+        if original['frozen']['protocol'] != dual.protocol():
+            return run_archived(args, original)
+    read_only = view or args.cmd in ('list','profile','report','stop')
+    store = (ViewStore if read_only else Store)(*project)
     if args.cmd == 'list':
         return store.list_jobs()
     if args.cmd == 'profile':
-        import performance
         report = profile_job(store, args.job)
         state = store.get(args.job)
         report.update(version=state['version'], initial_report=state.get('initial_report'),
@@ -375,32 +408,6 @@ def run(args):
             if current:
                 signal(store, key, current, 'stop')
             return dict(job=key, status='空闲后停服' if current else '未运行')
-        if args.cmd == 'resume' and state['frozen']['protocol'] != dual.protocol():
-            # Run pinned jobs only from the matching, locally archived release.
-            old = state['frozen']['protocol']
-            archived = {'14af435a6ea93707803495c229a1f9fb09ae89947463aebf4ab716777f4e66e1',
-                        'e5dfc4f7a899aa73a1b92cd850b943c1d80529e9c0b6e1ab54ca4387186355c9',
-                        'eda1bd7ae1cce015913a5cd9d1152252f9efa0da2a1e4dbc93a179310bbf3a2d',
-                        '1b0258a594727249b4a88ed3e476cf8b1789aac48d29e857e75c88a49ff11199',
-                        'b20aca1827f95c4ac2e7915df3bec8f02034f4b1d8c0de9608d95e01e88d6740',
-                        '4d2060b6acfccec431996a20fb3402ebf5c7a32123d8439cf0e083f7018f57cf',
-                        '039591660b297e84d47c4acb93727f8887322dcceede0f6ebd2e40eb90448fa1',
-                        '4de19fa29cd00b60e7e9e0eb82bbeb574aa2dccb924856b96d2e049f7e0226ab',
-                        '1a5175f438e48c28649724919fc364485bd748c63427df5a770e8bf8634738b4',
-                        'c1faa0cab81afb04de11d9ddea406dbe68f39aba0964ff1a99e5dd68b60d5ff4',
-                        'a7a2e0d7136ba00cbdfbd49327de5b2cbb0dff9ffc6f75168eec24db690a791c'}
-            saved = default_config().parent/'versions'/old[:16]/'scripts'/'launch.py'
-            if old not in archived or not saved.is_file():
-                raise ValueError('需要与批次冻结版本一致的程序')
-            command = [sys.executable, '-B', '-X', 'utf8', str(saved), '--config',
-                       str(args.config.resolve()), 'resume', key, '--port', str(args.port)]
-            if args.no_browser:
-                command.append('--no-browser')
-            if args.foreground:
-                command.append('--foreground')
-            if subprocess.call(command):
-                raise ValueError('原版恢复失败，已保留批次')
-            return
         if current:
             if not view and state['status'] in RUNNABLE:
                 signal(store, key, current, 'resume')
@@ -426,6 +433,7 @@ def parse(argv=None):
     check.add_argument('--quotas', type=Path)
     check.add_argument('--request', default='', help='与 create 使用同一份原始要求')
     check.add_argument('--limit', type=int, default=10, choices=range(1,33))
+    check.add_argument('--workers', type=int, choices=range(1,9), help='与 create 使用同一并发上限')
     report = commands.add_parser('profile', help='只读统计题量、调用、并发与耗时')
     report.add_argument('job')
     report.add_argument('--requests', action='store_true', help='附加已结束的逐请求计时，包含失败和缓存命中')
@@ -454,7 +462,7 @@ def parse(argv=None):
             p.add_argument('--request', required=True)
             p.add_argument('--limit', type=int, default=10)
             p.add_argument('--workers', type=int, choices=range(1, 9),
-                           help='本批次出题和质检共享的并发上限，默认 3 路')
+                           help='本批次出题和质检共享的并发上限，默认 8 路')
             p.add_argument('--adaptive', action='store_true',
                            help='允许在本批次的并发上限内动态调整，默认关闭')
             p.add_argument('--auto-repair', action='store_true',

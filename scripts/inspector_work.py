@@ -18,7 +18,7 @@ from check_structure import finding
 from review_state import (reason_valid, digest, signature, location, blockers, mark_followups,
                           annotate, flatten, expire_reviews, FIELDS, category, MODULES)
 from review_report import write_report
-from inspector_io import load_inputs, reconcile_grid
+from inspector_io import _json, load_inputs, reconcile_grid
 from verify_export import verify_file
 from export_platform import preflight, release, project
 import bumi
@@ -226,6 +226,21 @@ def run_label(i):
     return [i.get(k) for k in ('code', 'session', 'turn', 'field', 'reason')]
 
 
+def _demo_order(capture):
+    # 演示修订单保留原稿签名，只能在原演示区往返。独立导入时保留只读边界。
+    for name, raw in capture.get('raw', {}).items():
+        path = Path(name)
+        if path.parts[-2:] != ('history', 'request.json'):
+            continue
+        if (path.parent.parent / 'draft.json').as_posix() not in capture['raw']:
+            continue
+        order = _json(raw)
+        if (isinstance(order, dict) and order.get('demo') is True
+                and 'draft_hash' in order and isinstance(order.get('routing'), list)):
+            return True
+    return False
+
+
 class Work:
     def __init__(self, repo=REPO):
         self.repo = Path(repo)
@@ -246,8 +261,14 @@ class Work:
         if data['problems']:
             data['notes'].append('源交付包有差异，已保留主表与底稿。请核实后重新导出。')
         doc = data['doc']
+        if doc and _demo_order(captured):
+            doc.setdefault('quality_pending', {'kind': 'local_demo'})
         if doc and 'quality_pending' in doc:
-            data['notes'].append('这是原生任务的只读副本。请在原批次完成修订、质检和正式导出。')
+            marker = doc['quality_pending']
+            if isinstance(marker, dict) and marker.get('kind') == 'local_demo':
+                data['notes'].append('演示样例的副本仅供查看，不能作为正式评测集导出。')
+            else:
+                data['notes'].append('这是原生任务的只读副本。请在原批次完成修订、质检和正式导出。')
         if doc and len(data['rows']) > 64000:
             raise ValueError('单次处理最多 64000 轮，请按完整依赖组分批')
         check = []
@@ -388,10 +409,18 @@ class Work:
         action = p['action']
         if self.state[1] and action not in ('use-sheet', 'use-draft', 'return'):
             raise ValueError('主表与建集稿存在差异，请先选择修订依据')
+        if action in ('turn', 'case', 'demo-fix'):
+            ci, ti = p.get('ci'), p.get('ti')
+            if type(ci) is not int or not 0 <= ci < len(self.doc['cases']):
+                raise ValueError('请选择有效的会话编号')
+            if action != 'case' and (type(ti) is not int or not 0 <= ti < len(self.doc['cases'][ci]['turns'])):
+                raise ValueError('请选择当前会话的有效轮次')
         edit = deepcopy(self.doc)
         if action == 'return':
             audit = {}
             reimport = load_inputs(unpack(p['files']), capture=audit)
+            if not self.demo and _demo_order(audit):
+                raise ValueError('演示修订单只能返回原演示工作区')
             if reimport['kind'] not in ('draft', 'paired') or not reimport['doc']:
                 raise ValueError('请返回包含原会话编号的完整建集稿')
             edit = reimport['doc']
@@ -424,23 +453,23 @@ class Work:
         elif action == 'use-draft':
             pass
         elif action == 'turn':
-            c = edit['cases'][int(p['ci'])]
-            n = int(p['ti'])
+            c = edit['cases'][ci]
             item = deepcopy(p['value'])
-            old = c['turns'][n]
+            if not isinstance(item, dict):
+                raise ValueError('轮次内容须为对象')
+            old = c['turns'][ti]
             if item != old and item.get('review') == old.get('review') and p.get('confirmed') is not True:
                 item['review'] = ''
-            c['turns'][n] = item
+            c['turns'][ti] = item
         elif action == 'case':
-            c = edit['cases'][int(p['ci'])]
+            c = edit['cases'][ci]
             val = p['value']
             if not isinstance(val, dict) or 'turns' in val or val.get('sample_id') != c['sample_id']:
                 raise ValueError('会话编号和轮次不可在此处更改')
-            edit['cases'][int(p['ci'])] = {**val, 'turns': c['turns']}
+            edit['cases'][ci] = {**val, 'turns': c['turns']}
         elif action == 'batch':
             edit['batch'] = p['value']
         elif action == 'demo-fix' and self.demo:
-            ci, ti = int(p['ci']), int(p['ti'])
             edit['cases'][ci]['turns'][ti] = example(False)['cases'][ci]['turns'][ti]
         else:
             raise ValueError('不支持该操作')

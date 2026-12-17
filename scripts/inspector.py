@@ -227,7 +227,7 @@ class Handler(BaseHTTPRequestHandler):
             with work.lock:
                 if action == 'open':
                     return self.respond(200, dict(sid=sid, meta=META, **work.snapshot()))
-                if data.get('version') != work.version:
+                if type(data.get('version')) is not int or data['version'] != work.version:
                     return self.respond(409, {'error': '副本已有更新，请刷新以获取最新版本'})
                 if action=='quality':
                     result=self.quality_task(data)

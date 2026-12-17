@@ -89,6 +89,22 @@ class LaunchTests(unittest.TestCase):
             launch.run(self.args(*self.create,'--plan',str(plan)))
         self.assertFalse(self.store.list_jobs())
 
+    def test_check_plan_previews_exact_auto_split_without_submitting(self):
+        self.setup_project()
+        quotas = self.root / 'global.json'
+        save(quotas, {'scenes':{'知识与学习':50}})
+        opts = ('--turns','50','--workers','8','--quotas',str(quotas),'--request','知识问答')
+        with patch.dict(os.environ, BUMI_AUTHOR_WORKERS='8', BUMI_WORKERS='2'):
+            preview = launch.run(self.args('check-plan', *opts))
+            self.assertEqual(preview['model_requests_sent'],0)
+            self.assertFalse(self.store.list_jobs())
+            self.assertEqual(preview['author_workers'],8)
+            self.assertEqual(os.environ['BUMI_WORKERS'],'2')
+            self.assertEqual([p['turns'] for p in preview['plan']], [7,7]+[6]*6)
+            self.assertEqual([p['quotas']['scenes']['知识与学习'] for p in preview['plan']], [7,7]+[6]*6)
+            key = launch.create(self.store, self.cfg, self.args('create', *opts))
+            self.assertEqual(self.store.get(key)['frozen']['plan'],preview['plan'])
+
     def test_worker_limits_are_creation_only(self):
         with contextlib.redirect_stderr(io.StringIO()):
             for value in ('0', '9', '1.5'):
@@ -114,7 +130,7 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(self.store.get(inherited)['frozen']['workers'], 1)
             del os.environ['BUMI_WORKERS'], os.environ['BUMI_ADAPTIVE']
             default = launch.create(self.store, self.cfg, self.args(*self.create))
-            self.assertEqual(self.store.get(default)['frozen']['workers'], 3)
+            self.assertEqual(self.store.get(default)['frozen']['workers'], 8)
             self.assertFalse(self.store.get(default)['frozen']['adaptive'])
 
     def test_reused_inspector_uses_each_jobs_timeout_and_rejects_old_protocol(self):
@@ -150,10 +166,48 @@ class LaunchTests(unittest.TestCase):
             path = launch.default_config().parent/'versions'/old[:16]/'scripts'/'launch.py'
             path.parent.mkdir(parents=True)
             path.touch()
-            launch.run(args)
-            self.assertEqual(archived.call_args.args[0][4], str(path))
-            self.assertIn(key, archived.call_args.args[0])
+            with self.assertRaisesRegex(ValueError, '冻结版本'):
+                launch.run(args)
+            archived.assert_not_called()
+            root = path.parent.parent
+            for name in ('assets/example.json','assets/tool-parameters.json','assets/reminder-draft.json',
+                         'references/tools.md','references/scoring.md','inspector/quality.js','scripts/dual.py'):
+                target=root/name
+                target.parent.mkdir(parents=True,exist_ok=True)
+                target.write_text('fixture',encoding='utf8')
+            signature=launch.archived_versions.runtime_digest(root)
+            with patch.dict(launch.archived_versions.ARCHIVES,{old:signature}):
+                launch.run(args)
+                self.assertEqual(archived.call_args.args[0][4], str(path))
+                self.assertIn(key, archived.call_args.args[0])
+                launch.run(self.args('revise',key,'--revision','1','--keys','Session-001/T01','--no-browser'))
+                self.assertEqual(archived.call_args.args[0][-4:],['--revision','1','--keys','Session-001/T01'])
+                for name in ('scripts/launch.py','scripts/dual.py','inspector/quality.js','references/tools.md'):
+                    target = root/name
+                    previous = target.read_bytes()
+                    target.write_bytes(b'changed')
+                    with self.assertRaisesRegex(ValueError, '冻结版本'):
+                        launch.run(args)
+                    target.write_bytes(previous)
+                self.assertEqual(archived.call_count,2)
         self.assertEqual(original, self.store.get(key))
+
+    def test_read_commands_never_create_or_migrate_databases(self):
+        cfg = launch.run(self.args(*self.setup))
+        db = launch.project_root(cfg['root'],cfg['project'])/'quality.sqlite3'
+        self.assertEqual(launch.run(self.args('list')),[])
+        self.assertFalse(db.exists())
+        self.setup_project()
+        key = launch.create(self.store,self.cfg,self.args(*self.create))
+        with self.store.connect() as conn:
+            conn.execute('DROP TABLE perf')
+            conn.execute('DROP TABLE progress')
+        before = db.read_bytes()
+        self.assertEqual(launch.run(self.args('list'))[0]['id'],key)
+        self.assertEqual(launch.run(self.args('profile',key,'--requests'))['requests'],[])
+        with self.assertRaisesRegex(ValueError,'首审报告'):
+            launch.run(self.args('report',key,'--out',str(self.root/'missing.zip')))
+        self.assertEqual(db.read_bytes(),before)
 
     def test_profile_and_inspector_read_live_metrics_without_modifying_job(self):
         self.setup_project()

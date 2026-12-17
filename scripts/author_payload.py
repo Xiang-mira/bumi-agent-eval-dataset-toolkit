@@ -74,7 +74,7 @@ def _scope(data):
     if not tasks.issubset(_TASK_TOOLS):
         return None
 
-    # Keep the first group's catalogue intact until shared tools are known.
+    # All parallel authors see the frozen inventory, never another group's output.
     # Never treat the absence of a tool quota as a prohibition.
     declared = data.get('environment', {}).get('tools')
     request = data['request'] + '\n' + part.get('request', '')
@@ -273,9 +273,18 @@ def compact_examples(examples):
 
 
 def output_hint(frozen):
+    guidance = ''
+    if frozen.get('shared_context'):
+        guidance = (' 各组并行，批次设置遵循 environment，程序补齐已冻结项。'
+                    '不得继承示例身份或权限，未指定的批次条件仅按全批委托统一填写。'
+                    '只生成本组配额内的完整会话，所需来源必须更早且在本组内。')
+        if 'tools' not in frozen['shared_context']:
+            guidance += (' 若有 group_requirements，仅用于核对全批需求与区分各组内容。'
+                         '各组按整批明确需求填相同的 batch.tools，无工具填 []。'
+                         '工具目录、示例和配额均不构成授权。')
     if not frozen.get('compact_output'):
-        return ''
-    return (' 省略 batch 的 schema、revision、sessions、turns、计划配额 quotas。'
+        return guidance
+    return guidance + (' 省略 batch 的 schema、revision、sessions、turns、计划配额 quotas。'
             '轮级可写 orderedTools=true。评分组通常只交 calls，程序补编号、来源、正项描述与空语义列表。'
             '全部非工具判据和必调或禁调策略均必需时，可用 completion="standard"。已有分支时必须用 '
             '{"required_checks":"standard","required_branches":["选定编号"]}。'

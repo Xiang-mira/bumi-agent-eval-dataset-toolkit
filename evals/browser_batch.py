@@ -173,6 +173,21 @@ def test_batch(out=None, repo=None, channel='msedge'):
             assert desk.locator('#qaDifficulty').is_disabled()
             assert desk.locator('#yes-reply0').is_editable() is False
             assert desk.locator('#advanced-branches').is_editable() is False
+            rejected = job(store, '并行出题局部退回', provider, mode='create',
+                           request='提醒管理', turns=4, limit=1)
+            rejected.update(status='author_rejected', draft_group_ids=[2,4],
+                            draft_groups=[limited,limited], failed_groups={'1':'材料不足','3':'参数错误'},
+                            blind_groups_done=[4], group_blind={'4':{'proofs':{first:{}}}})
+            store.save(rejected, '保留独立完成的分组')
+            desk.goto(f"{service.origin}/?job={rejected['id']}")
+            desk.get_by_text('已盲审轮次', exact=True).wait_for()
+            assert '第 1、3 组未通过' in desk.locator('.bxPending').inner_text()
+            assert desk.locator('.bxPending .bxFacts b').all_inner_texts() == ['4','2','2 / 4','1']
+            desk.get_by_text('查看已保存原稿', exact=True).click()
+            desk.locator('#bookTable').get_by_text('第 4 组 · '+first, exact=True).wait_for()
+            assert not desk.locator('[data-qa="edit"],[data-qa="download"]').count()
+            desk.locator('#bookTable [data-qa="open-row"]').last.click()
+            desk.get_by_text(f'第 4 组 · {first}（临时编号 {second}）', exact=True).wait_for()
             assert not errors, errors
             print('OK: job link, preview, responsive layout, sampling, stale submission, '
                   'partial and full application, managed recheck, live progress, export, scope, editing and feedback')

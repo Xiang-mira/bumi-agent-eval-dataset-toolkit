@@ -65,6 +65,35 @@ class Timing(unittest.TestCase):
         self.popen.return_value = Process(stream(*events))
         return self.provider.call('blind', 'private instructions', {'private': True})
 
+    def test_later_catalog_page_can_supply_second_model(self):
+        messages = stream()
+        messages[1:2] = [dict(id=2,result=dict(data=[dict(model='author')],nextCursor='p2')),
+                         dict(id=2,result=dict(data=[dict(model='reviewer')]))]
+        self.popen.return_value = Process(messages)
+        _,receipt = self.provider.call('blind','instructions',{})
+        self.assertEqual(receipt['model'],'reviewer')
+        self.assertEqual(self.popen.return_value.sent.count('model/list'),2)
+        self.assertEqual(self.popen.return_value.sent.count('turn/start'),1)
+
+    def test_invalid_catalog_cursor_stops_before_starting_a_thread(self):
+        page = dict(id=2,result=dict(data=[dict(model='author')],nextCursor='p2'))
+        self.popen.return_value = Process([stream()[0],page,page])
+        with self.assertRaisesRegex(native.Unavailable,'分页'):
+            self.provider.call('blind','instructions',{})
+        self.assertNotIn('thread/start',self.popen.return_value.sent)
+
+    def test_invalid_model_output_is_distinct_from_a_failed_or_wrong_turn(self):
+        for bad in ('```', '```json\n{}', '[]', '{"items":[],"items":[]}', '{"n":1e999}', None):
+            with self.subTest(bad=bad):
+                messages = stream()
+                messages[-2]['params']['item']['text'] = bad
+                self.popen.return_value = Process(messages)
+                with self.assertRaises(native.InvalidPayload):
+                    self.provider.call('blind','instructions',{})
+                self.assertEqual(self.log[-1], ('native_error',dict(code='invalid_output',limited=False)))
+        valid = {'items':[]}
+        self.assertEqual(native.parse_output('```json\n{"items":[]}\n```'),(valid,native.digest(valid)))
+
     def test_first_visible_text_exactly_once_without_altering_receipt(self):
         original = self.invoke()
         self.assertEqual(self.log, [('process_start', {}), ('request_sent', {}), ('response_end', {})])

@@ -66,6 +66,104 @@ class BenchmarkTests(unittest.TestCase):
         with self.store.connect() as db:
             self.assertEqual(start,db.execute('SELECT MIN(at) FROM events').fetchone()[0])
 
+    def test_unmerged_groups_and_blind_requests_are_visible_on_failure(self):
+        self.status='paused'
+        key=self.execute()['job']
+        row=self.store.get(key)
+        draft=dict(batch={},cases=[dict(sample_id=f'Session-{n:03}',turns=[{'text':str(n)}])
+                                   for n in range(1,6)])
+        row.update(status='author_rejected',draft_group_ids=[2],draft_groups=[draft],failed_groups={'1':'本组已退回'},
+                   blind_groups_done=[2],group_blind={'2':dict(proofs=bench.flatten(draft))})
+        window=bench.performance.Window(self.store,row)
+        local=dict(row,_pipeline_group=(2,))
+        bench.performance.milestone(self.store,row,'draft_ready')
+        for n,(role,cached) in enumerate([('author',False),('blind',False),('blind',True)]):
+            with window.request(local,role,str(n),{'data':{'group':2}},cached):
+                pass
+        bench.performance.milestone(self.store,row,'blind_ready')
+        self.store.save(row,'分组未合并')
+        result=self.execute()
+        self.assertEqual(len(self.calls),1)
+        self.assertEqual(result['draft_group_ids'],[2])
+        self.assertEqual(result['failed_groups'],{'1':'本组已退回'})
+        self.assertEqual(result['blind_groups_done'],[2])
+        self.assertEqual(result['blind_group_turns'],5)
+        self.assertEqual(result['group_blind_requests'],1)
+        self.assertEqual(result['sealed'],0)
+        self.assertEqual(set(result['milestones']),{'draft_ready','blind_ready'})
+        self.assertIsNone(result['within_8m'])
+        self.assertFalse(result['qualified'])
+        self.assertEqual(bench.read_json(self.root/'result.json')['result'],result)
+        requests=bench.read_json(self.root/'requests.json')
+        self.assertEqual([(r['group'],r['role'],r['group_blind']) for r in requests],
+                         [(2,'author',False),(2,'blind',True)])
+
+    def test_actual_blind_batch_sizes_and_cross_group_requests_exclude_failed_and_cached(self):
+        self.status='paused'
+        key=self.execute()['job']
+        row=self.store.get(key)
+        draft=dict(batch={},cases=[dict(sample_id=f'Session-{n:03}',turns=[{'text':str(n)}])
+                                   for n in range(1,6)])
+        row.update(draft_group_ids=[1,2],draft_groups=[draft,draft])
+        self.store.save(row,'两个出题组已保存')
+        raw=dict(items=[{} for _ in range(10)])
+        receipt=dict(role='blind',thread='b',status='completed',output=bench.digest(raw))
+        window=bench.performance.Window(self.store,row)
+        local=dict(row,_pipeline_group=(1,2))
+        request={'data':[{} for _ in range(10)]}
+        with self.assertRaises(ValueError),window.request(local,'blind','a',request,False):
+            raise ValueError('模拟失败')
+        with window.request(local,'blind','b',request,False):
+            self.store.remember(key,'b',raw,receipt)
+        with window.request(local,'blind','b',request,True):
+            pass
+        report,requests=bench.measure(self.store,key,self.root)
+        self.assertEqual(report['group_blind_requests'],2)
+        self.assertEqual(report['blind_batch_sizes'],[10])
+        self.assertEqual(report['cross_group_blind_requests'],1)
+        self.assertEqual(report['separate_blind_requests_for_saved_rows'],2)
+        self.assertEqual(report['by_role'],{'blind':1})
+        self.assertEqual([r['group_ids'] for r in requests],[[1,2],[1,2]])
+        self.assertEqual([r['batch_turns'] for r in requests],[10,10])
+        self.assertEqual(report['sealed'],0)
+        self.assertFalse(report['qualified'])
+
+    def test_report_milestones_and_ten_minute_deadline(self):
+        self.status='paused'
+        key=self.execute()['job']
+        row=self.store.get(key)
+        # Exercise real stored events and scene counts while isolating the package verifier.
+        tasks=[next(t for t,s in bench.PARENT.items() if s==scene)
+               for scene in bench.QUOTAS for _ in range(10)]
+        doc=dict(batch={},cases=[dict(sample_id=f'Session-{i:03}',turns=[dict(task=t,text=str(i))])
+                                 for i,t in enumerate(tasks,1)])
+        row.update(status='passed',doc=doc,source=doc,seals=bench.flatten(doc),review=bench.flatten(doc),
+                   initial_report=dict(turns=50,checked=50,status='passed',sha256='fixture',source=bench.digest(doc)),
+                   blind_groups_done=list(range(1,8)))
+        window=bench.performance.Window(self.store,row)
+        with window.request(row,'review','0',{'data':[]},False):
+            receipt=dict(role='review',thread='fixture',status='completed',output=bench.digest(row['review']))
+            self.store.remember(key,'0',row['review'],receipt)
+            row['receipt_hashes']={'0':bench.digest(receipt)}
+        stages=['draft_ready','blind_ready','authored','draft','sealed','qa']
+        for stage in stages:
+            bench.performance.milestone(self.store,row,stage)
+        self.store.save(row,'完成首审')
+        for delay,reference,qualified in [(480,True,True),(600,False,True),(600.0001,False,False)]:
+            with self.store.connect() as db:
+                start=db.execute('SELECT MIN(at) FROM events WHERE job=?',(key,)).fetchone()[0]
+                db.execute("UPDATE perf SET at=? WHERE job=? AND kind='outcome'",(start+delay,key))
+            with patch.object(bench,'inspect_package',return_value=b'fixture'):
+                result,requests=bench.measure(self.store,key,self.root)
+            self.assertEqual(set(result['milestones']),set(stages+['report']))
+            self.assertAlmostEqual(result['milestones']['report'],delay,places=4)
+            self.assertEqual(result['blind_group_turns'],50)
+            self.assertEqual(result['group_blind_requests'],0)
+            self.assertFalse(requests[0]['group_blind'])
+            self.assertIs(result['within_8m'],reference)
+            self.assertIs(result['within_10m'],qualified)
+            self.assertIs(result['qualified'],qualified)
+
     def test_probe_gate(self):
         for change in [dict(first_s=None),dict(first_s=114),dict(verified=False),dict(model='wrong')]:
             with patch.dict(self.probe['probes'][0],change),self.assertRaises(ValueError):

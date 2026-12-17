@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 import batch_plan
 import evidence
 from dataset_io import PARENT, make_grid
+from fast_checks import group_plan, group_progress
 from review_report import coverage
 from review_state import flatten
 
@@ -26,22 +27,36 @@ def batch_view(state):
     """Project completed groups without promoting a partial draft to a checked document."""
     doc = state.get('doc')
     groups = []
-    parts = []
+    parts = group_plan(state)
     saved = state.get('draft_groups', []) if not doc else []
-    if state['mode'] == 'create':
-        # Calculate the exact same plan as the author, including default group sizes.
-        parts = batch_plan.plan(state['target'], state['limit'], state.get('parts'))
+    progress = group_progress(state)
+    saved_ids = progress['draft_group_ids']
+    partial_counts = {}
+    if parts:
+        present = set(saved_ids)
+        blind = set(progress['blind_groups_done'])
+        # 跨组请求会先保存部分轮次。只计与该组原稿匹配的回执，整组完成仍由调度器认定。
+        for i, draft in zip(saved_ids, saved):
+            if i in blind or str(i) in progress['failed_groups'] or not 1 <= i <= len(parts):
+                continue
+            proofs = state.get('blind_partial', {}).get(str(i), {})
+            if proofs:
+                partial_counts[i] = sum(1 for k in flatten(draft) if isinstance(proofs.get(k), dict)
+                                        and proofs[k].get('group') == i)
         returned = Counter(r['group'] for r in state.get('author_returns', []))
         frozen = state.get('blueprints', [])
         pending = state.get('pending_designs', {})
         for i, part in enumerate(parts, 1):
             groups.append(dict(group=i, turns=part['turns'], request=part.get('request',''),
-                               quotas=part.get('quotas', {}), saved=bool(doc) or i <= len(saved),
+                               quotas=part.get('quotas', {}), saved=i in present, blind=i in blind,
+                               blindTurns=part['turns'] if i in blind else partial_counts.get(i, 0),
+                               failure=progress['failed_groups'].get(str(i), ''),
                                locked=i <= len(frozen) or str(i) in pending, returns=returned[i]))
 
     analysis = {}
     separate = []
     preview = {}
+    origins = {}
     partial_error = ''
     try:
         if doc:
@@ -55,6 +70,9 @@ def batch_view(state):
             if list(rows) != list(mapping):
                 raise ValueError('分组题号与来源未能对齐')
             analysis = coverage(make_grid(draft), draft)
+            # A preview may contain groups 2 and 5 alone. The temporary merged
+            # session number must never replace the real group and local key.
+            origins = {k:dict(group=saved_ids[v['group']-1], local=v['local']) for k,v in mapping.items()}
             preview = rows
     except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
         # A merge failure must not hide the return reasons or make fragments editable.
@@ -63,7 +81,7 @@ def batch_view(state):
     if saved and partial_error:
         # Old drafts can disagree on the shared tool environment. Keep their
         # original session namespaces, permissions and coverage fully separate.
-        for number, part in enumerate(saved, 1):
+        for number, part in zip(saved_ids, saved, strict=True):
             try:
                 fragment = flatten(part)
                 grid = make_grid(part)
@@ -77,11 +95,12 @@ def batch_view(state):
     revisions = [dict(changes=rev.get('changes', []), linked=rev.get('linked', []),
                       reasons=rev.get('reasons', [])) for rev in state.get('revisions', [])]
     saved_turns = len(flatten(doc)) if doc else sum(len(flatten(part)) for part in saved)
-    return dict(analytics=analysis,
+    return dict(analytics=analysis, **progress,
+                blindSavedTurns=progress['blind_group_turns'] + sum(partial_counts.values()),
                 quotas=state.get('quotas') or (doc or {}).get('batch', {}).get('quotas', {}),
                 numbering=state.get('numbering', {}), groups=groups, savedTurns=saved_turns,
                 savedGroups=len(parts) if doc else len(saved), partial=bool(preview),
-                partialRows=preview, partialError=partial_error, separateGroups=separate,
+                partialRows=preview, partialNumbering=origins, partialError=partial_error, separateGroups=separate,
                 partialScope={k:PARENT.get(v.get('task'),'未定场景') for k,v in preview.items()},
                 revisions=revisions, revisionGroups=_linked(doc, state.get('eligible', []))
                 if state['status']=='reviewed' else [])

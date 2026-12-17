@@ -32,7 +32,7 @@ def settings(provider):
         if value not in tuple(map(str, range(1, 9))):
             raise ValueError(key + ' 应为 1 到 8')
         return int(value)
-    total = workers('BUMI_WORKERS', 3)
+    total = workers('BUMI_WORKERS', 8)
     return dict(workers=total,transport=native_transport.mode() if native else 'custom',
                 author_workers=min(total, workers('BUMI_AUTHOR_WORKERS', total)),
                 review_workers=min(total, workers('BUMI_REVIEW_WORKERS', total)),
@@ -70,7 +70,6 @@ class Window:
         self.roles = {'A':f['author_workers'],'B':f.get('review_workers',1)}
         self.active = {'A':0,'B':0}
         self.waiting = []
-        self.probe_reserved = False
         self.failed = None
         self.successes = 0
         self.limited = False
@@ -102,16 +101,9 @@ class Window:
         _write(self.store,self.job,'capacity',dict(effective=self.effective,reason=reason,limited=self.limited))
         self.cv.notify_all()
 
-    def reserve_probe(self,enabled):
-        with self.cv:
-            self.probe_reserved=enabled
-            self.cv.notify_all()
-
     def _can_run(self,ticket):
         if self.failed or sum(self.active.values())>=self.effective:
             return bool(self.failed)
-        if self.probe_reserved and ticket[1]=='A' and self.active['A']>=self.effective-1:
-            return False
         return next((t for t in self.waiting if self.active[t[1]]<self.roles[t[1]]),None)==ticket
 
     @contextmanager
@@ -126,8 +118,10 @@ class Window:
         code=None
         limited=0
         info=dict(id=track,role=role,key=key,group=group,cycle=state['cycle'],
-                  probe=bool(state.get('sample_probe')),cached=cached,
+                  probe=False,group_blind=role=='blind' and '_pipeline_group' in state,cached=cached,
                   input_chars=len(json.dumps(request,ensure_ascii=False,separators=(',',':'))))
+        if info['group_blind']:
+            info.update(group_ids=list(state['_pipeline_group']), batch_turns=len(request['data']))
         if role=='author' and isinstance(request['data'],dict) and 'group' in request['data']:
             info['attempt']=request['data'].get('rejection',{}).get('attempt',0)+1
         side='A' if role in ('author','repair') else 'B'
@@ -155,15 +149,10 @@ class Window:
         try:
             if not cached:
                 with self.cv:
-                    if info['probe']:
-                        self.waiting.insert(0,ticket)
-                    else:
-                        self.waiting.append(ticket)
+                    self.waiting.append(ticket)
                     self.cv.wait_for(lambda:self._can_run(ticket))
                     self.waiting.remove(ticket)
                     self.check()
-                    if info['probe']:
-                        self.probe_reserved=False
                     self.active[side]+=1
                     admitted=True
                     times['start']=time.monotonic()
@@ -173,7 +162,10 @@ class Window:
             ok=True
         except BaseException as exc:
             code=code or type(exc).__name__
-            self.stop(exc)
+            # The group coordinator drains independent work before pausing a
+            # recoverable request. A global failure still closes the whole window.
+            if '_pipeline_group' not in state or not isinstance(exc,(Unavailable,ValueError,OSError)):
+                self.stop(exc)
             raise
         finally:
             now=time.monotonic()

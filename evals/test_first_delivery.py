@@ -29,7 +29,7 @@ class Delivery(unittest.TestCase):
     def test_first_group_problem_is_detected_once_after_merge(self):
         p, s = self.batch()
         self.assertEqual(s['status'], 'reviewed')
-        self.assertEqual(s['reused'], {'blind':1,'review':0})
+        self.assertEqual(s['reused'], {'blind':2,'review':0})
         self.assertTrue(s['issues'])
         self.assertEqual(s['eligible'], [FIRST])
         for role in ('blind','review'):

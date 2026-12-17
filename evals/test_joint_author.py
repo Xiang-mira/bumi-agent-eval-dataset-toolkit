@@ -23,30 +23,25 @@ class JointAuthor(unittest.TestCase):
                    purpose='development', turns=turns, **kwargs)['id']
 
     def test_seven_groups_fifty_turns(self):
-        occupied=threading.Barrier(3,timeout=15)
-        lock=threading.Lock()
-        filled=threading.Event()
-        admitted=[]
+        parts = [dict(turns=n,quotas={'tasks':{'知识问答':n}}) for n in [5,5,10,8,10,6,6]]
+        self._parallel_fifty(7,parts=parts)
+
+    def test_auto_fifty_turns_fills_eight_slots_and_reuses_all_blinds(self):
+        self._parallel_fifty(8,quotas={'tasks':{'知识问答':50}})
+
+    def _parallel_fifty(self,groups,**plan):
+        occupied=threading.Barrier(groups,timeout=25)
+        ready=threading.Event()
         case=self
         class Library(Fixture):
-            probing=False
             def call(self, role, prompt, data):
-                if role=='blind' and not self.probing:
-                    self.probing=True
+                if role=='author':
                     occupied.wait()
-                    case.assertTrue(filled.wait(15),'首组质检阻塞了后续组出题')
-                if role=='author' and data['group']>1:
-                    # Synchronize by admission, not group number. OS scheduling may
-                    # dequeue group 4 before 2 and simulated responses can be instant.
-                    with lock:
-                        admitted.append(data['group'])
-                        order=len(admitted)
-                    if order<=2:
-                        occupied.wait()
-                    if order==1:
-                        case.assertTrue(filled.wait(15),'空位未补入下一组')
-                    elif order==3:
-                        filled.set()
+                    if data['group']!=groups:
+                        case.assertTrue(ready.wait(25),'等待中的第 1 组不应阻塞其他组盲审')
+                if role=='blind' and not ready.is_set():
+                    case.assertTrue(all(x['user'].startswith(f'第{groups}区') for x in data))
+                    ready.set()
                 result, receipt = super().call(role, prompt, data)
                 if role == 'author':
                     doc = batch(data['turns'])
@@ -63,24 +58,35 @@ class JointAuthor(unittest.TestCase):
                     receipt['output'] = digest(result)
                 return result,receipt
         provider = Library()
-        parts = [dict(turns=n,quotas={'tasks':{'知识问答':n}}) for n in [5,5,10,8,10,6,6]]
         native=Native(provider.author,provider.reviewer)
-        with patch.object(native,'call',provider.call),patch.dict(os.environ, BUMI_AUTHOR_WORKERS='3'):
-            key = self.begin(native,50,parts=parts)
+        with patch.object(native,'call',provider.call),patch.dict(os.environ, BUMI_WORKERS='8', BUMI_AUTHOR_WORKERS='8', BUMI_REVIEW_WORKERS='8', BUMI_ADAPTIVE='0'):
+            key = self.begin(native,50,**plan)
             result = Engine(self.store,native).run(key)
         self.assertEqual(result['status'],'passed',result.get('error',result['issues'][:2]))
         author = [data for role,data in provider.calls if role=='author']
-        self.assertEqual(len(author),7)
+        self.assertEqual(len(author),groups)
         self.assertEqual(provider.calls[0][0],'author')
-        self.assertEqual({x['group'] for x in author},set(range(1,8)))
-        self.assertTrue(all(x['previous']==author[1]['previous'] for x in author[1:]))
+        self.assertEqual({x['group'] for x in author},set(range(1,groups+1)))
+        self.assertTrue(all('previous' not in x and x['environment']==result['frozen']['shared_context'] for x in author))
+        self.assertEqual(result['blind_groups_done'],list(range(1,groups+1)))
+        self.assertEqual(result['blind_group_turns'],50)
+        from performance import records
+        events=records(self.store,key)
+        first_blind=next(e for e in events if e['kind']=='queue' and e['role']=='blind')
+        self.assertTrue(first_blind['group_blind'])
+        self.assertEqual(first_blind['group'],groups)
+        self.assertLess(events.index(first_blind),next(j for j,e in enumerate(events)
+                        if e['kind']=='request' and e['role']=='author' and e['group']==1))
+        self.assertLess(next(j for j,e in enumerate(events) if e['kind']=='milestone' and e['stage']=='sealed'),
+                        next(j for j,e in enumerate(events) if e['kind']=='queue' and e['role']=='review'))
         self.assertEqual(len(result['receipt_hashes']),self.store.audit_calls(key,result['receipt_hashes']))
         from performance import summary
         stats=summary(self.store,key)
         self.assertTrue(stats['ready'])
-        self.assertEqual(stats['peak'],3)
+        self.assertGreaterEqual(stats['peak'],groups)
+        self.assertLessEqual(stats['peak'],8)
         self.assertEqual(stats['checked'],50)
-        self.assertEqual(result['reused'],dict(blind=5,review=0))
+        self.assertEqual(result['reused'],dict(blind=50,review=0))
         for phase in ('blind','review'):
             self.assertEqual(sum(len(rows) for role,rows in provider.calls if role==phase),50)
         self.assertEqual(len(result['plans']),50)
@@ -88,7 +94,19 @@ class JointAuthor(unittest.TestCase):
         self.assertEqual(len(result['review']),50)
         for sent,group in zip(sorted(author,key=lambda x:x['group']),result['blueprints'],strict=True):
             self.assertEqual([x['ref'] for x in sent['slots']],[x['ref'] for x in group['plan']])
-        self.assertEqual(profile_job(self.store,key)['by_role'],dict(combined=7,blind=6,review=5))
+        profile=profile_job(self.store,key)
+        # The first 6 rows begin immediately. Only 5 more requests are needed
+        # to cover the remaining 44 independent sessions at limit 10.
+        self.assertEqual(profile['by_role'],dict(combined=groups,blind=6,review=5))
+        self.assertEqual(profile['separate_blind_requests_for_saved_rows'],groups)
+        self.assertGreater(profile['cross_group_blind_requests'],0)
+        self.assertEqual(sum(profile['blind_batch_sizes']),50)
+        self.assertLessEqual(max(profile['blind_batch_sizes']),10)
+        self.assertEqual(first_blind['batch_turns'],6)
+
+        if groups==8:
+            self.assertEqual([p['turns'] for p in result['frozen']['plan']],[7,7]+[6]*6)
+            return
 
         # Recheck only the changed item in a 50-session, no-finding control.
         import review_queue, initial_report, review_reuse

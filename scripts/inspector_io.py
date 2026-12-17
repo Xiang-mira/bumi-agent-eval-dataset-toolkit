@@ -111,11 +111,19 @@ def _grid(data):
 
 def _excel(raw, sheet, archives):
     # 即使上传方把扩展名改为 xlsx，也必须先通过压缩包安全检查。
+    old_layout = False
     for path, content in archives.unpack(raw):
         if path.suffix in ('.xml', '.rels'):
             xml = content.replace(b'\0', b'')
             if b'<!DOCTYPE' in xml or b'<!ENTITY' in xml:
                 raise ValueError('工作簿不能含 XML 实体或外部文档声明')
+            if str(path) == 'xl/worksheets/sheet1.xml':
+                # 旧首审包未写入标识。只匹配当时生成器的冻结窗格、保护和筛选设置，
+                # 再核对分页数和标题，避免把普通受保护的原题表或同名分页误当首审。
+                pane = xml.partition(b'<pane ')[2].partition(b'>')[0]
+                protection = xml.partition(b'<sheetProtection ')[2].partition(b'>')[0]
+                old_layout = (b'topLeftCell="C2"' in pane and b'state="frozen"' in pane
+                              and b'sheet="1"' in protection and b'autoFilter="0"' in protection)
     try:
         book = load_workbook(BytesIO(raw), read_only=True, data_only=False, keep_links=False)
         try:
@@ -129,7 +137,9 @@ def _excel(raw, sheet, archives):
             tab = options[0]
             # 一些生成器没有更新 dimension，不能因此漏掉末尾内容。
             tab.reset_dimensions()
-            return grid_rows(tab.iter_rows(values_only=True), excel=True, max_rows=MAX_ROWS)
+            initial = (book.properties.identifier == 'bumi-initial-report-v1' or
+                       (old_layout and len(book.worksheets) == 1 and tab.title in ('首审原稿', '首审原稿·待处理')))
+            return grid_rows(tab.iter_rows(values_only=True), excel=True, max_rows=MAX_ROWS), initial
         finally:
             book.close()
     except ValueError:
@@ -181,10 +191,21 @@ def _extract(rows):
     return bumi.extract(rows)
 
 
+def _initial_rows(report, rows):
+    # 二维 JSON 自身只有标准题头和题行。随附首审报告必须逐轮匹配。
+    return (bool(rows) and bool(report) and report.get('formal') is False
+            and isinstance(report.get('summary'), dict) and isinstance(report.get('manual_index'), list)
+            and isinstance(report.get('rows'), list) and len(report['rows']) == len(rows)
+            and all(isinstance(item, dict) and item.get('key') == key(row)
+                    and item.get('text') == row[5] and item.get('reply') == row[6]
+                    for item, (_, row) in zip(report['rows'], rows, strict=True)))
+
+
 def load_inputs(files: dict[str, bytes], sheet=None, *, capture=None) -> dict:
     """读取一次上传。配套主表与建集稿保留各自的原始值，绝不隐式对账。"""
     notes, parts, platforms, paths = [], {}, [], {}
     extras = []
+    initial_sheet = False
     archives = _Archives()
     for path, raw in _files(files, archives):
         if capture is not None:
@@ -194,7 +215,8 @@ def load_inputs(files: dict[str, bytes], sheet=None, *, capture=None) -> dict:
                 extras.append(str(path))
                 continue
             if path.suffix in ('.xlsx', '.xlsm'):
-                kind, value = 'sheet', _excel(raw, sheet, archives)
+                kind = 'sheet'
+                value, initial_sheet = _excel(raw, sheet, archives)
             elif path.suffix == '.json':
                 value = _json(raw)
                 if path.name in ('manifest.json', 'history.json', 'mapping.json', 'author-checklist.json', 'append-map.json'):
@@ -269,6 +291,8 @@ def load_inputs(files: dict[str, bytes], sheet=None, *, capture=None) -> dict:
         kind = 'report'
     else:
         raise ValueError('未找到可检查的主表、建集稿、平台文件或报告')
+    if doc is not None and (initial_sheet or _initial_rows(report, rows)):
+        doc.setdefault('quality_pending', {'kind': 'initial_report'})
     if report is not None:
         notes.append('导入的报告仅供回看，不代表本次检查结果。')
     return dict(kind=kind, doc=doc, rows=rows, report=report, platform=platform, notes=notes)

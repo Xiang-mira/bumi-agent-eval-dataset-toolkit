@@ -102,8 +102,136 @@ def record(s, role, keys, rows, answers, trace):
     for key,row,item in zip(keys,rows,answers,strict=True):
         proof = dict(trace, cycle=s['cycle'], scope=scope, input=digest(row), output=digest(item),
                      ref=item['ref'], stamp=item['stamp'])
-        proof['binding'] = digest([role,key,proof])
+        local = key
+        if '_pipeline_group' in s:
+            # The worker uses composite keys. Persist the original local ID and
+            # the actual author group separately, even for identical text.
+            group, local = key
+            if role != 'blind' or group not in s['_pipeline_group'] or key in records:
+                raise ValueError('盲审题号与送审组别不符')
+            proof['group'] = group
+        proof['binding'] = digest([role,local,proof])
         records[key] = proof
+
+
+def verify_results(store, s, *, initial=False):
+    """Match each active conclusion to its own receipt before report or release.
+
+    A single mixed request may cover multiple groups with identical local IDs.
+    A batch-wide set of outputs cannot detect swapped conclusions.
+    """
+    proofs = s.get('qa_proofs') or {}
+    keys = set(flatten(s['doc']))
+    scope = _scope(s)
+    required = {}
+    for role, results in (('blind', s['seals']), ('review', s['review'])):
+        records = proofs.get(role, {})
+        if not keys or set(records) != keys or set(results) != keys:
+            raise ValueError('逐轮质检凭据未覆盖所有题号')
+        for key, proof in records.items():
+            if not isinstance(proof, dict):
+                raise ValueError('逐轮质检凭据格式错误')
+            value = results[key]
+            if role == 'blind':
+                if proof.get('input') != value.get('input'):
+                    raise ValueError('盲审回执与封存输入不一致')
+                value = value.get('value')
+            call = proof.get('call')
+            cycle = proof.get('cycle')
+            body = {k:v for k,v in proof.items() if k != 'binding'}
+            if (not isinstance(value, dict) or not call or proof.get('scope') != scope
+                    or type(cycle) != int or not 0 <= cycle <= s['cycle']
+                    or proof.get('binding') != digest([role,key,body])
+                    or proof.get('output') != digest(value)
+                    or proof.get('ref') != value.get('ref') or proof.get('stamp') != value.get('stamp')
+                    or not proof.get('receipt') or proof['receipt'] != s['receipt_hashes'].get(call)):
+                raise ValueError(key + ' 的质检结论与逐轮回执不匹配')
+            if 'group' in proof:
+                loc = s.get('numbering', {}).get(key, {})
+                if (role != 'blind' or proof['group'] != loc.get('group')
+                        or proof.get('local') != loc.get('local') or loc.get('global_key') != key):
+                    raise ValueError('盲审回执与合并题号不一致')
+            original_role, answers = required.setdefault(call, (role, {}))
+            if original_role != role or not proof.get('ref') or proof['ref'] in answers:
+                raise ValueError('逐轮回执角色错误或重复引用')
+            answers[proof['ref']] = proof['output']
+    designs = {}
+    with store.connect() as db:
+        for call, raw, meta in db.execute('SELECT key,result,receipt FROM calls WHERE job=?', (s['id'],)):
+            receipt = json.loads(meta)
+            if not isinstance(receipt, dict) or digest(receipt) != s['receipt_hashes'].get(call):
+                raise ValueError('质检回执缺失或与原记录不一致')
+            if initial:
+                role = receipt.get('role')
+                model = s['frozen']['author' if role == 'author' else 'reviewer']
+                if role not in ('author', 'blind', 'review') or receipt.get('model') != model:
+                    raise ValueError('首审回执角色或模型不匹配')
+            if call not in required:
+                if s['mode'] == 'create' and receipt.get('role') == 'author':
+                    result = json.loads(raw)
+                    if (isinstance(result, dict) and isinstance(result.get('blueprint'), list)
+                            and receipt.get('model') == s['frozen']['author']):
+                        designs[digest(result)] = result['blueprint']
+                continue
+            role, expected = required.pop(call)
+            result = json.loads(raw)
+            if (receipt.get('model') != s['frozen']['reviewer'] or receipt.get('role') != role
+                    or receipt.get('status') != 'completed' or receipt.get('output') != digest(result)
+                    or not isinstance(result, dict) or not isinstance(result.get('items'), list)):
+                raise ValueError('独立质检回执角色、模型或输出与原始记录不符')
+            actual = {item.get('ref'):digest(item) for item in result['items'] if isinstance(item, dict)}
+            # An earlier response may contain additional rows that were later rechecked.
+            if len(actual) != len(result['items']) or not expected.items() <= actual.items():
+                raise ValueError('逐题结论未出现在对应的质检回执中')
+    if required:
+        raise ValueError('逐题质检回执缺失')
+    if s['mode'] == 'create':
+        _verify_designs(s, designs)
+
+
+def _verify_designs(s, designs):
+    # Model output can be unordered. Recover the original slot order before
+    # comparing to the frozen plan, so two legitimate designs cannot trade IDs.
+    plan = s['frozen']['plan']
+    if len(plan) != len(s['blueprints']):
+        raise ValueError('考点与冻结计划的组数不一致')
+    ordered_briefs = []
+    for i, (part, group) in enumerate(zip(plan, s['blueprints'], strict=True), 1):
+        brief = contracts.brief(s, part, i)
+        rows = contracts.bind([dict(slot=n+1) for n in range(part['turns'])],
+                              [s['id'], 0, digest(brief)], 'author')
+        source = designs.get(group['receipt'])
+        if not source or group['brief'] != brief or contracts.order(rows, source) != group['plan']:
+            raise ValueError('考点与原交稿回执或题号顺序不一致')
+        ordered_briefs.extend([brief] * len(rows))
+    if s['briefs'] != dict(zip(flatten(s['doc']), ordered_briefs, strict=True)):
+        raise ValueError('原始分组委托与题号顺序不一致')
+
+
+def bind_groups(s, parts):
+    """Rebind locally sealed answers only through the verified session/turn mapping."""
+    groups = s.get('group_blind', {})
+    if not groups:
+        return
+    index = {(item['group'], item['local']): key for key,item in s['numbering'].items()}
+    mapped = {}
+    scope = _scope(s)
+    for i, doc in enumerate(parts, 1):
+        saved = groups.get(str(i), {})
+        proofs = saved.get('proofs', {})
+        if saved.get('source') != digest(doc) or set(proofs) != set(flatten(doc)):
+            raise Unavailable('分组盲审与保存的题稿不匹配')
+        for local, proof in proofs.items():
+            key = index.get((i,local))
+            body = {k:v for k,v in proof.items() if k != 'binding'}
+            if (not key or key in mapped or proof.get('group') != i or proof.get('scope') != scope
+                    or proof.get('cycle') != 0 or proof.get('binding') != digest(['blind',local,body])):
+                raise Unavailable('分组盲审凭据与题号或摘要不符')
+            body['local'] = local
+            mapped[key] = dict(body, binding=digest(['blind',key,body]))
+    if set(mapped) != set(s['numbering']) or len({(p['call'],p['ref']) for p in mapped.values()}) != len(mapped):
+        raise Unavailable('分组盲审结论重复或未完整映射')
+    s['early_blind'] = mapped
 
 
 def retain(s, edited, changed):
@@ -150,7 +278,7 @@ def reusable(store, s, role, rows, *, opener=False):
     if opener:
         if role!='blind' or s['cycle'] or s['mode']!='create' or s.get('revisions') or s.get('flags') or s.get('decisions'):
             return {}
-        proofs=s.get('probe_proofs',{}).get(role,{})
+        proofs=s.get('early_blind',{})
     else:
         if not s['cycle'] or not s.get('qa_prior'):
             return {}
@@ -162,6 +290,10 @@ def reusable(store, s, role, rows, *, opener=False):
     for key,p in proofs.items():
         if p.get('binding') != digest([role,key,{k:v for k,v in p.items() if k!='binding'}]):
             raise Unavailable('逐题复用凭据与题号或摘要不符')
+        if opener:
+            location = s.get('numbering',{}).get(key,{})
+            if (location.get('group'),location.get('local'),location.get('global_key')) != (p['group'],p['local'],key):
+                raise Unavailable('分组盲审与合并题号不符')
         if (key not in rows or p['scope'] != scope or p['input'] != digest(rows[key])
                 or (p['cycle'] != 0 if opener else p['cycle'] >= s['cycle'])):
             continue

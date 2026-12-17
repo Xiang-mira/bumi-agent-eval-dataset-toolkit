@@ -264,12 +264,17 @@ def download(store, k, revision, kind, repo):
     from inspector_work import as_zip
     if kind not in ('work', 'formal'):
         raise ValueError('未知交付格式')
+    if kind == 'formal' and not repo:
+        raise ValueError('正式平台包需要评测平台副本，无法进行离线导入和对账')
     with store.executing(k), TemporaryDirectory() as tmp:
         state = _load(store, k, revision)
         folder = Path(tmp) / 'export'
         deliver(store, k, folder, repo if kind == 'formal' else None, verified=True)
         if kind == 'formal':
-            content = as_zip(folder / '正式交付')
+            release = folder / '正式交付'
+            if not (release / 'manifest.json').is_file():
+                raise ValueError('平台包未完成离线导入和对账，无法下载')
+            content = as_zip(release)
         else:
             data = BytesIO()
             with ZipFile(data, 'w', ZIP_DEFLATED) as archive:

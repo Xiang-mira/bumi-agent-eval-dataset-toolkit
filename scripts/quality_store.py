@@ -75,12 +75,12 @@ class Store:
                 raise ValueError('本批次已有任务在执行') from None
             yield
 
-    def audit_calls(self,k,expected=None):
+    def audit_calls(self,k,expected=None,*,recovering=False):
         with self.connect() as db:
-            return self._audit_calls(db,k,expected)
+            return self._audit_calls(db,k,expected,recovering=recovering)
 
     @staticmethod
-    def _audit_calls(db,k,expected=None):
+    def _audit_calls(db,k,expected=None,*,recovering=False):
         sessions=set()
         recorded={}
         for call,raw,result in db.execute('SELECT key,receipt,result FROM calls WHERE job=?',(k,)):
@@ -91,8 +91,11 @@ class Store:
                 raise ValueError('任务收据损坏或会话重复')
             sessions.add(r['thread'])
             recorded[call]=digest(r)
-        if expected is not None and (not expected or recorded!=expected):
-            raise ValueError('模型回执与本次作业的完整记录不符，暂停交付')
+        # A crash can leave verified calls ahead of the last job checkpoint.
+        # Recovery tolerates extras only. Publication always requires exact equality.
+        if expected is not None and (not expected or not expected.items() <= recorded.items()
+                                     or (not recovering and len(recorded)!=len(expected))):
+            raise ValueError('模型回执与本次作业的完整记录不符，暂停处理')
         return len(sessions)
 
     def progress(self,k,stage,done,total):

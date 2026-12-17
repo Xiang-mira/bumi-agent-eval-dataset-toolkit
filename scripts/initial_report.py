@@ -14,39 +14,19 @@ from openpyxl.comments import Comment
 
 import contracts
 import evidence
+import review_reuse
 import qa_contract as qa
 from dataset_io import HEAD, make_grid, main_table, read_grid, save, workbook
 from review_state import digest, flatten, signature
 
 FILES = ('draft.json', 'dataset.json', 'dataset.xlsx', 'report.md', 'report.json')
+WORKBOOK_ID = 'bumi-initial-report-v1'
 
 
 def _check_receipts(store, state):
     """Bind the accepted designs and both sets of conclusions to their original responses."""
-    key, frozen = state['id'], state['frozen']
-    store.audit_calls(key, state.get('receipt_hashes') or {})
-    records = {'blind': Counter(), 'review': Counter()}
-    designs = {}
-    with store.connect() as db:
-        for raw, receipt in db.execute('SELECT result,receipt FROM calls WHERE job=?', (key,)):
-            result, proof = json.loads(raw), json.loads(receipt)
-            role = proof['role']
-            model = frozen['author'] if role == 'author' else frozen['reviewer']
-            if role not in ('author', 'blind', 'review') or proof['model'] != model:
-                raise ValueError('首审回执角色或模型不匹配')
-            if role == 'author':
-                if isinstance(result, dict) and isinstance(result.get('blueprint'), list):
-                    designs[proof['output']] = result['blueprint']
-            else:
-                records[role].update(digest(item) for item in result['items'])
-    for group in state['blueprints']:
-        source = designs.get(group['receipt'])
-        if not source or Counter(map(digest, source)) != Counter(map(digest, group['plan'])):
-            raise ValueError('考点与原交稿回执不一致')
-    for role, items in [('blind', (s['value'] for s in state['seals'].values())),
-                        ('review', state['review'].values())]:
-        if Counter(map(digest, items)) - records[role]:
-            raise ValueError('首审结论缺少对应的逐轮回执')
+    store.audit_calls(state['id'], state.get('receipt_hashes') or {})
+    review_reuse.verify_results(store, state, initial=True)
 
 
 def _inspect(store, state):
@@ -194,6 +174,7 @@ def _package(state, grid, rows, summary):
         workbook(sheet, grid)
         book = load_workbook(sheet)
         try:
+            book.properties.identifier = WORKBOOK_ID
             tab = book.active
             tab.title = '首审原稿·待处理' if state['issues'] else '首审原稿'
             for n, row in enumerate(rows, 2):
@@ -236,7 +217,8 @@ def _verify_archive(raw, marker, original, grid, report):
             table = json.loads(archive.read('dataset.json'))
             book = load_workbook(BytesIO(archive.read('dataset.xlsx')), keep_links=False)
             try:
-                if (not book.active.protection.sheet or table != [HEAD]+[r for _,r in grid] or
+                if (book.properties.identifier != WORKBOOK_ID or not book.active.protection.sheet
+                        or table != [HEAD]+[r for _,r in grid] or
                         [[v if v is not None else '' for v in row] for row in book.active.values] != table):
                     raise ValueError('归档主表与原稿不一致')
             finally:

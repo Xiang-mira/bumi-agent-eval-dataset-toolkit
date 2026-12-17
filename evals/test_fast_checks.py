@@ -7,9 +7,9 @@ import threading
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
-from fast_checks import canonical_draft, check_plan, pack, run_groups
+from fast_checks import canonical_draft, check_plan, group_plan, group_progress, pack, profile_job, run_groups
 from evidence import blind_groups
-from test_dual import Fixture, Store, Engine, job, read_json, ROOT
+from test_dual import Fixture, Store, Engine, digest, job, read_json, ROOT
 from tempfile import TemporaryDirectory
 
 
@@ -47,6 +47,48 @@ class FastChecks(unittest.TestCase):
             check_plan([dict(turns=2, quotas={'difficulty':{'高':2}})], 2, {'difficulty':{'高':1}})
         with self.assertRaises(ValueError):
             check_plan([dict(turns=2,request='batch.tools=["list_reminders"]')],2,None)
+
+    def test_group_progress_distinguishes_legacy_and_frozen_plans(self):
+        legacy = dict(mode='create',target=21,limit=10,draft_groups=[{}],
+                      first_check=dict(stage='blind'),status='author_rejected',
+                      author_returns=[dict(group=2, errors=['退回'])])
+        self.assertEqual([g['turns'] for g in group_plan(legacy)], [5,10,6])
+        self.assertEqual(group_progress(legacy),dict(draft_group_ids=[1],failed_groups={'2':'退回'},
+                                                     blind_groups_done=[1],blind_group_turns=5))
+        state = dict(mode='create',target=21,limit=10,frozen=dict(plan=[dict(turns=v) for v in (8,7,6)]),
+                     doc={'cases':[{}]},blind_groups_done=[1,2,3])
+        self.assertEqual(group_progress(state),dict(draft_group_ids=[1,2,3],failed_groups={},
+                                                    blind_groups_done=[1,2,3],blind_group_turns=21))
+        state.update(doc=None,draft_group_ids=[2,3],draft_groups=[{},{}],failed_groups={'1':'退回'},
+                     group_blind={'2':dict(proofs=dict.fromkeys(range(7))), '3':dict(proofs={})})
+        self.assertEqual(group_progress(state),dict(draft_group_ids=[2,3],failed_groups={'1':'退回'},
+                                                    blind_groups_done=[2],blind_group_turns=7))
+
+    def test_old_blind_receipts_retain_sizes_without_cross_group_metadata(self):
+        with TemporaryDirectory() as tmp:
+            store = Store(tmp,'offline')
+            state = job(store,'offline',Fixture(),mode='create',turns=3,request='按组生成',
+                        parts=[dict(turns=1),dict(turns=2)])
+            key = state['id']
+            # Incompatible drafts still have individually valid blind layouts.
+            one = read_json(ROOT/'assets/reminder-draft.json')
+            two = deepcopy(one)
+            two['batch'].update(identity='another',sessions=2,turns=2)
+            two['cases'].append(dict(sample_id='Session-002',turns=[dict(text='第二个会话')]))
+            state.update(draft_group_ids=[1,2],draft_groups=[one,two])
+            store.save(state,'保留分组')
+            for name,count in [('second',2),('first',1)]:
+                raw = dict(items=[{} for _ in range(count)])
+                receipt = dict(role='blind',status='completed',thread=name,output=digest(raw))
+                store.remember(key,name,raw,receipt)
+            result = profile_job(store,key)
+            self.assertTrue(result['merge_error'])
+            self.assertEqual(result['blind_batch_sizes'],[2,1])
+            self.assertEqual(result['by_role'],{'blind':2})
+            self.assertEqual(result['cross_group_blind_requests'],0)
+            self.assertEqual(result['estimated_blind_groups_for_saved_rows'],[1,2])
+            self.assertEqual(result['separate_blind_requests_for_saved_rows'],2)
+            self.assertEqual(result['model_requests_sent'],0)
 
     def test_blind_batches_are_minimal_and_keep_related_rows_separate(self):
         for sizes in itertools.product(range(1,5), repeat=4):

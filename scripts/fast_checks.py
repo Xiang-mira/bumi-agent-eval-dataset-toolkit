@@ -134,13 +134,14 @@ def canonical_draft(raw):
     return doc, dict(counts)
 
 
-def check_plan(parts, total, quotas, *, request='', limit=10):
+def check_plan(parts, total, quotas, *, request='', limit=10, workers=1):
     """Validate independent groups and return a copy of the declared batch inventory."""
     import batch_plan
     if type(total) is not int or total < 1:
         raise ValueError('轮数必须为正整数')
-    plan = batch_plan.plan(total, limit, parts)
+    plan = batch_plan.plan(total, limit, parts, workers=workers, quotas=quotas)
     scope = batch_plan.declared_tools(plan, request)
+    shared = batch_plan.shared_context(plan, request, scope)
     allowed = dict(scenes=set(PARENT.values()), tasks=set(PARENT), difficulty=set(LEVELS),
                    context=set(CTX), dimensions=set(DIM.values()), tools=set(TOOLS))
     memory = ('scenes', '个性化记忆')
@@ -194,7 +195,16 @@ def check_plan(parts, total, quotas, *, request='', limit=10):
             constrain(('scenes',scene),sum(result[k][0] for k in tasks),sum(result[k][1] for k in tasks))
         # A memory task needs a preceding source inside its own group, whether
         # that source is in the same session or in a previous complete session.
-        low = max(result[memory][0], result[memory_dim][0], sum(result[k][0] for k in contexts))
+        if shared.get('memory') is False:
+            if result[contexts[1]][0]:
+                raise ValueError(f'{group} 已明确关闭记忆，不能要求跨会话记忆配额')
+            result[contexts[1]] = (0,0)
+        # Every turn needs at least one scoring dimension, even if several
+        # dimensions may share it. Only a memory turn can cover a shortfall.
+        ordinary = sum(result['dimensions',label][1] for label in allowed['dimensions']
+                       if label != memory_dim[1])
+        low = max(n-ordinary, result[memory][0], result[memory_dim][0],
+                  sum(result[k][0] for k in contexts))
         if low >= n:
             raise ValueError(f'{group} 缺少记忆来源轮，请在组内先安排非记忆任务提供事实')
         constrain(memory,low,min(n-1,result[memory_dim][1],sum(result[k][1] for k in contexts)))
@@ -276,6 +286,55 @@ def run_groups(groups, worker, workers):
             yield from results
 
 
+def group_plan(state):
+    """Use the stored layout, even if a later release changes its default sizes."""
+    if state.get('mode') != 'create':
+        return []
+    frozen = state.get('frozen', {}).get('plan')
+    if frozen is not None:
+        return frozen
+    if state.get('parts') is not None:
+        return state['parts']
+    if 'draft_group_ids' in state:
+        import batch_plan
+        return batch_plan.plan(state['target'], state['limit'], None,
+                               workers=state.get('frozen', {}).get('author_workers', 1),
+                               quotas=state.get('quotas'))
+    # Older automatic jobs had a five-turn starter followed by limit-sized groups.
+    total, limit = state['target'], state['limit']
+    first = min(total, limit, 5)
+    return [dict(turns=first)] + [dict(turns=min(limit, total-i)) for i in range(first, total, limit)]
+
+
+def group_progress(state):
+    """Group numbers are frozen plan indices. A saved draft or early blind pass is not full QA."""
+    plan = group_plan(state)
+    drafts = state.get('draft_groups', [])
+    if state.get('doc'):
+        saved = list(range(1, len(plan)+1))
+    else:
+        saved = list(state.get('draft_group_ids', range(1, len(drafts)+1)))
+    failed = dict(state.get('failed_groups', {}))
+    if state.get('status') == 'author_rejected' and 'failed_groups' not in state:
+        for note in state.get('author_returns', []):
+            if note['group'] not in saved:
+                failed[str(note['group'])] = '、'.join(note.get('errors', []))
+    blind = state.get('group_blind', {})
+    done = set(state.get('blind_groups_done', map(int, blind)))
+    if 'blind_groups_done' not in state and (state.get('first_check') or {}).get('stage') == 'blind':
+        done.add(1)
+    counts = {}
+    for i in saved:
+        if i not in done or not 1 <= i <= len(plan) or str(i) in failed:
+            continue
+        size = plan[i-1]['turns']
+        if 'group_blind' in state and len(blind.get(str(i), {}).get('proofs', {})) != size:
+            continue
+        counts[i] = size
+    return dict(draft_group_ids=saved, failed_groups=failed, blind_groups_done=sorted(counts),
+                blind_group_turns=sum(counts.values()))
+
+
 def profile_job(store, job):
     """Summarize stored receipts only. Do not infer a model verdict from local checks."""
     import batch_plan
@@ -284,10 +343,15 @@ def profile_job(store, job):
     store.audit_calls(job)
     state = store.get(job)
     calls = Counter()
+    blind_sizes = {}
     with store.connect() as db:
-        for receipt, result in db.execute('SELECT receipt,result FROM calls WHERE job=?', (job,)):
+        for key, receipt, result in db.execute('SELECT key,receipt,result FROM calls WHERE job=? ORDER BY rowid', (job,)):
             role = json.loads(receipt)['role']
-            if role == 'author':
+            if role == 'blind':
+                payload = json.loads(result)
+                items = payload.get('items') if isinstance(payload,dict) else None
+                blind_sizes[key] = len(items) if isinstance(items,list) else None
+            elif role == 'author':
                 payload = json.loads(result)
                 role = ('unknown_author' if not isinstance(payload,dict) else
                         'combined' if 'blueprint' in payload and 'draft' in payload else
@@ -295,6 +359,14 @@ def profile_job(store, job):
                         'draft' if 'draft' in payload or 'patches' in payload else
                         'design' if 'items' in payload or 'blueprint' in payload else 'unknown_author')
             calls[role] += 1
+        # A cache hit, a failed attempt or a duplicate event cannot add a batch.
+        # Older receipts still give exact batch sizes even without group telemetry.
+        cross_group = set()
+        for raw, in db.execute("SELECT data FROM perf WHERE job=? AND kind='request'", (job,)):
+            event = json.loads(raw)
+            if (event.get('group_blind') and event.get('issued') and event.get('ok')
+                    and event.get('key') in blind_sizes and len(set(event.get('group_ids') or [])) > 1):
+                cross_group.add(event['key'])
     doc = state.get('doc')
     conflict = None
     if not doc and state.get('draft_groups'):
@@ -302,15 +374,29 @@ def profile_job(store, job):
             doc = batch_plan.merge(state['draft_groups'])
         except ValueError as error:
             conflict = str(error)
-    sizes = []
-    if doc:
-        sizes = [len(g) for g in evidence.blind_groups(doc, state.get('visible'), state['limit'])]
-    saved = sum(sizes) if doc else sum(1 for d in state.get('draft_groups', []) for _ in iter_turns(d))
+    # This baseline treats each author group separately, regardless of how
+    # the running scheduler combined ready rows. Never report it as actual I/O.
+    drafts = [doc] if doc else []
+    if (len(group_plan(state)) > 1 and not state.get('cycle')
+            and not state.get('visible') and state['purpose'] != 'holdout'):
+        if not state.get('doc'):
+            drafts = state.get('draft_groups', [])
+        elif state.get('numbering'):
+            grouped = {}
+            for case in doc['cases']:
+                number = state['numbering'][case['sample_id']+'/T01']['group']
+                grouped.setdefault(number, []).append(case)
+            drafts = [dict(batch=doc['batch'],cases=cases) for cases in grouped.values()]
+    sizes = [len(g) for d in drafts for g in evidence.blind_groups(d, state.get('visible'), state['limit'])]
+    saved = sum(1 for d in ([doc] if doc else state.get('draft_groups', [])) for _ in iter_turns(d))
     return dict(job=job, status=state['status'], target=state['target'], saved=saved,
+                **group_progress(state),
                 author_workers=state['frozen'].get('author_workers',1),
                 reused_rows=state.get('reused',{}),local_previews=len(state.get('local_previews',[])),
                 merge_error=conflict,
                 completed_calls=sum(calls.values()), by_role=dict(calls),
                 returns=len(state.get('author_returns', [])),
                 local_fixes=len(state.get('normalizations', [])),
+                blind_batch_sizes=list(blind_sizes.values()), cross_group_blind_requests=len(cross_group),
+                separate_blind_requests_for_saved_rows=len(sizes),
                 estimated_blind_groups_for_saved_rows=sizes, model_requests_sent=0)

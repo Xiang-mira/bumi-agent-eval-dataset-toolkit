@@ -45,9 +45,13 @@ class Recheck(unittest.TestCase):
 
     def test_blind_opener_and_exact_recheck(self):
         s=self.start()
-        self.assertEqual(s['first_check']['stage'],'blind')
-        self.assertEqual(s['reused'],dict(blind=1,review=0))
-        self.assertEqual([r for r,d in self.p.calls],['author','blind','author','blind','review'])
+        self.assertEqual(s['blind_groups_done'],[1,2])
+        self.assertEqual(s['blind_group_turns'],2)
+        self.assertEqual(s['reused'],dict(blind=2,review=0))
+        roles=[r for r,d in self.p.calls]
+        self.assertCountEqual([role for role in roles if role!='blind'],['author','author','review'])
+        self.assertEqual(sum(len(d) for r,d in self.p.calls if r=='blind'),2)
+        self.assertEqual((roles[0],roles[-1]),('author','review'))
         self.assertEqual(len(self.p.calls[-1][1]),2)
         old=initial_report.download(self.store,s)
         n=len(self.p.calls)
@@ -63,11 +67,11 @@ class Recheck(unittest.TestCase):
         self.assertEqual(after['seals'],s['seals'])
         self.assertEqual(initial_report.download(self.store,after),old)
         evidence.verify_seals(after)
-        self.assertEqual(self.store.audit_calls(s['id'],after['receipt_hashes']),6)
+        self.assertEqual(self.store.audit_calls(s['id'],after['receipt_hashes']),n+1)
         self.assertEqual(contracts.version(after),after['checkedVersion'])
         perf=performance.summary(self.store,s['id'])
-        self.assertEqual(perf['first_pass']['calls'],5)
-        self.assertEqual(perf['calls'],6)
+        self.assertEqual(perf['first_pass']['calls'],n)
+        self.assertEqual(perf['calls'],n+1)
 
     def test_pause_after_reuse_never_promotes_an_incomplete_review(self):
         s=self.start()
@@ -81,7 +85,7 @@ class Recheck(unittest.TestCase):
         done=Engine(self.store,self.p).run(self.key)
         self.assertEqual(done['reused'],dict(blind=2,review=1))
         self.assertEqual(done['status'],'passed')
-        self.assertEqual(sum(r=='blind' for r,d in self.p.calls),2)
+        self.assertEqual(sum(len(d) for r,d in self.p.calls if r=='blind'),2)
         self.assertNotIn('qa_prior',done)
 
     def test_mismatched_proof_or_receipt_never_silently_reused(self):

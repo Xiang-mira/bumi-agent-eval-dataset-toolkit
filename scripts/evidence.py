@@ -82,8 +82,8 @@ def components(doc):
             first=i+1
 
 
-def blind_groups(doc, visible=None, limit=16, *, skip=()):
-    """One prompt per independent group at a time. No free-form batch metadata."""
+def blind_components(doc, visible=None, *, skip=()):
+    """Expose dependency boundaries without exposing any author metadata."""
     visible = visible or {}
     contract = tool_contract()
     cfg=doc['batch']
@@ -118,7 +118,12 @@ def blind_groups(doc, visible=None, limit=16, *, skip=()):
                 if key not in skip:
                     block.append((key,item))
                 prior.append(t['text'])
-    yield from pack(groups, limit)
+    return groups
+
+
+def blind_groups(doc, visible=None, limit=16, *, skip=()):
+    """One prompt per independent group at a time. No free-form batch metadata."""
+    yield from pack(blind_components(doc, visible, skip=skip), limit)
 
 
 def verify_seals(state, views=None):

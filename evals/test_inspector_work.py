@@ -57,6 +57,24 @@ class InspectorWork(unittest.TestCase):
             self.assertTrue(restored.quality_pending)
             self.assertFalse(restored.snapshot()['ready'])
 
+    def test_demo_order_cannot_be_opened_as_a_production_draft(self):
+        name, raw = self.work.attachment({'action':'handoff'})
+        restored = Work()
+        restored.load({name:raw})
+        self.assertTrue(restored.quality_pending)
+        self.assertFalse(restored.snapshot()['canEdit'])
+        self.load()
+        with self.assertRaisesRegex(ValueError, '演示'):
+            self.work.change(incoming(**{name:raw}))
+
+    def test_turn_edit_rejects_ambiguous_indices_before_preview(self):
+        self.load()
+        for field in ('ci', 'ti'):
+            for value in (-1, True, 0.0, '0', 500):
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError,'有效'):
+                    self.work.change(dict(self.turn(), **{field:value}))
+        self.assertEqual(self.work.doc, self.good)
+
     def load(self, doc=None):
         self.work.load({'draft.json': encode(self.good if doc is None else doc)})
 

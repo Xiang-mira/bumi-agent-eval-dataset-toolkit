@@ -6,6 +6,7 @@ import re
 import contracts
 import evidence
 import lessons
+import review_reuse
 import qa_contract as qa
 from review_state import blockers, digest, flatten, reason_valid
 
@@ -42,14 +43,14 @@ def effective(s, plans):
 
 def verify(s, store=None):
     """Check the effective plans and, before release, the exact persisted model outputs."""
-    if not s.get('design_history'):
+    if s['mode'] != 'create':
         return
     original = [p for group in s['blueprints'] for p in group['plan']]
     if effective(s, dict(zip(flatten(s['doc']), original, strict=True))) != s['plans']:
         raise ValueError('当前考点与核准说明不一致')
     if store is None:
         return
-    for event in s['design_history']:
+    for event in s.get('design_history', []):
         if event['status'] != 'approved':
             continue
         actual = Counter()
@@ -114,7 +115,7 @@ def _proposal(engine, s, event, row):
         data['numbering'] = row['numbering']
     data, = contracts.bind([data], [s['id'], s['cycle'], key], 'author')
     request = dict(role='author', instructions=AUTHOR, data=data)
-    call = digest([s['id'], s['cycle'], False, s['frozen'], request])
+    call = engine.request_key(s, request)
     if 'design_pending' in s:
         if s['design_pending'] != dict(key=key, call=call):
             raise ValueError('考点重建请求与暂停前不一致')
@@ -136,6 +137,7 @@ def _proposal(engine, s, event, row):
 def _check(engine, s, event, views):
     key = event['key']
     candidate = deepcopy(s)
+    candidate['qa_proofs'] = {}
     candidate['plans'][key] = dict(candidate['plans'][key], claim=event['after'])
     _, _, make_input = engine.review_materials(candidate, candidate['static'])
     delta = {k: event[k] for k in ('key', 'before', 'after')}
@@ -159,6 +161,11 @@ def _check(engine, s, event, views):
                     return False
         except (KeyError, TypeError, ValueError, IndexError, AttributeError):
             return False
+        trace = {name:event['receipts'][-1][name] for name in ('call', 'receipt')}
+        review_reuse.record(candidate, 'review', group, items, answers, trace)
+    # Keep original proofs on failure. Publish replacements only after all
+    # dependent rows have passed the independent check.
+    s['qa_proofs']['review'].update(candidate['qa_proofs']['review'])
     return True
 
 

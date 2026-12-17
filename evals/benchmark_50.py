@@ -75,7 +75,18 @@ def measure(store, key, out):
               '共享并发上限8路': stats['limit']==8 and 0<stats['peak']<=8,
               '首审交付不超过600秒': bool(stats.get('within_10m')),
               '未自动修订': not any(r['role']=='repair' for r in requests)}
+    # Use the same verified progress as profile, even if the batch never merged.
+    # A group may require several independent blind requests, or reuse receipts.
+    report_s = stats['milestones'].get('report')
     stats.update(job=key, status=state['status'], saved=profile['saved'], by_role=profile['by_role'],
+                 draft_group_ids=profile['draft_group_ids'], failed_groups=profile['failed_groups'],
+                 blind_groups_done=profile['blind_groups_done'], blind_group_turns=profile['blind_group_turns'],
+                 group_blind_requests=sum(bool(r.get('group_blind')) for r in requests),
+                 blind_batch_sizes=profile['blind_batch_sizes'],
+                 cross_group_blind_requests=profile['cross_group_blind_requests'],
+                 separate_blind_requests_for_saved_rows=profile['separate_blind_requests_for_saved_rows'],
+                 merge_error=profile['merge_error'],
+                 within_8m=None if not valid or report_s is None else 0 <= report_s <= 480,
                  scenes=dict(scenes), returns=profile['returns'], sealed=len(state['seals']),
                  failure=failure, failed_checks=[k for k,v in checks.items() if not v],
                  report_verified=valid, batch_passed=valid and state['status']=='passed',
@@ -95,7 +106,7 @@ def run(spec, cfg, out, execute=False, *, probe=None, resume=False):
             or spec.get('quotas',{}).get('scenes')!=QUOTAS
             or set(spec)-{'mode','turns','parts','limit','request','quotas','tool_contract'}):
         raise ValueError('需要五类场景各 10 轮、七组、50 轮的新建计划')
-    dual.check_plan(spec['parts'], 50, spec['quotas'], request=spec['request'])
+    dual.check_plan(spec['parts'], 50, spec['quotas'], request=spec['request'], limit=10, workers=8)
     provider = launch.Native(cfg['author'], cfg['reviewer'], cfg['timeout'])
     fixed = dict(spec=digest(spec), author=provider.author, reviewer=provider.reviewer,
                  timeout=provider.timeout, protocol=dual.protocol(), transport=native_transport.mode(),

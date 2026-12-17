@@ -75,6 +75,47 @@ class Unavailable(RuntimeError):
         self.code = code
 
 
+class InvalidPayload(Unavailable):
+    """A completed response was not a single valid JSON object."""
+
+    def __init__(self):
+        super().__init__('模型返回的 JSON 对象无效或不完整', code='invalid_output')
+
+
+def parse_output(text):
+    """Reject truncated fences, duplicate keys, non-finite numbers and lone surrogates."""
+    try:
+        if not isinstance(text, str):
+            raise ValueError
+        body = text.strip()
+        if body.startswith('```'):
+            first, sep, rest = body.partition('\n')
+            if not sep or first.strip().lower() not in ('```', '```json') or not rest.endswith('```'):
+                raise ValueError
+            body = rest[:-3].strip()
+        result = json.loads(body, object_pairs_hook=pairs)
+        if not isinstance(result, dict):
+            raise ValueError
+        return result, digest(result)
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        raise InvalidPayload() from None
+
+
+def catalog_page(page, models, seen):
+    """Read one model/list page. A repeated cursor cannot make forward progress."""
+    rows = page.get('data') if isinstance(page,dict) else None
+    if not isinstance(rows,list) or any(not isinstance(item,dict) or
+            not isinstance(item.get('model'),str) or not item['model'] for item in rows):
+        raise Unavailable('原生型号清单格式异常',code='protocol')
+    models.update(item['model'] for item in rows)
+    cursor = page.get('nextCursor')
+    if cursor not in (None,''):
+        if not isinstance(cursor,str) or cursor in seen:
+            raise Unavailable('原生型号清单分页无效',code='protocol')
+        seen.add(cursor)
+    return cursor
+
+
 def guard_models(author, reviewer):
     if not all(isinstance(m, str) and m.strip() == m and m for m in (author, reviewer)):
         raise Unavailable('请明确指定两个原生型号')
@@ -147,7 +188,12 @@ class Native:
         def read():
             try:
                 for line in proc.stdout:
-                    events.put(json.loads(line))
+                    message = json.loads(line)
+                    if not isinstance(message, dict):
+                        break
+                    events.put(message)
+            except (OSError, ValueError, RecursionError):
+                pass
             finally:
                 events.put(None)
         pump = threading.Thread(target=read,daemon=True)
@@ -165,6 +211,7 @@ class Native:
                  capabilities={'experimentalApi':True})
             receipt = dict(requested=model, input=digest(request), tools=[], environments=[],
                            rerouted=False, role=request['role'])
+            models, cursors = set(), set()
             answers = []
             seen_text = False
             while True:
@@ -185,8 +232,11 @@ class Native:
                     send(None,'initialized')
                     send(2,'model/list',limit=100)
                 elif i == 2:
-                    models = {x['model'] for x in r['data']}
+                    cursor = catalog_page(r, models, cursors)
                     if not {self.author, self.reviewer} <= models:
+                        if cursor:
+                            send(2,'model/list',limit=100,cursor=cursor)
+                            continue
                         raise Unavailable('原生型号不在本次可用清单内')
                     send(3,'thread/start',model=model,modelProvider='openai',
                          approvalPolicy='never',sandbox='read-only',ephemeral=True,cwd=folder,
@@ -240,24 +290,20 @@ class Native:
                         if ('thread' not in receipt or data.get('threadId',receipt['thread'])!=receipt['thread']
                                 or data.get('turnId',receipt.get('turn'))!=receipt.get('turn')):
                             raise Unavailable('原生输出与本次会话或轮次不匹配', code='invalid_turn')
-                        answers.append(item['text'])
+                        answers.append(item.get('text'))
                 elif m=='turn/completed':
                     if (data['threadId']!=receipt.get('thread') or data['turn']['id']!=receipt.get('turn')
                             or data['turn']['status']!='completed' or not answers):
                         raise Unavailable('原生任务没有有效完成结果',
                                           code=_error_code(data['turn'].get('error'), 'invalid_turn'))
-                    answer = answers[-1].strip()
-                    if answer.startswith('```'):
-                        answer = answer.split('\n',1)[1].rsplit('```',1)[0].strip()
-                    obj = json.loads(answer, object_pairs_hook=pairs,
-                                     parse_constant=lambda v: (_ for _ in ()).throw(ValueError(v)))
-                    if not isinstance(obj,dict):
-                        raise Unavailable('原生返回须为 JSON 对象')
-                    receipt.update(output=digest(obj),status='completed')
+                    obj, output = parse_output(answers[-1])
+                    receipt.update(output=output,status='completed')
                     _emit('response_end')
                     return obj, receipt
         except queue.Empty:
             raise Unavailable('原生请求超时，保留现场待恢复', code='timeout') from None
+        except (KeyError, TypeError, AttributeError, IndexError):
+            raise Unavailable('原生服务回执结构异常', code='protocol') from None
         finally:
             proc.stdin.close()
             try:

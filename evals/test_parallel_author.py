@@ -39,10 +39,11 @@ class ParallelTests(unittest.TestCase):
             with self.assertRaisesRegex(Unavailable,'模拟并发'):
                 Engine(self.st,native).run(k)
             self.assertEqual(self.st.get(k)['status'],'paused')
-            # Only in-flight work may finish after the failure. All persisted
-            # receipts must survive recovery; the failed group alone is retried.
+            paused=self.st.get(k)
+            self.assertEqual(paused['draft_group_ids'],[1,2,4])
+            self.assertEqual(paused['blind_groups_done'],[1,2,4])
             before=self.st.receipts(k)
-            self.assertTrue(1<=len(before)<=5)
+            self.assertEqual(len(before),6)
             self.assertEqual(self.st.audit_calls(k),len(before))
             os.environ['BUMI_AUTHOR_WORKERS']='1'
             result=Engine(self.st,native).run(k)
@@ -51,12 +52,12 @@ class ParallelTests(unittest.TestCase):
         self.assertCountEqual([d['group'] for r,d in fake.calls if r=='author'],[1,2,3,4])
         self.assertEqual([c['turns'][0]['text'][:3] for c in result['doc']['cases']],
                          ['第1次','第2次','第3次','第4次'])
-        self.assertEqual(result['reused'],dict(blind=1,review=0))
+        self.assertEqual(result['reused'],dict(blind=4,review=0))
         self.assertEqual(self.st.audit_calls(k,result['receipt_hashes']),12)
         for receipt in before:
             self.assertIn(receipt,self.st.receipts(k))
 
-    def test_probe_invalidated_by_changed_facts_and_tampering(self):
+    def test_group_blind_invalidated_by_changed_facts_and_tampering(self):
         provider=Fixture()
         k=job(self.st,'test',provider,mode='create',turns=2,limit=1,request='提醒管理',purpose='development')['id']
         engine=Engine(self.st,provider)
@@ -64,14 +65,17 @@ class ParallelTests(unittest.TestCase):
         engine.create(state)
         rows=dict(pair for g in blind_groups(state['doc']) for pair in g)
         first='Session-001/T01'
-        self.assertIn(first,engine.reuse_probe(state,'blind',rows))
+        import review_reuse
+        def reuse(s,views):
+            return review_reuse.reusable(self.st,s,'blind',views,opener=True)
+        self.assertEqual(set(rows),set(reuse(state,rows)))
         changed=deepcopy(rows)
         changed[first]['facts']=['临时使用访客身份']
-        self.assertFalse(engine.reuse_probe(state,'blind',changed))
-        self.assertFalse(engine.reuse_probe(dict(state,cycle=1),'blind',rows))
-        state['probe_proofs']['blind'][first]['receipt']='mismatch'
+        self.assertEqual(set(reuse(state,changed)),set(rows)-{first})
+        self.assertFalse(reuse(dict(state,cycle=1),rows))
+        state['early_blind'][first]['receipt']='mismatch'
         with self.assertRaises(Unavailable):
-            engine.reuse_probe(state,'blind',rows)
+            reuse(state,rows)
 
     def test_preflight_only_repairs_unambiguous_metadata(self):
         raw=dict(batch={'sessions':9,'turns':7},cases=[dict(sample_id='Session-001',turns=[

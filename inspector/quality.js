@@ -167,10 +167,10 @@ function qaModel(){
 function qaProgress(j){
   const stage=j.progress||{}, done=Number(stage.done)||0, total=Number(stage.total)||j.target||0;
   const pct=total?Math.max(0,Math.min(100,100*done/total)):0;
-  const unit=['分组出题','核对合并后的题号与依赖','首组独立质检','首组独立质检与后续出题','首组盲审与后续出题'].includes(stage.stage)?'组':'轮';
+  const unit=['分组出题','并行出题与盲审','核对合并后的题号与依赖','首组独立质检','首组独立质检与后续出题','首组盲审与后续出题'].includes(stage.stage)?'组':'轮';
   if(!stage.stage)return '';
   return `<div class="qaProgress"><span>${e(stage.stage)}</span>
-      <div class="qaTrack"><i style="width:${pct}%"></i></div><span>${done} / ${total} ${unit}</span></div>`;
+      <div class="qaTrack"><i style="width:${pct}%"></i></div><span>${stage.stage==='并行出题与盲审'?'已处理 ':''}${done} / ${total} ${unit}</span></div>`;
 }
 function qaPerformance(j){
   const p=j.performance;
@@ -183,6 +183,8 @@ function qaPerformance(j){
   if(p.effective!==p.limit)info.push(`当前上限 ${p.effective} 路`);
   info.push(`执行中 ${p.active} · 排队 ${p.queued}`,`峰值 ${p.peak} 路`,`重试 ${p.retries} 次 · 限流 ${p.limited} 次`);
   if(p.first_pass)info.push(`首次交付前 ${p.first_pass.calls} 次请求 · 累计 ${p.calls} 次`);
+  const blindTurns=j.blindSavedTurns??j.blind_group_turns;
+  if(j.mode==='create' && !j.cycle && blindTurns>0)info.push(`分组盲审已完成 ${blindTurns} / ${j.target} 轮`);
   if(j.protocolCurrent && j.reused?.blind!=null)info.push(`本轮复用盲审 ${j.reused.blind} 题 · 开卷 ${j.reused.review} 题`);
   if(j.timeout)info.push(`单次超时 ${j.timeout} 秒`);
   if(p.eligible&&!j.report_first)info.push(`首次修订预览 ${p.previewed} / ${p.eligible} 轮`);
@@ -566,7 +568,9 @@ function batchAction(action,id,el){
     const part=batchRows(qualityState.current);
     if(part.partial&&part.rows[id]){
       const row=part.rows[id];
-      return showDialog((part.group?'第 '+part.group+' 组 · ':'已保存的原稿 · ')+id,`<div class="qaBlock">${hint('该轮尚未并入全批。内容只供核对，最终编号以合并结果为准。')}<h2>${e(row.text)}</h2><p>${e(row.reply)}</p>${rowRubric(row)}${qaInfo('原稿字段',row)}</div>`,'',true);
+      const origin=qualityState.current.partialNumbering?.[id];
+      const title=origin?'第 '+origin.group+' 组 · '+origin.local+'（临时编号 '+id+'）':(part.group?'第 '+part.group+' 组 · ':'已保存的原稿 · ')+id;
+      return showDialog(title,`<div class="qaBlock">${hint('该轮尚未并入全批。内容只供核对，最终编号以合并结果为准。')}<h2>${e(row.text)}</h2><p>${e(row.reply)}</p>${rowRubric(row)}${qaInfo('原稿字段',row)}</div>`,'',true);
     }
     qaBrowseAll();qualityKey=id;batchView='issues';
   }
@@ -634,21 +638,31 @@ function qaHeader(m){
 function groupProgress(j){
   const returns=j.author_returns||[], groups=j.groups||[], failed=returns.at(-1);
   const rejected=j.status==='author_rejected';
+  const failedIds=Object.keys(j.failed_groups||{});
+  const stopped=failedIds.length>0;
+  const outcome=rejected?(j.savedTurns?'已保留其他组的原稿，整批未放行。':'整批未放行。'):
+    j.status==='paused'?'恢复任务后可继续处理其他组。':'其他组可继续出题和盲审，整批暂不放行。';
   const rows=groups.map(g=>{
-    const problem=returns.filter(n=>n.group===g.group).at(-1);
-    const status=g.saved?['已保存','mint']:rejected&&problem?['已退回','error']:g.locked?['设计已锁定','info']:['尚未归档','ghost'];
-    return ['第 '+e(g.group)+' 组', e(g.turns)+' 轮',e(Object.keys(g.quotas?.scenes||g.quotas?.tasks||{}).join('、')||g.request?.slice(0,30)||'按委托出题'),tag(...status),e(g.returns??0)];
+    const problem=rejected&&!g.saved&&returns.some(n=>n.group===g.group);
+    const status=g.failure||problem?['未通过','error']:g.blind?['已盲审','info']:
+      g.blindTurns?['盲审 '+g.blindTurns+' / '+g.turns,'info']:g.saved?['已保存','mint']:
+      g.returns?['待重交','review']:g.locked?['设计已锁定','info']:['尚未归档','ghost'];
+    const topics=Object.entries(g.quotas?.scenes||g.quotas?.tasks||{})
+      .filter(([,v])=>(Array.isArray(v)?v[1]:v)>0).map(([name])=>name);
+    return ['第 '+e(g.group)+' 组', e(g.turns)+' 轮',e(topics.join('、')||g.request?.slice(0,30)||'按委托出题'),tag(...status),e(g.returns??0)];
   });
   return `<section class="card qaBlock bxPending">
-    <div class="bxState ${rejected?'bxStopped':''}"><span class="bxIcon">${icon(rejected?'alert':'clock')}</span>
-      <div><h2>${rejected?'出题已停止':j.status==='paused'?'等待恢复任务':j.progress?.stage||'正在准备题稿'}</h2>
-      <p>${rejected?e(j.error||failed?.errors?.[0]||'分组原稿未通过校验。'):j.partial?'已保存的轮次可在题库浏览中查看。合并完成后才能核验整批。':'整批合并后，这里会展示各轮的判据和核验结论。'}</p>
-      ${rejected?'<p>请核对下方的退回记录和分组要求。已保存的原稿会保留，本批不会自动重试。</p>':''}</div></div>
-    <div class="bxFacts">${[['目标轮数',j.target||'—'],['已保存轮次',j.savedTurns??'—'],['已保存分组',groups.length?j.savedGroups+' / '+groups.length:'—'],['退回次数',returns.length]].map(([label,v])=>`<div><span>${label}</span><b>${e(v)}</b></div>`).join('')}</div>
+    <div class="bxState ${rejected||stopped?'bxStopped':''}"><span class="bxIcon">${icon(rejected||stopped?'alert':'clock')}</span>
+      <div><h2>${rejected?'本批未通过出题校验':j.status==='paused'?'等待恢复任务':e(j.progress?.stage||'正在准备题稿')}</h2>
+      ${stopped?'<p>第 '+e(failedIds.join('、'))+' 组未通过。'+outcome+'</p>':''}
+      <p>${rejected?e(j.error||failed?.errors?.[0]||'分组原稿未通过校验。'):j.partial?'可浏览已保存的原稿。分组盲审完成后仍需整批核验。':'各组通过程序校验后即可盲审，合并并封存全部盲审结论后再统一开卷。'}</p>
+      ${rejected?'<p>请核对分组进度和退回记录。本批不会自动重试。</p>':''}</div></div>
+    <div class="bxFacts">${[['目标轮数',j.target||'—'],['已保存轮次',j.savedTurns??'—'],['已保存分组',groups.length?j.savedGroups+' / '+groups.length:'—'],['已盲审轮次',j.blindSavedTurns??j.blind_group_turns??'—']].map(([label,v])=>`<div><span>${label}</span><b>${e(v)}</b></div>`).join('')}</div>
     ${!j.groups?hint('此窗口仍在使用旧版服务。用新版 launch.py view '+j.id+' 查看已保存的分组。'):''}
     ${j.partialError?hint(j.separateGroups?.length?'无法合并全批，已按组保留可核对的原稿和统计。'+j.partialError:j.partialError):''}
     ${j.partial||j.separateGroups?.length?qaBtn('browse','查看已保存原稿','pale','','book'):''}
     ${rows.length?`<h3>分组进度</h3>${table(['分组','计划','场景或要求','当前状态','退回次数'],rows)}`:''}
+    ${stopped?qaInfo('失败分组及原因',j.failed_groups):''}
     ${returns.length?returnTimeline(j):''}
     ${j.request?qaInfo('原始建集要求与分组计划',{要求:j.request,分组:groups}):''}
   </section>`;
@@ -687,7 +701,7 @@ function batchLibrary(m){
   const unique=items=>[...new Set(items.filter(Boolean))];
   const filter=(by,name,values)=>`<select data-book="${by}" aria-label="${e(name)}">${opt('',bookFilter[by],name)}${opts(unique(values),bookFilter[by])}</select>`;
   return `<section class="qaBlock bxBook card"><div id="bookHead" class="apart">
-    ${subheading('题库浏览',partial?'正在查看已保存的分组，题号和统计以全批合并后为准。':'按会话和轮次查看原话与参考回复。点击题号可查看完整判据。')}
+    ${subheading('题库浏览',partial?'仅显示已保存的原稿。合并前题号为临时编号，请按分组和组内题号核对。':'按会话和轮次查看原话与参考回复。点击题号可查看完整判据。')}
     <span id="bookCount" role="status"></span></div>
     <div class="bxFilters">
       <label class="qaSearch">${icon('search')}<input type="search" id="bookQuery" aria-label="检索题库" placeholder="查题号、原话、参考回复" value="${e(bookFilter.text)}"></label>
@@ -724,7 +738,7 @@ function drawBook(m){
   const q=(f.text||'').trim().toLowerCase();
   const keys=Object.keys(rows).filter(k=>{
     const row=rows[k];
-    return (!q||[k,row.text,row.reply,row.task].some(x=>String(x||'').toLowerCase().includes(q)))&&
+    return (!q||[k,m.j.partialNumbering?.[k]?.local,row.text,row.reply,row.task].some(x=>String(x||'').toLowerCase().includes(q)))&&
       (!f.scene||f.scene===scope[k])&&(!f.tier||f.tier===row.difficulty)&&(!f.task||f.task===row.task)&&
       (!f.session||f.session===k.split('/')[0])&&(!f.status||m.state(k)===f.status)&&
       (!f.tool||row.tool_policy?.calls?.some(x=>x.name===f.tool))&&(!signal||signal.has(k));
@@ -734,7 +748,9 @@ function drawBook(m){
   $('#bookCount').textContent=new Set(keys.map(k=>k.split('/')[0])).size+' 个会话 · '+keys.length+' 轮';
   $('#bookTable').innerHTML=keys.length?table(['题号','场景与任务','难度','用户原话','参考回复','状态'],keys.slice(f.page*size,(f.page+1)*size).map(k=>{
     const row=rows[k];
-    return [qaBtn('open-row',k,'link',k),`${e(scope[k])}<small>${e(row.task)}</small>`,tag(row.difficulty,'ghost'),e(row.text),e(row.reply),partial?tag('未合并','ghost'):stateTag(m,k)];
+    const origin=m.j.partialNumbering?.[k];
+    const number=qaBtn('open-row',k,'link',k)+(origin?'<small>第 '+e(origin.group)+' 组 · '+e(origin.local)+'</small>':'');
+    return [number,`${e(scope[k])}<small>${e(row.task)}</small>`,tag(row.difficulty,'ghost'),e(row.text),e(row.reply),partial?tag('未合并','ghost'):stateTag(m,k)];
   }),'bxRows'):noData('没有匹配的轮次','更换筛选条件，或重置后查看全部题目。','search',qaBtn('clear-book','清除筛选','pale'));
   $('#bookPager').innerHTML=pages>1?`<small>第 ${f.page+1} / ${pages} 页</small><div class="actions">${qaBtn('book-page','上一页','line',f.page-1,'left',!f.page)}${qaBtn('book-page','下一页','line',f.page+1,'right',f.page>=pages-1)}</div>`:'';
 }
@@ -837,12 +853,14 @@ function historyPage(m){
   }
   const when=h=>Number.isFinite(h.time)?new Date(h.time*1000).toLocaleString('zh-CN',{hour12:false}):'';
   if(historyMode==='timeline'){
-    const p=j.performance||{}, phases={probe:j.first_check?.stage==='blind'?'首组盲审封存':'首组核验汇入',draft:'原稿合并',qa:'全批质检',report:'首审包可下载'};
+    const p=j.performance||{}, phases={draft_ready:'首份合格组稿',blind_ready:'首个分组盲审完成',authored:'全部组稿通过校验',draft:'原稿合并',
+      sealed:'整批盲审封存',qa:'全批质检',report:'首审包可下载',probe:j.first_check?.stage==='blind'?'首组盲审封存':'首组核验汇入'};
     return header+`<section class="card qaBlock">${subheading('运行概览',j.id+' · 流程版本 '+j.protocol.slice(0,12))}
       <div id="qaPerformance">${qaPerformance(j)}</div>
       <div class="bxFacts">${Object.entries(p.milestones||{}).map(([key,v])=>`<div>${e(phases[key]||key)}<b>${timeLabel(v)}</b></div>`).join('')}</div>
       ${p.resubmissions?.length?table(['分组','交稿次数','距上一稿返回'],p.resubmissions.map(x=>['第 '+e(x.group)+' 组','第 '+e(x.attempt)+' 次',x.gap_s==null?'未知':e(x.gap_s)+' 秒'])):''}
       ${j.author_returns?.length?returnTimeline(j):''}
+      ${j.blind_groups_done?.length?qaInfo('按组完成的盲审',{'分组':j.blind_groups_done,'已盲审轮次':j.blind_group_turns}):''}
       ${j.first_check?qaInfo('首组独立核验记录',j.first_check):''}
       ${qaInfo('模型与独立会话回执',j.receipts)}
       ${j.numbering&&Object.keys(j.numbering).length?qaInfo('组内编号与整批编号',j.numbering):''}

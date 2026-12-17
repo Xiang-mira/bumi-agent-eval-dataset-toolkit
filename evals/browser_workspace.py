@@ -122,7 +122,9 @@ def test_views(out,channel):
                 go('library')
                 assert page.locator('#bookTable tbody tr').count()==8
                 page.locator('#bookTable button').first.click()
-                assert '已保存的原稿' in page.locator('#dialogTitle').inner_text()
+                assert page.locator('#dialogTitle').inner_text()==f'第 1 组 · {FIRST}（临时编号 {FIRST}）'
+                assert '内容只供核对' in page.locator('#modal').inner_text()
+                assert not page.locator('#modal [data-qa="edit"]').count()
                 page.keyboard.press('Escape')
                 go('export')
                 assert all(button('download',k).is_disabled() for k in ('initial','work','formal'))

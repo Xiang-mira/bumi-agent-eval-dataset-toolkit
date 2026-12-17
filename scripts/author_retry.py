@@ -177,4 +177,12 @@ def apply(doc, instructions, raw):
                 current[name] = deepcopy(value)
             else:
                 cases[sid][field] = deepcopy(value)
+    # A broad and a narrow case edit can come from different turns of
+    # one session. Their overlap must agree regardless of reply order.
+    for (sid,field), value in case_edits.items():
+        if field.startswith('completion.') and (sid,'completion') in case_edits:
+            whole = case_edits[sid,'completion']
+            name = field.split('.')[1]
+            if not isinstance(whole,dict) or name not in whole or digest(whole[name]) != digest(value):
+                raise ValueError(sid+' 局部重交的会话改动不一致')
     return result

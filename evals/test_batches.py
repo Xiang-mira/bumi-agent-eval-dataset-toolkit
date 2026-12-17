@@ -193,7 +193,7 @@ class BatchTests(unittest.TestCase):
     def test_planning(self):
         parts=plan(1000,10,None)
         self.assertEqual(sum(b['turns'] for b in parts),1000)
-        self.assertEqual(parts[0]['turns'],5)
+        self.assertEqual([p['turns'] for p in parts],[10]*100)
         with self.assertRaises(ValueError):plan(4,10,[dict(turns=3)])
         with self.assertRaises(ValueError):plan(8,7,[dict(turns=4),dict(turns=-1)])
 

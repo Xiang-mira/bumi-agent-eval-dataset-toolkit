@@ -156,15 +156,15 @@ class GroupResubmissionTests(unittest.TestCase):
         def preflight(doc, blueprint, *args, **kwargs):
             if doc is not None:
                 return feedback(doc, blueprint, *args, **kwargs)
-            # Only the first drafts of groups 2 and 5 are missing. Their
-            # original, verified responses are replayed on the second run.
+            # Group 5 can complete independently. Only the interrupted group
+            # needs to reconstruct its diagnostics on resume.
             group = next(i for i in (2, 5) if fake.locked.get(i) == blueprint)
             checks[group] += 1
             return list(errors) if fake.interrupt else list(reversed(errors))
 
         with patch.object(production, 'feedback', preflight):
             self.overlap(True, fake)
-        self.assertEqual(checks, {2: 2, 5: 2})
+        self.assertEqual(checks, {2: 2, 5: 1})
         self.assertEqual(retry_messages, {2: [errors, errors], 5: [errors]})
 
     def test_later_group_stops_on_repeat_or_third_rejection(self):
