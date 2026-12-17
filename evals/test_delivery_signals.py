@@ -28,3 +28,15 @@ class Delivery(unittest.TestCase):
         self.assertFalse(check('只给两条线索。','提供2条线索。','附加解释或旁白。'))
         self.assertFalse(check('只说谜面。','只给出谜面。'))
         self.assertFalse(check('请解释“只说谜面”。','说明含义。'))
+
+    def test_unconditional_duplicate_is_detected_across_dimensions(self):
+        yes, no = '准确说明雨天改去室内。','漏答室内安排或将活动留在户外。'
+        t = dict(text='下雨去哪？',points=dict(intent=[[yes,no]],reply=[dict(yes=yes,no=no)]))
+        self.assertIn('重复计分',delivery_gap(t))
+        t['points'] = dict(context_memory=[[yes,no],[yes,no]])
+        self.assertIn('上下文与记忆第2项',delivery_gap(t))
+        for second in (dict(yes=yes,no='说反了。'),dict(yes='给出地点。',no=no),
+                       dict(yes=yes,no=no,condition=dict(branch='fail',when='met')),
+                       dict(yes=yes,no=no,contextScope='session')):
+            t['points'] = dict(context_memory=[[yes,no],second])
+            self.assertEqual(delivery_gap(t),'')

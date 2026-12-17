@@ -9,7 +9,7 @@ import question_review
 
 BIND = """ 每项结果必须逐字回传输入的 ref 和 stamp，禁止合并、遗漏或凭顺序猜题。"""
 JOINT = """ 分组一次交稿，只返回 {"blueprint":[...],"draft":{"batch":...,"cases":[...]}}。
-先按 slots 顺序逐轮设计，每个 blueprint 元素必须原样复制对应的 ref 和 stamp，另给 task（允许的二级任务）、anchors（本轮明确指定的对象或场景，逐字摘自 request 或 part.request，无指定则为空数组），以及以下六个各不少于六字的文本字段。
+先按 slots 顺序逐轮设计，每个 blueprint 元素必须原样复制对应的 ref 和 stamp，另给 task（允许的二级任务）、anchors（默认 []，仅用户明确指定具体对象或场景时逐字摘自 request 或 part.request。禁止从规划题材、示例或工具清单摘录），以及以下六个各不少于六字的文本字段。
 claim 是考查的能力，evidence 是可核实的原话、授权、来源轮或回执字段，shortcut 是缺少能力也可能过关的反例，alternative 是应接受的等价做法，missing 是缺少证据时的处理，completion 是任务达成的可验证条件。不能要求不可见的心算过程。
 再按同一顺序写 draft。按会话顺序展开后，每一轮必须与对应设计一一匹配，设计和题稿轮数均等于 turns。ref 和 stamp 只放在 blueprint 中。普通承接不考记忆，记忆来源必须先于目标题。各组独立从 Session-001 编号。batch.execution 只写本组实际需要的步骤，不复制示例的执行清单。"""
 DRAFT_ONLY = """ 本组设计已锁定。只返回 {"draft":{"batch":...,"cases":[...]}}。严格沿用输入 blueprint 的逐轮任务、能力、证据和顺序，禁止生成或修改 blueprint。"""
@@ -185,11 +185,11 @@ def brief(s,part,index):
 
 
 def validate_blueprint(plan,b):
-    text=b['request']+' '+b['part'].get('request','')
+    sources=(b['request'], b['part'].get('request',''))
     anchors=plan.get('anchors')
     if (plan.get('task') not in PARENT or not isinstance(anchors,list)
-            or not all(isinstance(x,str) and x.strip() and x in text for x in anchors)):
-        raise ValueError('设计须有合法二级任务，指定要素只能摘自建集要求')
+            or not all(isinstance(x,str) and x.strip() and any(x in t for t in sources) for x in anchors)):
+        raise ValueError('设计须有合法二级任务，指定要素只能摘自建集要求。仅由规划提供的题材不要填入 anchors，未指定时用 []')
     return plan
 
 

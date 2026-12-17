@@ -112,6 +112,11 @@ def canonical_draft(raw):
                 if field in policy and field not in turn:
                     turn[field] = policy.pop(field)
                     counts['field_location'] += 1
+            # A forbidden policy can never imply a call. Do not touch an
+            # explicit list, a conflicting value, or a read/write requirement.
+            if policy.get('mode') == 'forbidden' and 'calls' not in policy:
+                policy['calls'] = []
+                counts['forbidden_calls'] += 1
             for call in policy.get('calls', []):
                 # get_robot_status has no parameters. Never infer a missing write argument.
                 if call.get('name') == 'get_robot_status' and 'arguments' not in call:

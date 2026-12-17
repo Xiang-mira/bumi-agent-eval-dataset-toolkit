@@ -1,4 +1,5 @@
 """Select reference material for A. Never modify grants, model receipts or B's view."""
+from collections import Counter
 from copy import deepcopy
 from pathlib import Path
 import re
@@ -273,12 +274,60 @@ def compact_examples(examples):
     return out
 
 
+def prepare_outline(data, frozen):
+    """Keep sample batch facts out of commissioned work; never edit a real draft."""
+    context = data['environment']
+    # Mark planner choices before drafting so they cannot be mistaken for a
+    # user requirement. Preserve any actual quotation and its signed receipt.
+    requests = (data['request'],data['part'].get('request',''))
+    generated = sorted({name for row in data['part']['outline']
+                        for name in row['topic'].split('·') if name and
+                        not any(name in req for req in requests)})
+    if generated:
+        data['planning_aid']['exclude_from_anchors'] = generated
+    # The structural examples otherwise inject a demo identity, unrelated
+    # initial conditions and even a cross-session persistence procedure.
+    clean = []
+    for example in data['examples']:
+        sample = deepcopy(example)
+        sample['batch'] = {'execution':[]}
+        clean.append(sample)
+    data['examples'] = clean
+    if data['groups'] > 1:
+        data['planning_aid']['batch'] = (
+            'draft.batch 只交 execution 数组。步骤标本会话局部编号，没特殊步骤用空数组。'
+            '不另写 environment、date、profile、initial_state。程序统一填入 environment 对象中已冻结的字段。'
+            + ('' if 'tools' in context else '另按原委托统一填 batch.tools，示例不授予权限。')
+            + '跨会话记忆另按委托保留必要的身份、记忆和送达条件。')
+    # Keep selection of a tool separate from permission to call it. No
+    # operation is required just because it is available on this platform.
+    brief = _DECLARATION.sub('',data['request']+' '+data['part'].get('request',''))
+    if re.search(r'只读|仅查|只查|(?:禁止|不许|不得|不能|不可|不要|不考|不含|不允许|不涉及|不执行).{0,12}(?:调用|写|创建|调整|修改|设置|改动)',brief):
+        return
+    tools = set(context.get('tools',()))
+    tasks = {'设备管理':('get_robot_status','adjust_volume'), '提醒管理':('get_reminders','create_reminder')}
+    earlier = Counter(t['task'] for p in frozen['plan'][:data['group']-1] for t in p.get('outline',[]))
+    for row,slot in zip(data['planning_aid']['layout'],data['part']['outline'],strict=True):
+        task = slot.get('task')
+        choices = [n for n in tasks.get(task,()) if n in tools]
+        if len(choices)>1 and not any(q.get('tools') or q.get('dimensions') for q in
+                                     (data.get('quotas') or {},data['part'].get('quotas',{}))):
+            # A tool inventory is not a commission to write. Alternate
+            # readback and boundary decisions, never prescribe a mutation.
+            row['operation_option'] = ('核对授权边界，识别仅查询、暂缓或明确执行'
+                                       if earlier[task]%2 else '在委托允许时依据查询结果作答，区分失败和未找到')
+        earlier[task] += 1
+
+
 def output_hint(frozen):
     guidance = ''
     if frozen.get('shared_context'):
         guidance = (' 各组并行，批次设置遵循 environment，程序补齐已冻结项。'
                     '不得继承示例身份或权限，未指定的批次条件仅按全批委托统一填写。'
                     '只生成本组配额内的完整会话，所需来源必须更早且在本组内。')
+        if len(frozen.get('plan',[]))>1 and any(p.get('outline') for p in frozen['plan']):
+            guidance += (' 有 planning_aid.batch 时依它组装。示例仅说明字段结构。'
+                         '工具能力清单、身份与授权以整批委托和当轮原话为准。')
         if 'tools' not in frozen['shared_context']:
             guidance += (' 若有 group_requirements，仅用于核对全批需求与区分各组内容。'
                          '各组按整批明确需求填相同的 batch.tools，无工具填 []。'

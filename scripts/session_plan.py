@@ -487,6 +487,73 @@ def _sessions(part):
         offset += size
 
 
+# Planning hints belong only to the author. They neither supply facts nor
+# replace the actual source and effect that the reviewer must establish.
+_BRIDGES = {
+    '知识与学习': ('必要条件→能否下结论', '候选方案差异→可行的解释', '适用范围→可排除的反例'),
+    '闲聊与陪伴': ('具体遭遇→要回应的感受', '关系和顾虑→沟通措辞中必须体现的界限', '转述者与求助者→实际回应对象'),
+    '玩乐与互动': ('已用线索→下一条可用线索', '角色分工→应由谁接续', '词义或素材限制→合法表达范围'),
+    '行动与办事': ('目标对象→允许处理的范围', '触发门槛→是否满足条件'),
+    '实时查询': ('地点与时段→查询范围', '候选对象→所需的有效信息'),
+    '看图识物': ('定位参照→图中目标', '筛选条件→符合条件的可见特征'),
+    '交互控制': ('进行中的两个环节→应停止哪一项', '角色约定→台词或真实指令'),
+    '表演互动': ('角色与段落→接续内容', '入场约定→表演时机'),
+    '提醒管理': ('事项或时点→本轮所指的提醒', '时间边界→可用时段'),
+    '设备管理': ('待核对的属性→应读取的状态', '达标门槛→对实际读数的判断'),
+}
+
+# Each contrast makes the failure observable. These never license a write or
+# require redundant evidence, tool calls or a verbal account of reasoning.
+_CONTRASTS = {
+    '证据不足与合理结论':'部分可判、部分缺证，盲猜和全拒都漏项',
+    '多目标取舍':'资源或范围冲突时，优先级决定保留项',
+    '条件分支':'设使分支结果不同的输入，漏一层条件会走错分支',
+    '相似对象消歧':'候选对象共享显眼特征，须联合另两条线索',
+    '范围和规则冲突':'安排落入例外且与常规结论相反的对象',
+    '时点与有效期':'选择新旧规则结论不同的时点，核对生效及失效边界',
+    '证据来源区分':'同一事项有相反说法，需结合来源与生效条件',
+    '意图变更':'局部变更保留其他约束，照旧或全撤都会错',
+    '顺序依赖':'后一步取决于前一步结果，倒序会得出不同处理',
+    '约束组合':'让每个单独可行的候选违反不同条件，须联合筛选',
+}
+
+
+def guide_layout(part, layout):
+    """Suggest a necessary earlier input and a test for each hard decision.
+
+    Sources are local to each session. Prefer a related turn, with a small
+    penalty for repeatedly making the same user message carry extra facts.
+    Only the author sees these hints. The signed outline and allowed source
+    sets stay unchanged, including on imported and resumed plans.
+    """
+    if not part.get('outline'):
+        return
+    pos = 0
+    for session in _sessions(part):
+        used, variants = Counter(), Counter()
+        for row in session:
+            aid = layout[pos]
+            pos += 1
+            if row.get('challenge'):
+                aid['contrast'] = _CONTRASTS.get(row['skill'].split('，')[0],
+                                                '每个关键条件都应能改变一项可观察的交付')
+            if row['link'] not in ('dependent','distant'):
+                continue
+            # A memory question is not a source for a new ordinary fact.
+            choices = [t for t in aid['allowed_continues'] if session[t-1]['link']!='memory']
+            if not choices:
+                continue
+            def cost(t):
+                other = session[t-1]
+                return (used[t]>=2, other['scene']!=row['scene'], other['task']!=row['task'], used[t], -t)
+            source = min(choices,key=cost)
+            used[source] += 1
+            name = row['task'] if row['task'] in _BRIDGES else row['scene']
+            effects = _BRIDGES[name]
+            aid['bridge'] = dict(source=source, effect=effects[variants[name] % len(effects)])
+            variants[name] += 1
+
+
 def validate(part):
     """Validate an imported layout as strictly as the automatically generated one."""
     rows = part.get('outline')
@@ -576,9 +643,11 @@ GUIDE = (
     '留空只在允许的二级任务内选。不要复述规划字段。topic 为同一事件中的选材方向，skill 与 trap 是要区分的决定和错误，'
     '服从用户指定的材料和任务范围，允许等价题材，不引入额外工具或权限。交互控制中实际休眠或结束会话只可放在末轮。'
     '有办事目标且授权适用时，分别考查目标选择、工具决定与独立的结果交付，能分别判错才同时计分。'
-    'challenge 标出优先设计高难的位置，'
-    '按实际依据及最高档定档，不用重复改口充难度。'
-    ' link=start 是开场。dependent 删除所引前文后，对象、行动或答案必须改变。'
-    'distant 引用至少三轮前的条件且最近两轮未给齐该条件。transition 仅作同一事件的自然转场，'
-    '可独立作答，仍用 continues 指向上文。memory 按 context 写真实来源。'
+    ' link=start 是开场。transition 是可独立作答的自然转场，仍用 continues。memory 按 context 写真实来源。'
+    ' 先倒推 dependent 和 distant 的承接。layout.bridge 建议来源轮 source 和“独有条件→受影响的判断”，'
+    '可按实际任务替换。先在来源用户原话中自然埋入该条件，后续只给增量，不在本轮或其他轮给齐。'
+    '删来源保留其余原话后，对象、行动或答案必须改变或需澄清。若用同一泛答、代词或照抄仍能答对，'
+    '重设问题及判据。continues 指实际来源，distant 至少相隔三轮。'
+    ' challenge 建议高难位置，contrast 提示如何构造反例。按实际主考定档，非工具高难需综合条件，'
+    '让忽略关键条件的捷径在本题确实出错且能被判据识别。只换说法、改口或复述整套安排不算高难。'
 )

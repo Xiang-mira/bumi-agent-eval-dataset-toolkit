@@ -291,13 +291,67 @@ def preview(parts):
     return out
 
 
-def guidance(part):
+def _text_counts(n, bands, intent_min, memory):
+    """A feasible scoring mix for text turns, with no invented tool target."""
+    lo,hi = bands['multi']
+    rmin,rmax = bands['reply']
+    if memory:
+        # Every reply-scored memory turn already has two dimensions. When the
+        # reply ceiling binds, an independent goal may account for the rest.
+        both = max(lo,rmin)
+        if both>hi:
+            return None
+        replies = min(both,rmax)
+        return {'记忆+回复':replies,'记忆+意图':both-replies,'仅记忆':n-both}
+    # For ordinary text turns I + R = n + M, where M is their intersection.
+    # Minimize overlap, then allow reply-only turns beyond the intent floor.
+    both = max(lo,intent_min+rmin-n)
+    replies = min(rmax,n+both-intent_min)
+    if both>hi or replies<max(rmin,both):
+        return None
+    return {'意图+回复':both,'仅意图':n-replies,'仅回复':replies-both}
+
+
+def _text_hint(part, batch_quotas):
+    """Show an optional joint witness, never new quotas or scoring labels."""
+    quotas = part.get('quotas',{})
+    for q in (quotas,batch_quotas or {}):
+        if set(q.get('dimensions',{}))-{DIM['context_memory']} or q.get('tools'):
+            return ''
+    bands = part['mix']['scenes']
+    coverage = part.get('coverage',{})
+    # A custom plan may require more overlaps than the sum of scene floors.
+    # Do not suggest a local pattern that underfills the group requirement.
+    if coverage.get('multi_min',0)>sum(b['multi'][0] for s,b in bands.items() if s!=_MEMORY):
+        return ''
+    tasks = {r['task'] for r in part.get('outline',[]) if r.get('task')}
+    tasks.update(t for t,v in quotas.get('tasks',{}).items() if (v if type(v) is int else v[1]))
+    skip = {_ACTION} | {PARENT[t] for t in tasks if t in
+                        ('实时查询','看图识物','表演互动','交互控制')}
+    hints = []
+    for scene,b in bands.items():
+        if scene in skip:
+            continue
+        n = quotas['scenes'][scene]
+        intent = coverage.get('intent_min',{}).get(scene,0)
+        counts = _text_counts(n,b,intent,scene==_MEMORY)
+        if counts:
+            hints.append(scene+'可用'+ '、'.join(f'{k}{v}轮' for k,v in counts.items() if v))
+    if not hints:
+        return ''
+    return (' 若该场景只考文字任务，以下组合同时满足其意图、多维和回复区间，顺序可调。'
+            + '。'.join(hints) + '。另有工具决策时按实际任务重算，勿为套用建议删减判据或授权检查。')
+
+
+def guidance(part, batch_quotas=None):
     mix = part.get('mix',{})
     text = ''
     if 'scenes' in mix:
         text += (' part.mix.scenes 逐场景限制轮数区间。multi 指至少两个能分别判错的维度，含记忆题。'
-                 'reply 指有独立回复判据的轮数。优先设计单独的目标判断，再设计需要额外交付的任务。'
+                 'reply 只计有 points.reply 的轮次。每轮必写参考回复，独立考查交付时才写回复判据。'
+                 '仅意图轮只考选择哪个目标、对象或范围。多维轮要能分别举出只错一个维度的反例。'
                  '记忆多维可另考受众或表达限制，不扩充工具或记忆权限。')
+        text += _text_hint(part,batch_quotas)
     if 'peaks' in mix:
         text += (' part.mix.peaks 是各会话按顺序必须达到且不得超过的最高档。high_target 是本组高难参考轮数，'
                  '实际按主考依据及难度区间核验。')

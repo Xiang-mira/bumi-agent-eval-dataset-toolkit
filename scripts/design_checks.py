@@ -297,7 +297,12 @@ def turn_checks(case, t, n, row, calls, slots, err):
         _quantity_checks(t, row, warn)
     if n > 1 and t.get('task') in ('语言娱乐', '表演互动') and case['turns'][n-2].get('task') not in (
             '语言娱乐', '表演互动') and not re.search('换个|接着|刚才|上面|再来|改成', text):
-        warn('SCN-03', '会话切换到独立娱乐任务，缺少明显承接', 'F', '通读上下轮，核实是否应另开会话')
+        prior = case['turns'][n-2].get('text','')
+        # A named referent in both utterances is a transition cue. The
+        # independent deletion check still tests whether it is necessary.
+        named = re.findall(r'(?:^|[，。！？、]|把|拿|用)([一-鿿]{2,8})那(?:份|个|本|件|张|条|盏|盆|只|幅)',text)
+        if not any(name in prior for name in named):
+            warn('SCN-03', '会话切换到独立娱乐任务，缺少明显承接', 'F', '通读上下轮，核实是否应另开会话')
     basis = t.get('basis', {}).get('intent') if isinstance(t.get('basis'), dict) else None
     if row[3] == '高' and isinstance(basis, list) and len(basis) == 2 and re.search(
             '直接|无需|没有歧义', clean(basis[1])):

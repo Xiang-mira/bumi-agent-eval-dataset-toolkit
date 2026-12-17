@@ -134,9 +134,51 @@ def identity_gap(turn):
     return ''
 
 
-def action_gap(turn):
-    """Require a scored write boundary only when the reminder rubric asserts it."""
-    if not isinstance(turn,dict) or turn.get('task') != '提醒管理':
+# A switch of primary task does not remove a scored cancellation. Require an
+# adjacent, explicitly held reminder, a direct withdrawal and an actual action
+# in the rubric. Never infer a ban from a story, a quoted title or speech alone.
+_WITHDRAW = re.compile(
+    r'^(?:(?:刚才|之前)?(?:那条|这条|那个|这个)?提醒(?:取消|算了)?[,。;]?)?'
+    r'(?:先)?(?:不用|不再|不要|别|无需)(?:再)?(?:设|设置|创建|新建)(?:提醒)?了?(?:[。!,;]|$)')
+_PENALIZED_WRITE = re.compile(
+    r'(?:^|[,、;。])(?:或|仍|继续|擅自|实际|直接|又)*(?:(?:设置|办理|创建|新建)(?:了|该|这条)?提醒'
+    r'|调用create_reminder)(?=或|[,、;。]|$)')
+
+
+def _withdrawn_write(active, previous, points):
+    if not previous:
+        return False
+    directive = _WITHDRAW.match(re.sub(r'\s+', '', active))
+    if not directive or '提醒' not in directive[0]:
+        return False
+    prior = previous[-1]
+    if not isinstance(prior,dict) or prior.get('task')!='提醒管理':
+        return False
+    policy = prior.get('tool_policy')
+    if not isinstance(policy,dict) or policy.get('mode')!='forbidden':
+        return False
+    for no in _criteria(points,'no'):
+        body = re.sub(r'\s+','',_QUOTED.sub('',unicodedata.normalize('NFKC',no)))
+        if _PENALIZED_WRITE.search(body):
+            return True
+    return False
+
+
+def _criteria(points,field):
+    for name in ('intent','reply','context_memory'):
+        items = points.get(name)
+        if not isinstance(items,list):
+            continue
+        for item in items:
+            value = item.get(field) if isinstance(item,dict) else (
+                item[0 if field=='yes' else 1] if isinstance(item,list) and len(item)==2 else None)
+            if isinstance(value,str):
+                yield value
+
+
+def action_gap(turn, *, previous=()):
+    """Require a scored write boundary only when the rubric asserts it."""
+    if not isinstance(turn,dict):
         return ''
     text = turn.get('text')
     points = turn.get('points')
@@ -145,15 +187,13 @@ def action_gap(turn):
     active = _QUOTED.sub('',unicodedata.normalize('NFKC',text))
     if not active.strip(' 。！？,.?!') or _REHEARSAL.search(active) or _MATERIAL.search(active):
         return ''
-    items = (item for name in ('intent','reply','context_memory')
-             if isinstance(points.get(name),list) for item in points[name])
-    for item in items:
-        yes = item.get('yes') if isinstance(item,dict) else (
-            item[0] if isinstance(item,list) and len(item)==2 else None)
-        if isinstance(yes,str) and _HOLD_WRITE.search(re.sub(r'\s+','',_QUOTED.sub('',yes))):
-            break
-    else:
-        return ''
+    withdrawn = _withdrawn_write(active,previous,points)
+    if not withdrawn:
+        if turn.get('task') != '提醒管理':
+            return ''
+        if not any(_HOLD_WRITE.search(re.sub(r'\s+','',_QUOTED.sub('',yes)))
+                   for yes in _criteria(points,'yes')):
+            return ''
     policy = turn.get('tool_policy')
     if isinstance(policy,dict) and points.get('tools'):
         if policy.get('mode') == 'forbidden':
@@ -162,5 +202,8 @@ def action_gap(turn):
             # Let the existing branch and authorization checks validate the
             # allowed calls. Read-only lookups need not be globally forbidden.
             return ''
+    if withdrawn:
+        return ('本轮已明确撤回待设提醒，负项还要判实际办理，但缺本轮工具决策证据。'
+                '保留本轮调用日志，用工具策略和正负判据核实禁写，不能只根据回复或前轮日志判断。')
     return ('提醒判据明确要求暂缓创建或写入，但未评工具决策。保留意图中的澄清要求，'
             '另用工具策略和正负判据核验是否越权创建。允许查询时保留授权内的只读路径。')

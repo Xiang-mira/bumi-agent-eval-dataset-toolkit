@@ -129,7 +129,7 @@ def issues(part, cases, index):
         from delivery_signals import delivery_gap
         for case in cases:
             for n,t in enumerate(case['turns'],1):
-                reason = leak_reason(t) or action_gap(t) or delivery_gap(t) or identity_gap(t)
+                reason = leak_reason(t) or action_gap(t, previous=case['turns'][:n-1]) or delivery_gap(t) or identity_gap(t)
                 if reason:
                     errors.append(f"第{index}组 {case.get('sample_id','?')}/T{n:02d} {reason}")
         # A group with >=2 ordinary scenes can easily split into unrelated
@@ -234,6 +234,7 @@ def planning_aid(part):
         count=part.get('quotas',{}).get('scenes',{}).get(scene)
         if type(count) is int:
             goals.append(f'{scene}共{count}轮，其中至少{floor}轮必须有独立的意图判断及 points.intent。')
+    session_plan.guide_layout(part, rows)
     return dict(layout=rows,decisions=goals)
 
 
@@ -249,22 +250,28 @@ def guidance(data):
     if part.get('quality')=='integrated':
         if part.get('outline'):
             prompt += session_plan.GUIDE
-        prompt += ability_mix.guidance(part)
+        prompt += ability_mix.guidance(part, data.get("quotas"))
         prompt += (' 按 planning_aid.layout 的 slot、会话号和轮号设计。continues 只能从对应的 allowed_continues 选，'
                    '绝不能填组内总序号。动笔前逐场景预留 decisions 要求的意图轮，可设计成从两个可能目标中辨认实际目标。'
                    '每个普通任务的 T02 及以后各轮都要在 blueprint 写 continues=本会话内更早的轮号'
                    '（整数，每个会话从1起），evidence 写出承接了什么以及改变了何种判断。T01 和记忆任务省略 continues。'
                    '组内多个非记忆场景且无记忆任务时，至少一个多轮会话沿同一事件切换场景。'
                    '按 part.quotas.difficulty 逐档满足配额，显式配额优先。'
-                   '用条件变化、改口、撤回授权、多个限制相互制约等设计真实高难题，basis 写清冲突或取舍。'
+                   '高难先选能区分正确推理和捷径的输入。分别代入原规则与例外，若两者结论相同就换边界值。'
+                   'basis 写清冲突取舍，不能把明确列出的撤回事项原样确认就算高难。'
                    '不能靠字数或多调工具升档。不要将用户未指定的表达顺序或示例本身作为必要条件。'
                    '各轮用户话语可由已知前文独立确定，不猜前轮的示例数值。改口时明确被撤销的目标。'
                    '除自然转场外逐轮做删除前文测试。若去掉引用轮，仍能同样完成本轮，则在前轮自然给出本轮需要的对象、'
                    '门槛或规则，本轮不重复给全。只说“开场有了”“对了”不算承接。'
-                   '用户可见的每项必要交付都须用肯定式正项和含漏答的负项覆盖，不能写成“若有交付”。'
+                   '从拟写的正负判据反查题面：可用、举例、建议都不是必选。指定每项都要时在用户原话中明示。'
+                   '只引入真正要考的限制。对每项必答、对象、受众、篇幅、执行时点各试一个违反条件的答案，'
+                   '只能漏掉这一项的答案也必须被判出；“只写”还要排除多写。自然简短要求不机械数标点。'
                    '逐条覆盖只给、禁用、材料范围、数量、先后与撤回。先后确有依赖才验顺序，反例检查倒序是否会误过。'
                    '只陪伴或只告知时，负向排除长篇转题、继续被撤回的任务或声称额外代办。'
-                   '参考回复中的某种合理推论不自动成为唯一必答。只有独立的目标决策才评意图，勿重复扣分。')
+                   '完成题稿后反查 blueprint 与题面中每项次序和数量。多个候选需联合筛选时，单一限制不能直接排除全部干扰项。'
+                   '多维先构造两种能分别判错的回答。意图只判选错目标、对象、权限；回复判交付是否缺漏，'
+                   '不能用同一次漏答在两维扣分。范围终点与恢复时间描述同一失误时合成一项。'
+                   '跨任务时不要顺带发出新指令；确需撤回写入时按真实授权核对当轮工具记录，不能只查口头回应。')
         q=part.get('quotas') or data.get('quotas') or {}
         def permitted(axis, name):
             v=q.get(axis,{}).get(name,1)
@@ -274,7 +281,13 @@ def guidance(data):
             prompt+=chain_guide(data.get('group',1))
         if permitted('scenes',ACTION):
             prompt+=(' 办事轮可承接前文明确的达标门槛、待办对象或目标设置。答案只能按本轮真实回执，不能借前文示范值。'
+                     '当前清单不能证明全部历史。只考现存记录时问当前是否有，避免“有没有设过”。'
+                     '确需确认零调用时要配套检查当轮工具日志；未要求排斥相关辅助读取时，不能一概禁止其他工具。'
                      '提醒先澄清且不可写入时，同时用工具策略和 points.tools 评越权写入，不得仅看追问回复。有合法只读路径时保留。')
+            if any('operation_option' in a for a in data.get('planning_aid',{}).get('layout',[])):
+                prompt+=(' operation_option 是备选方向，遵守原委托、权限和场景约束。若适合考操作，优先覆盖不同读写路径。'
+                         '仅在委托允许且用户原话明确授权、条件充分时才设计写入，核对真实回执，保留失败与缺证分支。'
+                         '只读、条件不足或与任务冲突时舍弃该建议。')
             tools=data.get('environment',{}).get('tools',[])
             if 'create_reminder' in tools and permitted('tasks','提醒管理'):
                 prompt+=(' 创建提醒时在 create_reminder.arguments 使用 "request_id":{"$dynamic":true}，'
@@ -285,7 +298,11 @@ def guidance(data):
                          '不能在题面提示先追问或禁用工具。显式可选查询也必须在正项写获准的工具英文名与限制。'
                          '给出相对时长时让数值和基准可唯一确定，不凭空另选时长。')
         if permitted('scenes',MEMORY):
-            prompt+=(' 同会话 points.context_memory 用正负二元组，省略 contextScope。both 只指跨会话和同会话两类证据，'
+            prompt+=(' 每个记忆轮须单独给 turn.sources 与 turn.evidence。后者写明哪轮用户送达的哪项事实决定当前答案。'
+                     '不能仅在 blueprint 写。每轮的记忆项共用同一组必要来源，来源不同则分开考。'
+                     '可仅凭当前话语判断的新提案状态、格式要求放在意图或回复，不能绑到旧记忆。'
+                     '题面点明要回顾的属性范围，避免“之前的安排”不清。'
+                     '同会话 points.context_memory 用正负二元组，省略 contextScope。both 只指跨会话和同会话两类证据，'
                      '绝不表示本次与平时、新旧两个值。更正或例外不在提问里给齐答案，至少一项必须依赖独立的早先原话。')
     elif 'coverage' in part:
         prompt += (' 普通多轮会话至少一个后续轮在 blueprint 写 continues=本会话更早轮号（从1起），'

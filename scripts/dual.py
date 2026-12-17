@@ -291,6 +291,8 @@ class Engine:
         author_payload.prepare(instructions,s['frozen'])
         if s['frozen'].get('compact_output'):
             instructions['examples']=author_payload.compact_examples(instructions['examples'])
+        if part.get('outline'):
+            author_payload.prepare_outline(instructions,s['frozen'])
         if s['frozen'].get('tool_scope') is not None:
             instructions['frozen_tools']=deepcopy(s['frozen']['tool_scope'])
         elif len(plan)>1 and not part.get('outline'):
@@ -351,13 +353,18 @@ class Engine:
                     failures.append(str(exc))
             if isinstance(output,dict) and isinstance(output.get('batch'),dict):
                 cfg=output['batch']
-                failures+=batch_plan.context_failures(output,context)
+                failures+=batch_plan.context_failures(output,context,
+                    planned=len(plan)>1 and bool(part.get('outline')))
                 if part.get('quotas'):
                     cfg['quotas']=part['quotas']
                 if len(plan)==1 and s.get('quotas'):
                     cfg['quotas']=s['quotas']
             before=digest(output)
             output,normalized=canonical_draft(output)
+            if part.get('quality')=='integrated' and isinstance(output,dict) and blueprint:
+                bound=author_retry.bind_memory_proof(output,blueprint)
+                if bound:
+                    normalized['memory_proofs']=bound
             assembled=author_retry.assemble_reviews(output,blueprint)
             if assembled:
                 normalized['design_reviews']=assembled

@@ -99,6 +99,50 @@ class Commission(unittest.TestCase):
             coverage_plan.check_design(rows,part,part['quotas'])
         self.assertTrue(session_plan.submitted(part,[dict(turns=rows)],1))
 
+    def test_author_source_suggestions_respect_local_layout_and_frozen_contract(self):
+        for n,cap in ((27,32),(73,10),(500,10)):
+            parts=plan(n,inventory(n),cap)
+            original=deepcopy(parts)
+            kinds=Counter()
+            for p in parts:
+                rows=coverage_plan.planning_aid(p)['layout']
+                for r,aid in zip(p['outline'],rows,strict=True):
+                    kinds[r['link']]+=1
+                    end={'memory':1,'distant':aid['turn']-2}.get(r['link'],aid['turn'])
+                    self.assertEqual(aid['allowed_continues'],list(range(1,end)))
+                    self.assertEqual('contrast' in aid, r.get('challenge',False))
+                    if r['link'] not in ('dependent','distant'):
+                        self.assertNotIn('bridge',aid)
+                        continue
+                    bridge=aid['bridge']
+                    self.assertIn('→',bridge['effect'])
+                    self.assertIn(bridge['source'],aid['allowed_continues'])
+                    local=aid['slot']-aid['turn']+bridge['source']-1
+                    self.assertEqual(rows[local]['session'],aid['session'])
+                    self.assertNotEqual(p['outline'][local]['link'],'memory')
+                    if r['link']=='distant':
+                        self.assertGreaterEqual(aid['turn']-bridge['source'],3)
+            self.assertTrue(all(kinds[k] for k in ('dependent','distant','memory')))
+            self.assertEqual(original,parts)
+
+    def test_author_hints_cover_cross_scene_and_vary_with_actual_task(self):
+        part=dict(session_lengths=[3,2],outline=[
+            dict(scene='知识与学习',task='知识问答',link='start'),
+            dict(scene='行动与办事',task='设备管理',link='dependent'),
+            dict(scene='知识与学习',task='知识问答',link='dependent',challenge=True,skill='条件分支'),
+            dict(scene='玩乐与互动',task='语言娱乐',link='start'),
+            dict(scene='行动与办事',task='提醒管理',link='dependent',challenge=True,skill='时点与有效期')])
+        aids=coverage_plan.planning_aid(part)['layout']
+        self.assertEqual(aids[1]['bridge']['source'],1)
+        self.assertEqual(aids[2]['bridge']['source'],1)
+        self.assertEqual(aids[4]['bridge']['source'],1)
+        self.assertNotEqual(aids[1]['bridge']['effect'],aids[4]['bridge']['effect'])
+        self.assertNotEqual(aids[2]['contrast'],aids[4]['contrast'])
+        self.assertEqual(set(name for name,_ in session_plan._HARD),set(session_plan._CONTRASTS))
+        legacy=dict(session_lengths=[2])
+        layout=coverage_plan.planning_aid(legacy)['layout']
+        self.assertTrue(all('bridge' not in a and 'contrast' not in a for a in layout))
+
     def test_skewed_memory_dependencies_sources_and_accurate_tiers(self):
         random=Random(710)
         for cap in (2,3,5,8,10,17,32):

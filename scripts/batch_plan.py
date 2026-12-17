@@ -19,7 +19,11 @@ _TOOL_LIST = re.compile(
 # dotted keys must not grant an identity or enable memory for all groups.
 _SHARED = re.compile(
     r'(?<![A-Za-z0-9_.])(?:batch\.)?(identity|timezone|memory|schema|revision)\s*=(?!=)\s*')
+# Free-form metadata belongs to the commission, never to the first author
+# that happens to finish. Require a qualified name for these common words.
+_METADATA = re.compile(r'(?<![A-Za-z0-9_.])batch\.(environment|profile|date|initial_state)\s*=(?!=)\s*')
 _LITERAL = re.compile(
+    r'(?s:```.*?(?:```|$)|~~~.*?(?:~~~|$)|`[^`]*`)|'
     r'''"(?:[^"\\]|\\.)*"|(?<![A-Za-z0-9])'(?:[^'\\]|\\.)*'|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』''')
 _BARE = re.compile(r'[A-Za-z0-9_+./:@-]+')
 _SHARED_FIELDS = ('identity','profile','timezone','memory','initial_state','date','environment',
@@ -46,26 +50,43 @@ def _assignments(text, pattern):
             yield match
 
 
+def _unique_metadata(pairs):
+    obj = dict(pairs)
+    if len(obj)!=len(pairs):
+        raise ValueError('共享条件字段重复')
+    return obj
+
+
 def _declared_value(text, match, label):
     key = match[1]
     start = match.end()
-    if text.startswith('"', start):
+    if text.startswith('"', start) or (
+            key in ('profile','initial_state') and text.startswith(('{','['),start)):
         try:
-            value, end = json.JSONDecoder().raw_decode(text, start)
+            value, end = json.JSONDecoder(object_pairs_hook=_unique_metadata).raw_decode(text,start)
+            json.dumps(value,ensure_ascii=False,allow_nan=False).encode('utf8')
         except ValueError as exc:
             raise ValueError(f'{label} batch.{key} 声明不完整') from exc
     else:
+        if match.re is _METADATA:
+            raise ValueError(f'{label} batch.{key} 须以 JSON 字符串或受支持的结构明确声明')
         token = _BARE.match(text, start)
         if not token:
             raise ValueError(f'{label} batch.{key} 请明确赋值，文本用 JSON 双引号')
         value, end = token[0], token.end()
         if key == 'memory' and value in ('true', 'false'):
             value = value == 'true'
+    if (match.re is _METADATA and end<len(text) and
+            not re.match(r'[\s,，。;；！、]',text[end])):
+        raise ValueError(f'{label} batch.{key} 声明不完整')
     if end < len(text) and re.match(r'[A-Za-z0-9_@=+"%]', text[end]):
         raise ValueError(f'{label} batch.{key} 声明不完整')
     if key == 'memory':
         if type(value) is not bool:
             raise ValueError(f'{label} batch.memory 请使用布尔值 true 或 false')
+    elif isinstance(value,(dict,list)):
+        if not value:
+            raise ValueError(f'{label} batch.{key} 请明确提供内容或省略')
     elif not value.strip() or value.strip() != value:
         raise ValueError(f'{label} batch.{key} 不可为空或带首尾空白')
     elif key == 'timezone':
@@ -89,7 +110,7 @@ def shared_context(parts, request, tool_scope):
     declarations = [('整批', request)] + [
         (f'第{i}组', part.get('request', '')) for i, part in enumerate(parts, 1)]
     for label, text in declarations:
-        for match in _assignments(text, _SHARED):
+        for match in (*_assignments(text, _SHARED), *_assignments(text, _METADATA)):
             key = match[1]
             value = _declared_value(text, match, label)
             if key in context and not _agrees(key, context[key], value):
@@ -107,12 +128,16 @@ def shared_context(parts, request, tool_scope):
     return context
 
 
-def context_failures(doc, context):
+def context_failures(doc, context, *, planned=False):
     """Apply only uncontroversial defaults on a private draft; reject edits atomically."""
     batch = doc.get('batch') if isinstance(doc, dict) else None
     if not isinstance(batch, dict):
         return ['需要完整的 batch、cases 底稿']
     problems = []
+    if planned:
+        for field in ('environment','date','profile','initial_state'):
+            if field in batch and field not in context:
+                problems.append(f'batch.{field} 未由整批声明。不得自设共享条件，将本会话的执行步骤放到 execution')
     for key, value in context.items():
         if key in batch and not _agrees(key, batch[key], value):
             prefix = 'MAP-01 ' if key in ('schema','revision') else ''

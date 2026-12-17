@@ -10,7 +10,7 @@ import tool_contracts as tools
 AUTHOR = """ 题稿字段 draft 含 batch 和 cases。batch.schema="v3"，batch.revision="51139b7" 为平台版本，agent_revision 仅用于查参数，不得填入底稿。看图识物须通过当轮视觉工具取得输入，case.preconditions 仅支持 memoryContains 文本数组。跨会话题同时引用本会话和其他会话时，混合证据项显式用 {"yes":"…","no":"…","contextScope":"both"}。按设计和配额完成各轮，不复制示例。若已给出 frozen_tools，batch.tools 可省略，由程序原样填入。逐个对应用户明确提出的数量、语序、角色、比较对象与禁止动作。数量按可观察的交付核对，不能靠标点机械分句。除非用户指定，不加人称、措辞、解释步骤等要求。意图只判独立决策，不能把未完成的回复再扣一次。模型只填底稿字段，16列由程序生成。仅回复题用 basis.reply=[难度,具体关键判断]，只给真正独立的意图、记忆项各自同格式 basis。工具不写 basis.tools。不同维度难度不同时用 primary 指定一个真实主考点(intent/context_memory/tools/reply)，整轮据它定档。正常路径 1/2/3 次工具对应工具低中高，另行统计。普通承接不打记忆标签。只有记忆管理、记忆检索有 context_memory，必须有对应的 context 和早于本轮的 sources、证据。新会话 T01 不得标同一会话或引用自身。不能把当前直接给出的答案当成召回。跨会话准备身份、记忆授权和送达顺序。临时例外明确开始和失效边界，长期答案不可仅靠反转当前两项顺序推得。区分明确要求保存和仅允许环境保存。时间属于硬约束时须有可比较的事件证据。
 会话级 completion.required_checks 引用实际判据。required_branches 仅选必需分支，多项另写 case.completion_review 说明为何能同时成立。只允许 batch.tools 内入口，示例不授予权限。web_search 另需 case.allow_web_search=true，不能调 set_output_light。按 rejection 重交时保持原需求和考点，不能删题、降难或删除失败路径。"""
 _TOOL_AUTHOR = """
-工具参数及验收证据遵循 parameter_catalog。points.tools 只写 [正向,负向]，正项含真实工具名和关键参数，不加 id。多条按条款顺序绑定调用下标，如 tool_score_groups=[{"calls":[0]},{"calls":[1]}]，有 tool_semantics 时另给各组 semantic_ids。auto_tools_N 和 auto_args_N 分别检查第 N 轮全部工具策略和静态参数，勿按调用编号或引用评分组。
+工具参数及验收证据遵循 parameter_catalog。points.tools 是 [[正项文本,负项文本]]，不用 tool/rules 包装。正项只写绑定的英文工具名和关键参数，其他工具禁用要求放负项。确实禁用全部调用时用 tool_policy={"mode":"forbidden","calls":[]}，正项明确禁止任何调用。多条按条款顺序绑定调用下标，如 tool_score_groups=[{"calls":[0]},{"calls":[1]}]，有 tool_semantics 时另给各组 semantic_ids。auto_tools_N 和 auto_args_N 分别检查第 N 轮全部工具策略和静态参数，勿按调用编号或引用评分组。
 回复依赖结果时 evidence 指明轮次、工具、真实字段或 paths=["$"]，同名调用用 call=0、1 或 "last" 区分首查与回查。condition 只能为 {"branch":"前置分支ID","when":"met"} 或 when 为 "conflict" 的对象。normal 列成功路径下标，顺序要求用轮级 rules 对象 {"orderedTools":true}。视觉与检索须核实当轮结果可支持结论。每次写入和状态目标需独立回执分支和完成证据，调用不等于成功。readback_after 只用于提醒写后 get_reminders。verification_turns 默认空，仅用于带非空 result 的无条件必调提醒或时钟查询。动态动作和非空 cues 必须有操作者 deployment 授权。"""
 
 
@@ -350,6 +350,11 @@ def feedback(doc,blueprint,custom=None,*,recheck=False,publishing=False):
             problems.append('MAP-01 新建 batch.schema 填 v3，batch.revision 填平台版本 51139b7，不能填 Agent 源码号')
         condition_errors=set()
         idx=flatten(doc)
+        from author_retry import point_shape
+        malformed = [f'{k} POINT-04 {reason}' for k,t in idx.items()
+                     if isinstance(t,dict) and (reason:=point_shape(t.get('points')))]
+        if malformed:
+            return problems+malformed
         if len(idx)!=len(blueprint) or len(make_grid(doc))!=len(blueprint):
             return ['轮数不匹配或编号重复，按冻结计划逐轮恢复']
         for (k,t),plan,(case,n,_) in zip(idx.items(),blueprint,iter_turns(doc),strict=True):

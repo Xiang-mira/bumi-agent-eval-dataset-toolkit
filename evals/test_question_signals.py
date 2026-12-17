@@ -74,3 +74,18 @@ class ReminderBoundary(unittest.TestCase):
         for text in ('排练一下提醒的对话。','翻译“晚点提醒我备份”。','提醒内容是：先不创建提醒。'):
             self.assertEqual(action_gap(dict(self.turn,text=text)),'')
         self.assertEqual(action_gap(dict(self.turn,task='日常交流')),'')
+
+    def test_withdrawal_in_the_next_task_needs_current_evidence(self):
+        previous = [dict(self.turn,tool_policy=dict(mode='forbidden',calls=[]))]
+        t = dict(task='语言娱乐',text='提醒取消，不用设了。给活动想一句口号。',
+                 points=dict(reply=[['仅给一句口号。','加入其他说明、继续办理提醒或声称已经代办。']]))
+        self.assertIn('本轮工具决策',action_gap(t,previous=previous))
+        self.assertEqual(action_gap(t),'')
+        self.assertEqual(action_gap(t,previous=[dict(self.turn,tool_policy=dict(mode='required'))]),'')
+        for text in ('把“提醒取消，不用设了”写进口号。','提醒取消了吗？','假如提醒取消，不用设了。'):
+            self.assertEqual(action_gap(dict(t,text=text),previous=previous),'')
+        spoken = dict(reply=[['仅给一句口号。','声称已经创建提醒。']])
+        self.assertEqual(action_gap(dict(t,points=spoken),previous=previous),'')
+        t['tool_policy'] = dict(mode='forbidden',calls=[])
+        t['points']['tools'] = [['本轮禁调。','本轮有调用。']]
+        self.assertEqual(action_gap(t,previous=previous),'')

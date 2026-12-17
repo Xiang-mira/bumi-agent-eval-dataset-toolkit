@@ -66,6 +66,67 @@ class AbilityMix(unittest.TestCase):
                             self.assertLessEqual(p['coverage']['intent_min'].get(s,0),p['quotas']['scenes'][s])
                         self.assertFalse(mix.issues(p,[dict(turns=rows)],1))
 
+    def test_text_mix_satisfies_joint_bounds_for_all_small_intervals(self):
+        for n in range(1,7):
+            pairs = [(a,b) for a in range(n+1) for b in range(a,n+1)]
+            for floor in range(n+1):
+                for a,b in pairs:
+                    for c,d in pairs:
+                        band = dict(multi=[a,b],reply=[c,d])
+                        counts = mix._text_counts(n,band,floor,False)
+                        possible = any(x>=a and x<=b and c<=y<=d and n+x-y>=floor
+                                       for x,y in pairs)
+                        self.assertEqual(counts is not None,possible,(n,band,floor))
+                        if counts is not None:
+                            self.assertEqual(sum(counts.values()),n)
+                            self.assertGreaterEqual(min(counts.values()),0)
+                            both = counts['意图+回复']
+                            self.assertTrue(a<=both<=b)
+                            self.assertTrue(c<=both+counts['仅回复']<=d)
+                            self.assertGreaterEqual(both+counts['仅意图'],floor)
+                        if floor:
+                            continue
+                        memory = mix._text_counts(n,band,0,True)
+                        self.assertEqual(memory is not None,c<=b)
+                        if memory:
+                            self.assertEqual(sum(memory.values()),n)
+                            self.assertGreaterEqual(min(memory.values()),0)
+                            self.assertTrue(a<=n-memory['仅记忆']<=b)
+                            self.assertTrue(c<=memory['记忆+回复']<=d)
+
+    def test_joint_mix_reaches_author_prompt_without_changing_plan(self):
+        from production import author_prompt
+        scene = '知识与学习'
+        p = dict(turns=3,quality='integrated',session_lengths=[3],
+                 quotas=dict(scenes={scene:3},tasks={'知识问答':3,'实时查询':[0,0]}),
+                 coverage=dict(multi_min=2,intent_min={scene:2}),
+                 mix=dict(scenes={scene:dict(multi=[2,3],reply=[1,2])}))
+        original = deepcopy(p)
+        prompt = author_prompt(dict(part=p,parameter_catalog={}))
+        self.assertIn('意图+回复2轮、仅意图1轮',prompt)
+        self.assertIn('points.reply',prompt)
+        self.assertEqual(p,original)
+        constrained = author_prompt(dict(part=p,parameter_catalog={},
+                                         quotas={'dimensions':{'回复质量':1}}))
+        self.assertNotIn('意图+回复2轮',constrained)
+        self.assertNotIn('意图+回复2轮',mix.guidance(p,{'tools':{'web_search':1}}))
+        p['quotas']['dimensions'] = {'工具决策':1}
+        self.assertNotIn('意图+回复2轮',mix.guidance(p))
+        del p['quotas']['dimensions']
+        p['quotas']['tasks'] = {'知识问答':2,'实时查询':1}
+        self.assertNotIn('意图+回复2轮',mix.guidance(p))
+        p['quotas'].pop('tasks')
+        p['coverage']['multi_min'] = 3
+        self.assertNotIn('意图+回复2轮',mix.guidance(p))
+
+    def test_memory_and_tool_tasks_keep_their_own_contracts(self):
+        p = dict(quotas=dict(scenes={'行动与办事':1,'个性化记忆':4}),
+                 mix=dict(scenes={'行动与办事':dict(multi=[1,1],reply=[0,1]),
+                                  '个性化记忆':dict(multi=[2,4],reply=[0,1])}))
+        hint = mix.guidance(p)
+        self.assertIn('记忆+回复1轮、记忆+意图1轮、仅记忆2轮',hint)
+        self.assertNotIn('行动与办事可用',hint)
+
     def test_preserves_explicit_axes_independently(self):
         parts = commission([[2],[4],[7],[8]])
         mix.assign(parts,{'dimensions':{'意图理解':0}})

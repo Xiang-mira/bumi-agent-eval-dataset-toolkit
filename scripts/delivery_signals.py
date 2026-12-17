@@ -1,7 +1,7 @@
 """Conservative checks for explicit, unconditional spoken deliverables."""
 import re
 
-from dataset_io import point
+from dataset_io import DIM, point
 
 _OPTIONAL = re.compile(r'(?:若|如|如果|倘若)(?:有|已|能|实际)?(?:给出|交付|提供|输出|作答|回答|回应|回复)')
 _CARE = r'(?:安慰|宽慰|鼓励|打打气|打气|慰问|安抚)'
@@ -15,10 +15,41 @@ _ONLY = re.compile(r'(?:只|仅|限于|限给|限说|就说).{0,12}(?:谜面|线
 _EXTRA = re.compile(r'(?:额外|附加|添加|附带|多余|夹带|加上|加了).{0,7}(?:解释|旁白|内容|文字|开场|说明|话语)')
 
 
+def _duplicate_pair(points):
+    """Reject only an identical, unconditional rule with identical evidence.
+
+    Similar wording, one coincident counterexample and shared evidence across
+    different criteria all need semantic review. Tool calls have separate IDs.
+    """
+    if not isinstance(points,dict):
+        return ''
+    seen = {}
+    for name in ('intent','context_memory','reply'):
+        items = points.get(name)
+        if not isinstance(items,list):
+            continue
+        for index,item in enumerate(items,1):
+            try:
+                pair = point(item)
+            except ValueError:
+                continue
+            if set(pair)!={'yes','no'} or any(not isinstance(v,str) or not v.strip() for v in pair.values()):
+                continue
+            key = (pair['yes'].strip(),pair['no'].strip())
+            location = f'{DIM[name]}第{index}项'
+            if key in seen:
+                return f'{seen[key]}与{location}的正负判据完全一致。请区分可独立判错的要求，避免同一错误重复计分。'
+            seen[key] = location
+    return ''
+
+
 def delivery_gap(turn):
     """Return one actionable reason. Uncertain scopes stay with independent review."""
     if not isinstance(turn,dict) or not isinstance(turn.get('text'),str):
         return ''
+    duplicate = _duplicate_pair(turn.get('points'))
+    if duplicate:
+        return duplicate
     text = re.sub(r'“[^”]*”|「[^」]*」|"[^"]*"','',turn['text'])
     policy = turn.get('tool_policy',{})
     if (not isinstance(policy,dict) or policy.get('mode') in ('required','optional')

@@ -108,7 +108,10 @@ def _language_checks(row, names, calls, mode, ordered, branches, last_device, er
     text = active_instruction(row[5])
     required = [c['name'] for c in calls if mode ==
                 'required' and not c.get('optional') and not c.get('condition')]
-    if (set(names) & _MUTATING) and re.search(r'(?:拟|改写|润色|翻译|复述|模仿|练习|排练).{0,12}(?:指令|命令|这句话|台词|一句话|一句)', text):
+    # "从我这句话算" is a time origin, not a request to rehearse a command.
+    # Mask only this token; retain any other quotation/denial in the same text.
+    speech = re.sub(r'((?:从|自)(?:我|你)?)这句话(?=(?:开始)?(?:算|计时|起算))',r'\1此刻',text)
+    if (set(names) & _MUTATING) and re.search(r'(?:拟|改写|润色|翻译|复述|模仿|练习|排练).{0,12}(?:指令|命令|这句话|台词|一句话|一句)', speech):
         err('AUTH-01', '代拟、转述或排练中配置了实际操作', '核对用户是否另外授权执行引述的命令', 'F', 'review')
     conflict = {name for name in names if name in _DENIAL and re.search(_DENIAL[name], text)}
     if text != row[5]:
