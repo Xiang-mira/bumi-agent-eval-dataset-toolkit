@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="774" viewBox="0 0 1080 774" role="img" aria-labelledby="title desc" xml:lang="zh-CN">
+  <title id="title">50 轮预检示例的会话与任务分布</title>
+  <desc id="desc">按 docs/quotas-50.json 在无近期历史的项目中预检，11 个会话共 50 轮。每行一个会话。第 3、7 个会话各 8 轮，最后三个会话包含记忆任务。最高档是本会话计划达到的最高难度。</desc>
+  <defs>
+    <style>
+      text{font:500 21px "Microsoft YaHei","PingFang SC","Noto Sans CJK SC","Source Han Sans SC",sans-serif; fill:#143c32}
+      .title{font-size:32px;font-weight:700;fill:#093f32}
+      .hint{font-size:21px;fill:#376757}
+      .mid{text-anchor:middle}
+      .row{font-weight:700;fill:#285646}
+      .head text{fill:white;font-weight:600;font-size:21px}
+      .s0{fill:#b6e7d8}.s1{fill:#e1f2e2}.s2{fill:#f5e9b9}.s3{fill:#cbe3ae}.s4{fill:#167154}
+      .mid .s4+text{fill:white}
+    </style>
+  </defs>
+  <rect x="1" y="1" width="1078" height="772" rx="26" fill="#fbfdfb" stroke="#c8e1d3" stroke-width="2"/>
+  <text x="34" y="55" class="title">50 轮 · 11 个会话</text>
+  <text x="1046" y="52" text-anchor="end" class="hint">预检示例　·　每行一个会话，从左到右阅读</text>
+  <g>
+    <rect x="49" y="90" width="25" height="25" rx="7" class="s0"/><text x="84" y="111">知识与学习</text>
+    <rect x="248" y="90" width="25" height="25" rx="7" class="s1"/><text x="283" y="111">闲聊与陪伴</text>
+    <rect x="447" y="90" width="25" height="25" rx="7" class="s2"/><text x="482" y="111">玩乐与互动</text>
+    <rect x="646" y="90" width="25" height="25" rx="7" class="s3"/><text x="681" y="111">行动与办事</text>
+    <rect x="845" y="90" width="25" height="25" rx="7" class="s4"/><text x="880" y="111">个性化记忆</text>
+  </g>
+  <rect x="23" y="138" width="1034" height="51" rx="10" fill="#084c3b"/>
+  <g class="head mid"><text x="62" y="171">会话</text><text x="148" y="171">第 1 轮</text><text x="250" y="171">第 2 轮</text><text x="352" y="171">第 3 轮</text><text x="454" y="171">第 4 轮</text><text x="556" y="171">第 5 轮</text><text x="658" y="171">第 6 轮</text><text x="760" y="171">第 7 轮</text><text x="862" y="171">第 8 轮</text><text x="978" y="171">最高难度</text></g>
+  <path d="M914 195V697" stroke="#cee3d8" stroke-width="2"/>
+  <g class="mid" transform="translate(0 197)">
+    <text x="62" y="28" class="row">01</text>
+    <rect x="99" width="98" height="40" rx="6" class="s3"/><text x="148" y="28">设备管理</text>
+    <rect x="201" width="98" height="40" rx="6" class="s3"/><text x="250" y="28">设备管理</text>
+    <text x="978" y="28" class="row">低</text>
+  </g>
+  <g class="mid" transform="translate(0 243)">
+    <text x="62" y="28" class="row">02</text>
+    <rect x="99" width="98" height="40" rx="6" class="s3"/><text x="148" y="28">提醒管理</text>
+    <rect x="201" width="98" height="40" rx="6" class="s2"/><text x="250" y="28">表演互动</text>
+    <rect x="303" width="98" height="40" rx="6" class="s2"/><text x="352" y="28">表演互动</text>
+    <rect x="405" width="98" height="40" rx="6" class="s2"/><text x="454" y="28">表演互动</text>
+    <text x="978" y="28" class="row">高</text>
+  </g>
+  <g class="mid" transform="translate(0 289)">
+    <text x="62" y="28" class="row">03</text>
+    <rect x="99" width="98" height="40" rx="6" class="s0"/><text x="148" y="28">知识问答</text>
+    <rect x="201" width="98" height="40" rx="6" class="s0"/><text x="250" y="28">知识问答</text>
+    <rect x="303" width="98" height="40" rx="6" class="s0"/><text x="352" y="28">知识问答</text>
+    <rect x="405" width="98" height="40" rx="6" class="s0"/><text x="454" y="28">实时查询</text>
+    <rect x="507" width="98" height="40" rx="6" class="s0"/><text x="556" y="28">实时查询</text>
+    <rect x="609" width="98" height="40" rx="6" class="s2"/><text x="658" y="28">语言娱乐</text>
+    <rect x="711" width="98" height="40" rx="6" class="s2"/><text x="760" y="28">语言娱乐</text>
+    <rect x="813" width="98" height="40" rx="6" class="s2"/><text x="862" y="28">语言娱乐</text>
+    <text x="978" y="28" class="row">高</text>
+  </g>
+  <g class="mid" transform="translate(0 335)">
+    <text x="62" y="28" class="row">04</text>
+    <rect x="99" width="98" height="40" rx="6" class="s2"/><text x="148" y="28">表演互动</text>
+    <rect x="201" width="98" height="40" rx="6" class="s2"/><text x="250" y="28">表演互动</text>
+    <rect x="303" width="98" height="40" rx="6" class="s2"/><text x="352" y="28">语言娱乐</text>
+    <text x="978" y="28" class="row">中</text>
+  </g>
+  <g class="mid" transform="translate(0 381)">
+    <text x="62" y="28" class="row">05</text>
+    <rect x="99" width="98" height="40" rx="6" class="s0"/><text x="148" y="28">看图识物</text>
+    <rect x="201" width="98" height="40" rx="6" class="s2"/><text x="250" y="28">语言娱乐</text>
+    <rect x="303" width="98" height="40" rx="6" class="s1"/><text x="352" y="28">交互控制</text>
+    <rect x="405" width="98" height="40" rx="6" class="s1"/><text x="454" y="28">交互控制</text>
+    <text x="978" y="28" class="row">高</text>
+  </g>
+  <g class="mid" transform="translate(0 427)">
+    <text x="62" y="28" class="row">06</text>
+    <rect x="99" width="98" height="40" rx="6" class="s1"/><text x="148" y="28">交互控制</text>
+    <rect x="201" width="98" height="40" rx="6" class="s0"/><text x="250" y="28">看图识物</text>
+    <rect x="303" width="98" height="40" rx="6" class="s3"/><text x="352" y="28">提醒管理</text>
+    <rect x="405" width="98" height="40" rx="6" class="s3"/><text x="454" y="28">提醒管理</text>
+    <text x="978" y="28" class="row">高</text>
+  </g>
+  <g class="mid" transform="translate(0 473)">
+    <text x="62" y="28" class="row">07</text>
+    <rect x="99" width="98" height="40" rx="6" class="s3"/><text x="148" y="28">设备管理</text>
+    <rect x="201" width="98" height="40" rx="6" class="s3"/><text x="250" y="28">设备管理</text>
+    <rect x="303" width="98" height="40" rx="6" class="s3"/><text x="352" y="28">设备管理</text>
+    <rect x="405" width="98" height="40" rx="6" class="s3"/><text x="454" y="28">提醒管理</text>
+    <rect x="507" width="98" height="40" rx="6" class="s3"/><text x="556" y="28">提醒管理</text>
+    <rect x="609" width="98" height="40" rx="6" class="s0"/><text x="658" y="28">知识问答</text>
+    <rect x="711" width="98" height="40" rx="6" class="s0"/><text x="760" y="28">实时查询</text>
+    <rect x="813" width="98" height="40" rx="6" class="s0"/><text x="862" y="28">看图识物</text>
+    <text x="978" y="28" class="row">高</text>
+  </g>
+  <g class="mid" transform="translate(0 519)">
+    <text x="62" y="28" class="row">08</text>
+    <rect x="99" width="98" height="40" rx="6" class="s1"/><text x="148" y="28">日常交流</text>
+    <rect x="201" width="98" height="40" rx="6" class="s1"/><text x="250" y="28">日常交流</text>
+    <rect x="303" width="98" height="40" rx="6" class="s1"/><text x="352" y="28">交互控制</text>
+    <rect x="405" width="98" height="40" rx="6" class="s1"/><text x="454" y="28">交互控制</text>
+    <text x="978" y="28" class="row">中</text>
+  </g>
+  <g class="mid" transform="translate(0 565)">
+    <text x="62" y="28" class="row">09</text>
+    <rect x="99" width="98" height="40" rx="6" class="s1"/><text x="148" y="28">日常交流</text>
+    <rect x="201" width="98" height="40" rx="6" class="s4"/><text x="250" y="28">记忆管理</text>
+    <rect x="303" width="98" height="40" rx="6" class="s4"/><text x="352" y="28">记忆管理</text>
+    <rect x="405" width="98" height="40" rx="6" class="s4"/><text x="454" y="28">记忆管理</text>
+    <rect x="507" width="98" height="40" rx="6" class="s4"/><text x="556" y="28">记忆检索</text>
+    <text x="978" y="28" class="row">高</text>
+  </g>
+  <g class="mid" transform="translate(0 611)">
+    <text x="62" y="28" class="row">10</text>
+    <rect x="99" width="98" height="40" rx="6" class="s1"/><text x="148" y="28">日常交流</text>
+    <rect x="201" width="98" height="40" rx="6" class="s4"/><text x="250" y="28">记忆检索</text>
+    <rect x="303" width="98" height="40" rx="6" class="s4"/><text x="352" y="28">记忆检索</text>
+    <rect x="405" width="98" height="40" rx="6" class="s4"/><text x="454" y="28">记忆检索</text>
+    <text x="978" y="28" class="row">高</text>
+  </g>
+  <g class="mid" transform="translate(0 657)">
+    <text x="62" y="28" class="row">11</text>
+    <rect x="99" width="98" height="40" rx="6" class="s1"/><text x="148" y="28">日常交流</text>
+    <rect x="201" width="98" height="40" rx="6" class="s4"/><text x="250" y="28">记忆管理</text>
+    <rect x="303" width="98" height="40" rx="6" class="s4"/><text x="352" y="28">记忆管理</text>
+    <rect x="405" width="98" height="40" rx="6" class="s4"/><text x="454" y="28">记忆检索</text>
+    <text x="978" y="28" class="row">高</text>
+  </g>
+  <path d="M32 712H1048" stroke="#cee3d8" stroke-width="1.5"/>
+  <text x="34" y="751" class="hint">五个一级场景各 10 轮　·　覆盖 11 类二级任务</text>
+  <text x="1046" y="751" class="hint" text-anchor="end">会话最高难度　低 1　中 2　高 8</text>
+</svg>

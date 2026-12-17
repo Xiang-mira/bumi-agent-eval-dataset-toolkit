@@ -7,6 +7,22 @@ from review_state import digest
 # Map each supported historical job fingerprint to an independently checked
 # snapshot including the launcher and UI. Early protocols covered only a subset.
 ARCHIVES = {
+    'd75680a99b4881ae2f9b466cfff723ff3e0379554857bbbb7e43d7b84ca7d82a':
+        'd75680a99b4881ae2f9b466cfff723ff3e0379554857bbbb7e43d7b84ca7d82a',
+    'b15b7a90ecd4105acefaea9683b3f6520df9dfd32c14b839daac07cebe56aa44':
+        'b15b7a90ecd4105acefaea9683b3f6520df9dfd32c14b839daac07cebe56aa44',
+    '0f3032bca64c5e3cea5c3452f91d4f9475c24eaf1b98ae80aaf7bd770089ecf9':
+        '0f3032bca64c5e3cea5c3452f91d4f9475c24eaf1b98ae80aaf7bd770089ecf9',
+    'dd593e2dfcaf8abd8df2392e0d1ecf01756fc03cfa1ec3e63e262ae28cd6d941':
+        'dd593e2dfcaf8abd8df2392e0d1ecf01756fc03cfa1ec3e63e262ae28cd6d941',
+    'd96fb5dc3fcee0ff8719fef1f23f82b2d1eddc553c76ee9cab591d37228a104e':
+        'd96fb5dc3fcee0ff8719fef1f23f82b2d1eddc553c76ee9cab591d37228a104e',
+    'f1437ab687fd33c9a05d464911f9ededc09b40e22bf3bb4590c979a066f58c7f':
+        'f1437ab687fd33c9a05d464911f9ededc09b40e22bf3bb4590c979a066f58c7f',
+    '14810e7a782dacef215989eadd32dd8e209b6363a06cec28f82f151c80c68e07':
+        '14810e7a782dacef215989eadd32dd8e209b6363a06cec28f82f151c80c68e07',
+    '0c4bb9632eac08d268498065ffcc90e087ca57c513b45facde7d3b916efe70b2':
+        '0c4bb9632eac08d268498065ffcc90e087ca57c513b45facde7d3b916efe70b2',
     '039591660b297e84d47c4acb93727f8887322dcceede0f6ebd2e40eb90448fa1':
         'fd564398e1bb9e17304af28e75f6ead5688c87c8b6a84da11b52e3efb567eb1c',
     '14af435a6ea93707803495c229a1f9fb09ae89947463aebf4ab716777f4e66e1':

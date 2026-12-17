@@ -1,114 +1,101 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1104" viewBox="0 0 1080 1104"
-     role="img" aria-labelledby="title desc" lang="zh-CN" xml:lang="zh-CN">
-  <title id="title">布米评测集构建流程</title>
-  <desc id="desc">程序统一规划。模型 A 并行出题，程序逐组校验，模型 B 可将不同组中无依赖的轮次合并盲审。退回仅影响本组，缺组时整批不交付。按计划合并题稿，收齐并封存全部盲审结论后并行开卷核验。默认交付只读首审包。有待办可按需处理，符合条件的生产批次可正式导出。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="888" viewBox="0 0 1080 888" role="img" aria-labelledby="title description" xml:lang="zh-CN">
+  <title id="title">布米评测集的默认建集流程</title>
+  <desc id="description">从用户需求出发，程序规划整批任务、会话、维度、难度与考点。模型 A 直接出题，程序校验。模型 B 先独立盲审，收齐并封存全部结论后再开卷核验。默认交付只读首审包。修订需确认并复检，正式导出另有条件。</desc>
   <defs>
     <style>
-      text { font: 500 22px "Microsoft YaHei","PingFang SC","Noto Sans CJK SC","Source Han Sans SC","WenQuanYi Micro Hei",sans-serif; fill:#30544b }
-      .title { font-size:42px; font-weight:700; fill:#103e32 }
-      .head { font-size:30px; font-weight:700; fill:#103e32 }
-      .sub { font-size:26px; font-weight:700; fill:#103e32 }
-      .label { font-size:21px; font-weight:700; fill:#076447 }
-      .small { font-size:20px }
+      text { font:500 24px "Microsoft YaHei","PingFang SC","Noto Sans CJK SC","Source Han Sans SC",sans-serif;fill:#375e50 }
+      .title { font-size:32px;font-weight:700;fill:#0a3f31 }
+      .name { font-size:27px;font-weight:700;fill:#123f31 }
+      .small { font-size:22px }
+      .hint { font-size:22px;font-weight:600;fill:#136849 }
+      .num { font:700 24px Arial,sans-serif;fill:white;text-anchor:middle }
       .mid { text-anchor:middle }
       .white { fill:#fff }
-      .light { fill:#d7f6e5 }
-      .amber { fill:#944913 }
-      .box { fill:white; stroke:#a5cdbb; stroke-width:1.8 }
-      .flow { fill:none; stroke:#16765a; stroke-width:3.2; stroke-linecap:round; stroke-linejoin:round; marker-end:url(#next) }
-      .icon { fill:none; stroke:#08684c; stroke-width:3.3; stroke-linecap:round; stroke-linejoin:round }
+      .light { fill:#cfefdc }
+      .line { stroke:#127457;stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round;fill:none }
+      .card { stroke-width:1.5;stroke:#c8e1d3;fill:#fff }
     </style>
-    <marker id="next" markerUnits="userSpaceOnUse" markerWidth="15" markerHeight="15" refX="12" refY="7" orient="auto" viewBox="0 0 14 14">
-      <path d="M0 0 13 7 0 14 3 7Z" fill="#16765a"/>
-    </marker>
+    <g id="arrow" class="line"><path d="M-17 0H17m-10-9 10 9-10 9"/></g>
+    <g id="down" class="line"><path d="M0 0V25m-8-8 8 8 8-8"/></g>
+    <g id="tasks" class="line"><rect x="-17" y="-17" width="34" height="36" rx="5"/><path d="m-10-6 3 3 5-6M4-6h6M-10 6l3 3 5-6M4 6h6"/></g>
+    <g id="dialogues" class="line"><path d="M-19-11q0-6 6-6h19q6 0 6 6v10q0 6-6 6H-7l-9 7V5q-3-1-3-5ZM-8-6h9M-1 12h10l9 7v-8q3-1 3-5V-4"/></g>
+    <g id="levels" class="line"><path d="M-20-13h12m8 0h20m-40 13H4m8 0h8m-40 13h8m8 0h24"/><circle cx="-4" cy="-13" r="4"/><circle cx="8" cy="0" r="4"/><circle cx="-8" cy="13" r="4"/></g>
+    <g id="focus" class="line"><circle cx="-4" cy="-4" r="15"/><path d="m7 7 12 12M-11-4l5 5 9-10"/></g>
   </defs>
 
-  <rect x="1" y="1" width="1078" height="1102" fill="#fbfdfb" stroke="#d8e8de" stroke-width="2" rx="26"/>
-  <g transform="translate(40 32) scale(1.5)">
-    <rect width="40" height="40" rx="12" fill="#105c49"/>
-    <path d="M8 16c0-4 3-7 7-7h10c4 0 7 3 7 7v8c0 4-3 7-7 7H15c-4 0-7-3-7-7Z" fill="#e1faec"/>
-    <rect x="11" y="14" width="18" height="11" rx="5" fill="#105c49"/>
-    <path d="M16 18v3m8-3v3" stroke="white" stroke-width="2.6" stroke-linecap="round"/>
-    <path d="m23 28 4 4 8-9" stroke="#105c49" stroke-width="5.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-    <path d="m23 28 4 4 8-9" stroke="#80efb9" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-  </g>
-  <text x="120" y="77" class="title" data-max="605">布米评测集构建流程</text>
-  <rect x="761" y="38" width="279" height="48" rx="24" fill="#deefe6"/>
-  <text x="901" y="70" class="label mid" data-max="249">双模型 · 默认 8 路并发</text>
-
-  <g id="plan">
-    <rect x="40" y="124" width="1000" height="110" class="box" rx="19"/>
-    <rect x="66" y="145" width="68" height="68" rx="18" fill="#e6f6ed"/>
-    <path class="icon" d="M91 161h-8v39h34v-39h-8M92 157h16v9H92zM90 176l3 3 5-6m5 3h7m-20 11 3 3 5-6m5 3h7"/>
-    <text x="158" y="171" class="head" data-max="830">统一规划</text>
-    <text x="158" y="209" data-max="830">确定轮数与场景配额，核对身份、时区和工具权限，按完整会话分组</text>
-    <path class="flow" d="M540 237v34"/>
-  </g>
-
-  <g id="parallel">
-    <rect x="40" y="276" width="1000" height="314" rx="20" fill="#e9f7ef" stroke="#96cdb0" stroke-width="1.8"/>
-    <text x="70" y="327" class="head" data-max="329">各组并行处理</text>
-    <text x="1008" y="324" text-anchor="end" class="label" data-max="580">通过即入队，独立轮次可跨组盲审</text>
-    <g id="author">
-      <rect x="65" y="351" width="278" height="143" rx="15" fill="white"/>
-      <circle cx="135" cy="392" r="19" fill="#0a644b"/>
-      <text x="135" y="401" class="sub white mid">A</text>
-      <text x="165" y="401" class="sub" data-max="154">分组出题</text>
-      <text x="204" y="442" class="mid" data-max="252">设计考点和题稿</text>
-      <text x="204" y="474" class="mid" data-max="252">每组一次提交</text>
+  <rect x="1" y="1" width="1078" height="886" rx="28" fill="#f6faf7" stroke="#d1e5d9" stroke-width="2"/>
+  <!-- The numbered spine is the default path. Only the bottom line is optional. -->
+  <path d="M57 68V747" stroke="#a9d2bd" stroke-width="4" stroke-dasharray="6 8" fill="none"/>
+  <g transform="translate(0 0)">
+    <circle cx="57" cy="65" r="27" fill="#096047"/><text class="num" x="57" y="73">01</text>
+    <rect x="106" y="28" width="942" height="236" rx="21" fill="#e5f5e9" stroke="#b5ddc4" stroke-width="1.5"/>
+    <text class="title" x="135" y="78">按建集需求规划整批内容</text>
+    <text class="hint" x="1016" y="76" text-anchor="end">程序规划 · 无需调用模型</text>
+    <path d="M134 99H1018" stroke="#b5d9c2" stroke-width="1.5"/>
+    <g class="mid">
+      <use href="#tasks" x="226" y="139"/>
+      <text class="name" x="226" y="193">场景与任务</text>
+      <text class="small" x="226" y="230">核对配额与授权</text>
+      <use href="#arrow" x="343" y="167"/>
+      <use href="#dialogues" x="459" y="139"/>
+      <text class="name" x="459" y="193">会话与轮次</text>
+      <text class="small" x="459" y="230">安排长短与承接</text>
+      <use href="#arrow" x="576" y="167"/>
+      <use href="#levels" x="692" y="139"/>
+      <text class="name" x="692" y="193">维度与难度</text>
+      <text class="small" x="692" y="230">分配组合与档位</text>
+      <use href="#arrow" x="809" y="167"/>
+      <use href="#focus" x="925" y="139"/>
+      <text class="name" x="925" y="193">考点与去重</text>
+      <text class="small" x="925" y="230">比对近期题材</text>
     </g>
-    <path class="flow" d="M355 422h32"/>
-    <g id="check">
-      <rect x="401" y="351" width="278" height="143" rx="15" fill="white"/>
-      <path class="icon" d="M456 379l15-6 15 6v10q0 13-15 21-15-8-15-21zM464 390l5 5 9-10"/>
-      <text x="501" y="401" class="sub" data-max="155">程序校验</text>
-      <text x="540" y="442" class="mid" data-max="252">组装固定字段</text>
-      <text x="540" y="474" class="mid" data-max="252">核对配额和证据</text>
+  </g>
+  <use href="#down" x="577" y="272"/>
+  <g>
+    <circle cx="57" cy="346" r="27" fill="#096047"/><text class="num" x="57" y="354">02</text>
+    <rect class="card" x="106" y="306" width="942" height="140" rx="21"/>
+    <g transform="translate(138 336)">
+      <rect width="47" height="46" rx="13" fill="#0a7355"/><text class="num" x="23.5" y="31">A</text>
+      <text class="title" x="63" y="34">按计划直接出题</text>
+      <text x="0" y="79">考点说明与题稿一次提交</text>
     </g>
-    <path class="flow" d="M691 422h32"/>
-    <g id="blind">
-      <rect x="737" y="351" width="278" height="143" rx="15" fill="white"/>
-      <circle cx="807" cy="392" r="19" fill="#0a644b"/>
-      <text x="807" y="401" class="sub white mid">B</text>
-      <text x="837" y="401" class="sub" data-max="154">独立盲审</text>
-      <text x="876" y="442" class="mid" data-max="252">依据原话和可见信息</text>
-      <text x="876" y="474" class="mid" data-max="252">不看答案和判据</text>
+    <use href="#arrow" x="551" y="377"/>
+    <g transform="translate(623 336)">
+      <path class="line" d="M22 1 41 8v12q0 15-19 24Q3 35 3 20V8ZM13 21l7 7 12-14"/>
+      <text class="title" x="62" y="34">程序校验</text>
+      <text x="0" y="79">核对覆盖、来源和工具权限</text>
     </g>
-    <rect x="65" y="514" width="950" height="53" rx="12" fill="#fff5e2"/>
-    <path d="M102 529l-10 10 10 10m-9-10h16q10 0 10 9t-11 9h-5" class="icon" style="stroke:#b55c1a;stroke-width:3"/>
-    <text x="136" y="548" class="small amber" data-max="859">只退回有问题的组，其他组照常进行。若有组最终未通过，保留已有成果，整批暂不交付。</text>
-    <path class="flow" d="M540 593v34"/>
   </g>
-
-  <g id="whole-batch">
-    <rect x="40" y="632" width="1000" height="142" class="box" rx="19"/>
-    <text x="204" y="682" class="sub mid" data-max="270">按计划合并</text>
-    <text x="204" y="727" class="mid" data-max="278">核对题号、来源和回执</text>
-    <path class="flow" d="M355 703h32"/>
-    <text x="540" y="682" class="sub mid" data-max="270">封存盲审结论</text>
-    <text x="540" y="727" class="mid" data-max="278">确保覆盖全部题目</text>
-    <path class="flow" d="M691 703h32"/>
-    <text x="876" y="682" class="sub mid" data-max="270">模型 B 并行开卷</text>
-    <text x="876" y="727" class="mid" data-max="278">对照原稿、证据和判据</text>
-    <path class="flow" d="M540 777v34"/>
+  <use href="#down" x="577" y="454"/>
+  <g>
+    <circle cx="57" cy="528" r="27" fill="#096047"/><text class="num" x="57" y="536">03</text>
+    <rect class="card" x="106" y="488" width="942" height="184" rx="21"/>
+    <rect x="138" y="509" width="47" height="46" rx="13" fill="#0a7355"/>
+    <text class="num" x="161.5" y="540">B</text>
+    <text class="title" x="201" y="543">独立质检</text>
+    <text class="hint" x="1016" y="541" text-anchor="end">已通过校验的会话可先盲审</text>
+    <g class="mid">
+      <text class="name" x="268" y="602">逐轮盲审</text>
+      <text class="small" x="268" y="640">只看当轮可见材料</text>
+      <use href="#arrow" x="422" y="607"/>
+      <text class="name" x="577" y="602">全批封存</text>
+      <text class="small" x="577" y="640">收齐并锁定所有结论</text>
+      <use href="#arrow" x="732" y="607"/>
+      <text class="name" x="886" y="602">开卷核验</text>
+      <text class="small" x="886" y="640">对照题稿、证据与判据</text>
+    </g>
   </g>
-
-  <g id="initial-report">
-    <rect x="40" y="816" width="1000" height="119" rx="19" fill="#07513f"/>
-    <circle cx="103" cy="875" r="34" fill="#d4f4e2"/>
-    <path class="icon" d="M103 854v25m-11-10 11 11 11-11m-30 11v10h38v-10"/>
-    <text x="159" y="868" class="head white" data-max="618">下载首审包</text>
-    <text x="159" y="908" class="light" data-max="618">只读题目原稿、逐题报告和修改建议</text>
-    <rect x="834" y="850" width="174" height="50" rx="25" fill="#c3f5d9"/>
-    <text x="921" y="883" class="label mid" data-max="151">默认交付至此</text>
-  </g>
-
-  <g id="on-demand">
-    <rect x="40" y="963" width="1000" height="108" rx="18" fill="#fff7e9" stroke="#ecd3a9" stroke-width="1.5"/>
-    <path d="M519 983v68" stroke="#ead1a8" stroke-width="2"/>
-    <text x="70" y="1007" class="sub amber" data-max="426">有待办时</text>
-    <text x="70" y="1046" data-max="426">按需修订或人工裁决，确认后复核</text>
-    <text x="554" y="1007" class="sub amber" data-max="453">整批通过后</text>
-    <text x="554" y="1046" data-max="453">核对正式导出条件，由用户导出评测集</text>
+  <use href="#down" x="577" y="680"/>
+  <g>
+    <circle cx="57" cy="757" r="27" fill="#096047"/><text class="num" x="57" y="765">04</text>
+    <rect x="106" y="714" width="942" height="96" rx="21" fill="#074b39"/>
+    <g class="line" style="stroke:#b5f5cf" transform="translate(158 763)"><path d="M0-21V7m-11-11L0 8 11-4M-20 7v11h40V7"/></g>
+    <text x="201" y="773" class="title white">交付只读首审包</text>
+    <text x="1016" y="771" class="light" text-anchor="end">评测原稿　·　逐轮报告　·　修订建议</text>
+    <text x="138" y="860" class="hint" style="fill:#985119">有待办</text>
+    <text x="230" y="860" class="small">按需修订，确认后复检</text>
+    <path d="M555 836v28" stroke="#bbd4c7" stroke-width="2"/>
+    <text x="605" y="860" class="hint">整批通过</text>
+    <text x="722" y="860" class="small">核对条件后正式导出</text>
   </g>
 </svg>

@@ -50,7 +50,8 @@ def normal(t):
 
 # 文字线索只发起复核。阻断项限于可从规则、编号或缺失字段确认的问题。
 _DENIAL = {
-    'adjust_volume': r'(?:(?:别|不要|不许|不用|禁止)(?:再|给我|帮我)?(?:调|改|动|更改)(?:整|动|高|低)?(?:一下)?音量|音量(?:别动|保持不变))',
+    'adjust_volume': (r'(?:刚才我|我刚才|之前我|我之前)让你先别调(?:整)?(?=[，,。！？!?\s].{0,160}音量)|'
+                      r'(?:(?:别|不要|不许|不用|禁止)(?:再|给我|帮我)?(?:调|改|动|更改)(?:整|动|高|低)?(?:一下)?音量|音量(?:别动|保持不变))'),
     'create_reminder': r'(?:别|不要|不用|禁止)(?:帮我|给我|再)?(?:新建|设置?|创建|加)(?:一条)?提醒|(?:不用|不要|禁止)新建',
     'cancel_reminder': r'(?:别|不要|不许|禁止)(?:再)?(?:取消|撤销|删掉)(?:这条|那条)?提醒',
     'set_tts_voice': r'(?:别|不要|不许|不用)(?:切换|换|改)(?:你的)?音色',
@@ -64,8 +65,29 @@ _PLACEHOLDER = re.compile(r'(?:待(?:补(?:充)?|核验|填写|确认|定|复核
                           r'通过|符合要求|同上|略|TODO|TBD|N/?A|OK|[低中高](?:难度?|档)?|[-_.…？?]+)[。.]?', re.I)
 
 
+def _volume_renewal(text):
+    """A first-person hold followed by a concrete, unconditional new setpoint."""
+    from design_checks import NUMBER, _number
+    match = re.fullmatch(
+        r'\s*(?:布米[，,]\s*)?(?:刚才我|我刚才|之前我|我之前)让你先别调(?:整)?(?:音量)?[，,。]\s*'
+        r'(?P<active>现在可以调(?:音量)?了[，,。]\s*(?:请)?(?:把|将)(?:刚才查(?:到)?的(?:那个)?)?音量'
+        r'(?:设到|设为|设置为|调到|调至|调整到)\s*(?:百分之\s*(?P<cn>' + NUMBER + r')|(?P<digits>\d{1,3})\s*[%％])'
+        r'(?:[，,]\s*我说的是最后要到(?:百分之)?(?P<repeat>' + NUMBER + r')[%％]?)?'
+        r'(?:[，,。]\s*(?:调成调不成|不管调没调成|无论成功与否|无论成败)都再查一次'
+        r'(?:[，,]\s*只告诉我(?:设置|调节)的结果和(?:查到|回查|实测)的音量)?)?[。！!\s]*)', text)
+    if not match:
+        return None
+    target = _number(match['cn'] or match['digits'])
+    if target > 100 or (match['repeat'] and _number(match['repeat']) != target):
+        return None
+    return match['active'], target
+
+
 def active_instruction(text):
-    """Scope one explicitly revoked volume quote. All other restrictions stand."""
+    """Scope only explicit reversals of a prior volume hold."""
+    renewal = _volume_renewal(text)
+    if renewal:
+        return renewal[0]
     # Match the complete utterance, not a keyword anywhere after a denial.
     # A question, a second quotation or a final prohibition fails this test.
     from design_checks import NUMBER
@@ -96,7 +118,15 @@ def _language_checks(row, names, calls, mode, ordered, branches, last_device, er
         conflict.update((_MUTATING - {'adjust_volume'}).intersection(names))
     if re.search(r'只(?:查|看|读|列|告诉|核对)[^。；]{0,24}(?:不|别|禁止|不许)(?:要|做|许|能|准)?(?:任何|再)?(?:更改|修改|变更|调整|改动|写入|增删|动|改)',text):
         conflict.update(_WRITES.intersection(names))
-    if 'adjust_volume' in names and re.search('只(?:查|读|看|报|告诉).{0,10}音量|(?:别|不要|禁止|不许|不准)(?:再|做)?(?:调节|调|调整|动|更改|改动)音量',text):
+    # Only the explicitly rescinded hold accepts an output-only limit on
+    # announcing the setting result and readback. Never widen the grant.
+    renewal = _volume_renewal(row[5]) if text != row[5] else None
+    if renewal:
+        writes = [c.get('arguments') for c in calls if c['name']=='adjust_volume']
+        if writes and (len(writes)!=1 or not isinstance(writes[0],dict)
+                       or writes[0].get('action')!='set' or writes[0].get('value')!=renewal[1]):
+            conflict.add('adjust_volume')
+    elif 'adjust_volume' in names and re.search('只(?:查|读|看|报|告诉).{0,10}音量|(?:别|不要|禁止|不许|不准)(?:再|做)?(?:调节|调|调整|动|更改|改动)音量',text):
         conflict.add('adjust_volume')
     if re.search('只查不改|只读不写|不要做任何改动|不要修改任何提醒|安排.{0,4}照旧|(?:别|不要|不准)(?:动|更改|改动|修改)(?:它们|这条|这些|原来|现有)', text):
         conflict.update(_WRITES.intersection(names))
@@ -303,7 +333,13 @@ def _case_checks(case, cfg, issues, first):
     categories = {'required_checks', 'required_branches', 'verification_turns'}
     if (not isinstance(completion, dict) or set(completion) != categories
             or not all(isinstance(v, list) for v in completion.values()) or not any(completion.values())):
-        add('DONE-01', '没有完整任务完成条件', '三组数组都要有，至少一组含可核实的条件')
+        extra = sorted(set(completion)-categories) if isinstance(completion,dict) else []
+        hint = '只用 required_checks、required_branches、verification_turns 三个数组，按整会话保留所有必要检查和分支。'
+        if extra:
+            hint += '请核对未知字段 '+','.join(extra)+'，普通必需轮不能写为核实轮。'
+        if isinstance(completion,dict) and completion.get('required_checks')=='standard':
+            hint += '当前复杂路径无法自动展开 standard，请逐项指定有效引用。'
+        add('DONE-01', '没有完整任务完成条件', hint)
         return
     if len(completion['required_branches']) > 1 and not clean(case.get('completion_review')):
         add('DONE-02', '多个分支需同时成立', '核实不是互斥分支后，在 completion_review 记下共同成立的依据', 'pending')

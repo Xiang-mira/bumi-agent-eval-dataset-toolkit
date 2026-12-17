@@ -5,6 +5,8 @@ import json
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import coverage_plan
+
 from dataset_io import make_grid, point, CTX, DIM, LEVELS, PARENT, REV, SCENES, TOOLS
 from review_state import digest, flatten
 from sample_cases import mapped_case, remap_batch, _REF
@@ -305,6 +307,9 @@ def _auto_parts(total, maximum, workers, quotas):
         order = [s for s in SCENES if s not in (memory,'闲聊与陪伴')] + ['闲聊与陪伴',memory]
         for scene in order:
             children = [t for t in SCENES[scene] if t in tasks]
+            if scene=='闲聊与陪伴' and '日常交流' in children and any(reserved):
+                # Keep natural fact providers available when memory sessions start.
+                children.sort(key=lambda t:t=='日常交流')
             if scene == memory:
                 slots = list(reserved)
             else:
@@ -331,10 +336,10 @@ def _auto_parts(total, maximum, workers, quotas):
                 continue
             count = dimensions[label]
             # Cover non-memory turns first when every ordinary dimension is
-            # fixed. Additional scoring dimensions may overlap on a turn.
+            # bounded. Additional scoring dimensions may overlap on a turn.
             if label == memory_dim:
                 values = reserved
-            elif set(DIM.values()) - set(dimensions) <= {memory_dim}:
+            elif set(DIM.values()) - set(quotas.get('dimensions',{})) <= {memory_dim}:
                 first = _take(free, min(count, sum(free)), spread=True)
                 remaining = [n-a for n,a in zip(sizes, first, strict=True)]
                 extra = _take(remaining, count-sum(first), spread=True)
@@ -352,18 +357,24 @@ def _auto_parts(total, maximum, workers, quotas):
             for n, q in zip(sizes, assigned, strict=True)]
 
 
-def plan(total, maximum, parts, *, workers=1, quotas=None):
+def plan(total, maximum, parts, *, workers=1, quotas=None, offset=0):
     if type(total)!=int or total<1 or type(maximum)!=int or maximum<1:
         raise ValueError('轮数和分组大小应为正整数')
+    if type(workers)!=int or not 1<=workers<=8:
+        raise ValueError('出题并发数应在 1 到 8 之间')
     if parts is None:
-        return _auto_parts(total, maximum, workers, quotas)
+        import session_plan
+        parts = session_plan.compose(total, maximum, quotas, offset)
+        if parts is None:
+            # No complete scene inventory. Preserve specialist and flexible briefs.
+            parts = _auto_parts(total, maximum, workers, quotas)
     if (not isinstance(parts,list) or not parts or
-        any(not isinstance(p,dict) or set(p)-{'request','turns','quotas','tools'} or
+        any(not isinstance(p,dict) or set(p)-{'request','turns','quotas','tools','session_lengths','coverage','quality','mix','outline'} or
             type(p.get('turns'))!=int or not 1<=p['turns']<=32 or
             not isinstance(p.get('request',''),str) for p in parts)
         or sum(p['turns'] for p in parts)!=total):
         raise ValueError('计划的各组需要完整依赖且轮数之和须等于目标')
-    return parts
+    return coverage_plan.validate_parts(parts)
 
 
 def merge(parts,quotas=None):
@@ -470,7 +481,7 @@ def numbering(parts, merged):
     return result
 
 
-def group_failures(doc, parts, tool_scope=None):
+def group_failures(doc, parts, tool_scope=None, *, first_group=1, designs=None, request=""):
     """Recheck the original per-group limits after joining or revising complete cases."""
     failures=tool_failures(doc,tool_scope if tool_scope is not None else declared_tools(parts))
     if failures:
@@ -479,9 +490,11 @@ def group_failures(doc, parts, tool_scope=None):
         return []
     from bumi import check_targets
     rows = make_grid(doc)
+    if designs is not None and len(designs)!=len(rows):
+        return ['逐轮考点数量与当前题稿不一致']
     cases = iter(doc['cases'])
     offset = 0
-    for index, part in enumerate(parts, 1):
+    for index, part in enumerate(parts, first_group):
         group, count = [], 0
         while count < part['turns']:
             case = next(cases, None)
@@ -491,6 +504,15 @@ def group_failures(doc, parts, tool_scope=None):
             count += len(case['turns'])
         if count != part['turns']:
             return [f'第{index}组与已冻结的会话边界不一致']
+        failures.extend(coverage_plan.issues(part, group, index))
+        if designs is not None and part.get('quality')=='integrated':
+            # A locked witness must remain valid after local resubmission,
+            # renumbering, approved edits and at release, not only on first draft.
+            import language_checks
+            try:
+                language_checks.verify(group,designs[offset:offset+count],request+' '+part.get('request',''))
+            except ValueError as exc:
+                failures.append(str(exc))
         if part.get('quotas'):
             findings = []
             local = dict(batch=dict(doc['batch'], quotas=part['quotas']), cases=group)

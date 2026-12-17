@@ -187,6 +187,9 @@ def verify_results(store, s, *, initial=False):
         raise ValueError('逐题质检回执缺失')
     if s['mode'] == 'create':
         _verify_designs(s, designs)
+        expected = contracts.question_review.checks_by_key(s)
+        for key, answer in s['review'].items():
+            contracts.question_review.validate(expected.get(key,{}), answer)
 
 
 def _verify_designs(s, designs):

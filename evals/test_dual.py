@@ -82,6 +82,11 @@ class Fixture:
                     refs=list(source['draft']['checks']) or list(source['draft']['controls'])
                     reply['coverage']={k:dict(status='covered' if refs else 'missing',checks=refs[:1],
                         behavior='按实际授权执行相应操作',basis='用本轮对应的依据核对要求') for k in source['targets']}
+                    if source.get('quality_checks'):
+                        reply['quality_checks']={k:dict(met=True,basis='已独立核对当前问题和对应约束。')
+                                                 for k in source['quality_checks']}
+                        if source['quality_checks'].get('link',{}).get('kind') in ('dependent','distant'):
+                            reply['quality_checks']['link']['effect']='object'
                     reply.update(quote=source['visible']['user'][:32],
                         alignment=dict(met=True,basis='已逐项对照用户要求和当前题面。'),
                         observations={name:dict(observable=True,source='检查本轮对应事实和指定限制。',duplicate_of='')

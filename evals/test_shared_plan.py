@@ -64,8 +64,11 @@ class SharedPlan(unittest.TestCase):
                       dimensions={'上下文与记忆':[10,10],'回复质量':50},
                       context={'同一会话':10,'跨会话记忆':0})
         parts = self.assert_automatic_counts(50,quotas)
-        self.assertEqual([p['turns'] for p in parts],[7,7,6,6,6,6,6,6])
-        self.assertEqual([p['quotas']['scenes']['个性化记忆'] for p in parts],[0]*6+[5,5])
+        self.assertEqual(parts, batch_plan.plan(50,10,None,workers=1,quotas=quotas))
+        self.assertTrue(all(p['session_lengths']==[p['turns']] for p in parts))
+        tail = [p['quotas']['scenes']['个性化记忆'] for p in parts]
+        self.assertEqual(sum(tail),10)
+        self.assertTrue(all(tail[next(i for i,n in enumerate(tail) if n):]))
         for p in parts:
             q = p['quotas']
             self.assertEqual(sum(q['scenes'].values()),p['turns'])
@@ -80,7 +83,9 @@ class SharedPlan(unittest.TestCase):
                       context={'同一会话':2,'跨会话记忆':13},
                       dimensions={'上下文与记忆':15,'回复质量':15,'工具决策':10,'意图理解':10})
         parts = self.assert_automatic_counts(50,quotas)
-        self.assertEqual([p['quotas']['context']['同一会话'] for p in parts],[0]*6+[1,1])
+        same=[p['quotas']['context']['同一会话'] for p in parts]
+        self.assertEqual(same,[0]*(len(parts)-2)+[1,1])
+        self.assertTrue(all(len(p['session_lengths'])>1 for p in parts if p['quotas']['context']['跨会话记忆']))
         for p in parts:
             q = p['quotas']
             self.assertEqual(q['scenes']['知识与学习'],q['tasks']['知识问答'])

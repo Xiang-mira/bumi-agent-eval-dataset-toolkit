@@ -5,6 +5,7 @@ from copy import deepcopy
 
 from dataset_io import PARENT, point
 from review_state import digest, reason_valid
+import question_review
 
 BIND = """ 每项结果必须逐字回传输入的 ref 和 stamp，禁止合并、遗漏或凭顺序猜题。"""
 JOINT = """ 分组一次交稿，只返回 {"blueprint":[...],"draft":{"batch":...,"cases":[...]}}。
@@ -13,7 +14,10 @@ claim 是考查的能力，evidence 是可核实的原话、授权、来源轮�
 再按同一顺序写 draft。按会话顺序展开后，每一轮必须与对应设计一一匹配，设计和题稿轮数均等于 turns。ref 和 stamp 只放在 blueprint 中。普通承接不考记忆，记忆来源必须先于目标题。各组独立从 Session-001 编号。batch.execution 只写本组实际需要的步骤，不复制示例的执行清单。"""
 DRAFT_ONLY = """ 本组设计已锁定。只返回 {"draft":{"batch":...,"cases":[...]}}。严格沿用输入 blueprint 的逐轮任务、能力、证据和顺序，禁止生成或修改 blueprint。"""
 REVIEW = """ 每个结果另给 quote（逐字摘录本轮用户原话中至少8个连续字符，短则全文，优先选独有的对象或数字），alignment 对象含 met 布尔值和 basis 具体对照依据。按 brief 的原始委托、分组目标、配额及冻结的 evidence_plan 核查，不将草稿自述当作要求。偏离原始委托、分组或冻结能力目标才设 met=false。单纯答分点遗漏写到 coverage，不要重复判断为偏题。区分用户交付、场景背景、仅授权和环境负责的前置准备。若题面明确要求保存，应独立核实保存结果，不能仅凭授权推断已完成。未附额外需求时按题面目标核对。另给 observations 对象，键严格等于 draft.checks 的每个键，每个值包含 source（能独立证明或反驳此判据的具体事实）、observable 布尔值、duplicate_of（重复归责时填另一判据键，否则空串）。同源日志可以证明不同事实，不能把同一次答错直接归为多项失败。只需数值时不能要求不可见的推理过程。缺证、重复或偏题要如实报告。不要在 basis 中混入其他题的算式。"""
-REVIEW += qa_contract.REVIEW
+REVIEW += qa_contract.REVIEW + question_review.PROMPT
+REVIEW += (' 若设计有 continues，按其指向的本会话轮号在 case_outline 中核对前文改变了什么对象、选择、约束或交付。'
+           '同主题的独立题拼接、用参考答复冒充历史、题面替模型说出应追问或调用的答案，影响测量时报告具体反例。'
+           '保留真实的用户禁令与授权边界。改口、范围、条件等可单独判错时检查是否漏评意图，单次答错不重复扣分。')
 REVIEW += ' 若有 numbering，local 和 local_sources 是程序逐项核对的原分组题号与来源，global_key 和 sources 是合并后的对应编号。按组从 Session-001 起编的指令只检查组内编号，不要仅因全批顺延判为偏题。仍须核查实际来源、题意和其余约束。'
 REPAIR = """ 以 brief 和 evidence_plan 为边界，不得把题目改成另一种能力或自行放宽授权。要消除重复归责，保留原目标，改为不同的可观察检查。"""
 
@@ -63,6 +67,7 @@ def alignment(row,answer):
             raise ValueError('考点核对需提供可观察依据和有效的重复项引用')
     if 'clauses' in row['visible']:
         qa_contract.validate(row,answer)
+    question_review.validate(row.get('quality_checks',{}),answer)
     verify_calculation(row,answer['basis'])
 
 
@@ -112,6 +117,7 @@ def issues(k,t,review,brief,plan):
     def item(code,field,reason,example,fix,action='repair'):
         return dict(key=k,code=code,severity='P1',field=field,reason=reason,example=example,
                     impact='可能接受偏题或拒绝合法解',fix=fix,decision=action,id=digest([k,code,field,reason])[:24])
+    yield from question_review.findings(k,review)
     align=review.get('alignment',{})
     # Only explicit literal constraints are substring checks. A planning anchor
     # may describe metadata, a paraphrase, or a task goal spanning several turns.
@@ -203,6 +209,8 @@ def validate_design(rows, answer, brief, quotas):
             low, high = (target, target) if isinstance(target, int) else target
             if not low <= counts[label] <= high:
                 raise ValueError(f'设计中的{label}有{counts[label]}轮，配额为{low}至{high}轮')
+    import coverage_plan
+    coverage_plan.check_design(plans, brief['part'], quotas)
     return plans
 
 

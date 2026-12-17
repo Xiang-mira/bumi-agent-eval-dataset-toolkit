@@ -96,7 +96,7 @@ def canonical_draft(raw):
                     doc['batch'][key] = n
                     counts['batch_counts'] += 1
         for case in cases:
-            assemble(case, counts)
+            assemble(case, counts, v3=doc.get('batch',{}).get('schema')=='v3')
         seen = set()
         for row, (case, number, turn) in enumerate(iter_turns(doc), 2):
             sid = case['sample_id']
@@ -134,6 +134,51 @@ def canonical_draft(raw):
     return doc, dict(counts)
 
 
+def _session_limits(plan, groups, overall, memory, contexts):
+    """Check feasible memory counts, including the order of the sessions (MEM-04)."""
+    same, cross = contexts
+
+    def options(part, bounds, in_tail):
+        if 'session_lengths' not in part:
+            # A flexible group can put all local targets in its first session.
+            # Continuing a memory tail requires at least one such local target.
+            n = part['turns']
+            pairs = {(a,b) for a in range(int(in_tail), n) for b in range(n-a)}
+        else:
+            pairs = {(0,0)}
+            for i, size in enumerate(part['session_lengths']):
+                # A local source must precede its target. Cross-session targets
+                # can use any position except those in the group's first session.
+                choices = [(a,b) for a in range(size)
+                           for b in range(size-a+1 if i else 1)]
+                pairs = {(s+a,c+b) for s,c in pairs for a,b in choices
+                         if a or b or not (in_tail or s or c)}
+        return [(a+b,a) for a,b in pairs if bounds[same][0] <= a <= bounds[same][1]
+                and bounds[cross][0] <= b <= bounds[cross][1]
+                and bounds[memory][0] <= a+b <= bounds[memory][1]]
+
+    # At each reachable total of memory turns, bit k marks k same-session
+    # targets. Keep the two counts correlated across independent groups.
+    reachable = {0:1}
+    low, high = overall[memory]
+    for i,(part, bounds) in enumerate(zip(plan,groups,strict=True),1):
+        choices = {tail:options(part,bounds,tail) for tail in {bool(n) for n in reachable}}
+        updated = {}
+        for n, mask in reachable.items():
+            for count, local in choices[bool(n)]:
+                if n+count <= high:
+                    updated[n+count] = updated.get(n+count,0) | (mask << local)
+        if not updated:
+            raise ValueError(f'第{i}组会话长度与记忆来源、配额或记忆会话尾序（MEM-04）冲突')
+        reachable = updated
+    for n, mask in reachable.items():
+        start = max(overall[same][0], n-overall[cross][1])
+        end = min(overall[same][1], n-overall[cross][0])
+        if n >= low and start <= end and (mask >> start) & ((1 << (end-start+1))-1):
+            return
+    raise ValueError('会话长度与整批同一会话、跨会话记忆配额或记忆会话尾序（MEM-04）冲突')
+
+
 def check_plan(parts, total, quotas, *, request='', limit=10, workers=1):
     """Validate independent groups and return a copy of the declared batch inventory."""
     import batch_plan
@@ -147,7 +192,7 @@ def check_plan(parts, total, quotas, *, request='', limit=10, workers=1):
     memory = ('scenes', '个性化记忆')
     memory_dim = ('dimensions', DIM['context_memory'])
     contexts = [('context', name) for name in CTX]
-    def bounds(q, n, group):
+    def bounds(q, n, group, *, coverage=None, lengths=None, batch=None, part=None):
         if q is None:
             q = {}
         if not isinstance(q, dict) or set(q) - set(allowed):
@@ -189,34 +234,83 @@ def check_plan(parts, total, quotas, *, request='', limit=10, workers=1):
             for key in keys:
                 a,b = result[key]
                 constrain(key, low-ceiling+b, high-floor+a)
+        # Replaying a frozen plan must respect the actual slots as well as
+        # any explicit quotas. An open slot belongs only to its own scene.
+        if part and part.get('outline'):
+            rows = part['outline']
+            fixed = Counter(r['task'] for r in rows if r['task'])
+            available = Counter(r['scene'] for r in rows if not r['task'])
+            for t,scene in PARENT.items():
+                constrain(('tasks',t),fixed[t],fixed[t]+available[scene])
+            context_counts = Counter(r.get('context') for r in rows)
+            for name in CTX:
+                constrain(('context',name),context_counts[name],context_counts[name])
         children = {scene:[('tasks', t) for t,parent in PARENT.items() if parent==scene]
                     for scene in allowed['scenes']}
         for scene, tasks in children.items():
             constrain(('scenes',scene),sum(result[k][0] for k in tasks),sum(result[k][1] for k in tasks))
+        ordinary = [('dimensions',label) for label in allowed['dimensions'] if label != memory_dim[1]]
+        multi = 0
+        if coverage:
+            multi = coverage['multi_min']
+            floors = coverage['intent_min']
+            for scene, minimum in floors.items():
+                constrain(('scenes',scene),minimum,n)
+            constrain(('dimensions',DIM['intent']),sum(floors.values()),n)
+        if batch:
+            for key in ordinary:
+                constrain(key,0,batch[key][1])
+        mix = (part or {}).get('mix',{})
+        peaks = mix.get('peaks',[])
+        if peaks:
+            # Only the peak is binding. high_target guides the author.
+            constrain(('difficulty','低'),sum(k for k,v in zip(lengths,peaks) if v=='低'),n)
+            constrain(('difficulty','中'),peaks.count('中'),n)
+            constrain(('difficulty','高'),peaks.count('高'),sum(k for k,v in zip(lengths,peaks) if v=='高'))
+        bands = mix.get('scenes',{})
+        memory_extra = 0
+        if bands:
+            constrain(('dimensions',DIM['reply']),sum(b['reply'][0] for b in bands.values()),
+                      sum(b['reply'][1] for b in bands.values()))
+            multi = max(multi,sum(b['multi'][0] for scene,b in bands.items() if scene!=memory[1]))
+            memory_extra = bands.get(memory[1],{}).get('multi',[0])[0]
         # A memory task needs a preceding source inside its own group, whether
         # that source is in the same session or in a previous complete session.
         if shared.get('memory') is False:
             if result[contexts[1]][0]:
                 raise ValueError(f'{group} 已明确关闭记忆，不能要求跨会话记忆配额')
             result[contexts[1]] = (0,0)
+        if lengths:
+            constrain(contexts[0],0,n-len(lengths))
+            constrain(contexts[1],0,n-lengths[0])
         # Every turn needs at least one scoring dimension, even if several
         # dimensions may share it. Only a memory turn can cover a shortfall.
-        ordinary = sum(result['dimensions',label][1] for label in allowed['dimensions']
-                       if label != memory_dim[1])
-        low = max(n-ordinary, result[memory][0], result[memory_dim][0],
+        capacity = sum(result[k][1] for k in ordinary)
+        low = max(n+multi+memory_extra-capacity, result[memory][0], result[memory_dim][0],
                   sum(result[k][0] for k in contexts))
+        if multi and low+multi > n:
+            raise ValueError(f'{group} 非记忆多维轮下限与记忆或维度配额冲突')
         if low >= n:
             raise ValueError(f'{group} 缺少记忆来源轮，请在组内先安排非记忆任务提供事实')
-        constrain(memory,low,min(n-1,result[memory_dim][1],sum(result[k][1] for k in contexts)))
+        constrain(memory,low,min(n-max(1,multi),result[memory_dim][1],sum(result[k][1] for k in contexts)))
         for kind in ('scenes','difficulty'):
             distribute([(kind,label) for label in allowed[kind]],n,n)
         constrain(memory_dim,*result[memory])
         distribute(contexts,*result[memory])
+        # A multi turn needs two distinct dimensions. A memory multi turn
+        # already has its memory label and needs one ordinary label as well.
+        needed = n-result[memory][1]+multi+memory_extra
+        for key in ordinary:
+            others = [result[k][1] for k in ordinary if k != key]
+            constrain(key,max(needed-sum(others),multi-min(others)),n)
         for scene, tasks in children.items():
             distribute(tasks,*result['scenes',scene])
         return result
-    overall = bounds(quotas, total, '整批')
-    groups = [bounds(p.get('quotas'), p['turns'], f'第{i}组') for i,p in enumerate(plan,1)]
+    from coverage_plan import preview
+    coverage = preview(plan) if any('coverage' in p for p in plan) else None
+    overall = bounds(quotas, total, '整批', coverage=coverage)
+    groups = [bounds(p.get('quotas'), p['turns'], f'第{i}组', coverage=p.get('coverage'),
+                     lengths=p.get('session_lengths'), batch=overall, part=p) for i,p in enumerate(plan,1)]
     # MEM-04: once a memory session starts, every subsequent session must
     # contain a memory task. A later independent group starts from scratch.
     # A group containing only cross-session targets may start the tail, but
@@ -242,6 +336,9 @@ def check_plan(parts, total, quotas, *, request='', limit=10, workers=1):
     for key, (low, high) in overall.items():
         if sum(g[key][0] for g in groups) > high or sum(g[key][1] for g in groups) < low:
             raise ValueError(f'{key[1]} 分组与总配额冲突')
+    if (any('session_lengths' in p for p in plan)
+            and (overall[memory][0] or any(g[memory][0] for g in groups))):
+        _session_limits(plan, groups, overall, memory, contexts)
     return scope
 
 

@@ -18,6 +18,7 @@ import webbrowser
 
 import archived_versions
 import batch_plan
+import coverage_plan
 import dual
 import native_transport
 import performance
@@ -156,6 +157,13 @@ def creation_settings(args):
                 os.environ[name] = value
 
 
+def _quotas(args):
+    pool=getattr(args,'task_pool',None)
+    if pool and args.plan:
+        raise ValueError('指定完整分组时请把每组的二级任务配额直接写进 --plan')
+    return coverage_plan.task_quotas(args.turns,read_json(args.quotas) if args.quotas else None,pool)
+
+
 def create(store, cfg, args):
     if not args.request.strip():
         raise ValueError('需要明确的建集需求。')
@@ -166,7 +174,7 @@ def create(store, cfg, args):
                          mode='create', turns=args.turns, request=args.request, limit=args.limit,
                          report_first=not args.auto_repair,
                          parts=read_json(args.plan) if args.plan else None,
-                         quotas=read_json(args.quotas) if args.quotas else None,
+                         quotas=_quotas(args),
                          tool_contract=read_json(contract) if contract else None)
     return state['id']
 
@@ -345,12 +353,21 @@ def run_archived(args, state):
 def run(args):
     if args.cmd == 'check-plan':
         parts = read_json(args.plan) if args.plan else None
-        quotas = read_json(args.quotas) if args.quotas else None
+        quotas = _quotas(args)
         with _create_lock, creation_settings(args):
             width = performance.settings(Native(DEFAULT_AUTHOR, DEFAULT_REVIEWER))['author_workers']
-        check_plan(parts, args.turns, quotas, request=args.request, limit=args.limit, workers=width)
-        plan = batch_plan.plan(args.turns, args.limit, parts, workers=width, quotas=quotas)
-        return dict(valid=True, turns=args.turns, author_workers=width, plan=plan, model_requests_sent=0)
+        history = {}
+        if parts is None and dual.session_plan.scenes_for(args.turns,quotas) and args.config.is_file():
+            cfg = read_json(args.config)
+            if (isinstance(cfg,dict) and cfg.get('format')==FORMAT and
+                    (project_root(cfg['root'],cfg['project'])/'quality.sqlite3').is_file()):
+                history = dual.topic_history.snapshot(ViewStore(cfg['root'],cfg['project']),'production')
+        plan = batch_plan.plan(args.turns, args.limit, parts, workers=width, quotas=quotas,
+                               offset=history.get('offset',0))
+        check_plan(plan, args.turns, quotas, request=args.request, limit=args.limit, workers=width)
+        return dict(valid=True, turns=args.turns, author_workers=width, plan=plan,quotas=quotas,
+                    coverage=coverage_plan.preview(plan,quotas), model_requests_sent=0,
+                    history_batches=history.get('batches',0))
     if args.cmd == 'models':
         return dict(models=models())
     if args.cmd == 'setup':
@@ -431,6 +448,7 @@ def parse(argv=None):
     check.add_argument('--turns', type=int, required=True)
     check.add_argument('--plan', type=Path)
     check.add_argument('--quotas', type=Path)
+    check.add_argument('--task-pool', nargs='+', choices=list(coverage_plan.PARENT), help='须覆盖的二级任务，不授予权限')
     check.add_argument('--request', default='', help='与 create 使用同一份原始要求')
     check.add_argument('--limit', type=int, default=10, choices=range(1,33))
     check.add_argument('--workers', type=int, choices=range(1,9), help='与 create 使用同一并发上限')
@@ -469,6 +487,7 @@ def parse(argv=None):
                            help='首审后自动准备修订建议，仍需人工确认。默认先交付首审原稿与报告')
             p.add_argument('--plan', type=Path)
             p.add_argument('--quotas', type=Path)
+            p.add_argument('--task-pool', nargs='+', choices=list(coverage_plan.PARENT), help='须覆盖的二级任务，不授予权限')
         else:
             p.add_argument('job')
             if cmd == 'revise':

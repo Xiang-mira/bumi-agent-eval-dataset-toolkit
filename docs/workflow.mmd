@@ -1,31 +1,23 @@
 flowchart TB
-    PLAN["统一规划<br/>轮数、场景、配额、共享条件与授权"]
-    subgraph GROUP["各组并行，共享并发名额"]
-        direction LR
-        A["模型 A 出题<br/>考点与题稿一次提交"] --> CHECK["程序组装与校验"]
-        CHECK -->|本组通过| BLIND["模型 B 独立盲审<br/>跨组汇集无依赖的轮次<br/>只看原话与可见材料"]
-        CHECK -->|可重交| FIX["仅退回有问题的组"]
-        FIX -->|修正后复验| CHECK
-        CHECK -->|本组最终未通过| STOP["保留其他组成果<br/>整批暂不交付"]
-    end
-    PLAN --> A
-    BLIND -->|各组齐备| MERGE["按计划合并题稿<br/>核对题号、来源和盲审回执"]
-    MERGE --> SEAL["收齐并封存全部盲审结论"]
-    SEAL --> REVIEW["模型 B 并行开卷核验<br/>对照原稿、证据和判据"]
-    REVIEW --> REPORT["默认交付首审包<br/>只读原稿、逐轮报告和修正建议"]
-    REPORT -->|整批通过| GATE["核对正式导出条件"]
-    REPORT -. 有待办 .-> TODO["按需修订或人工裁决<br/>确认改动后复核"]
-    TODO -->|整批通过| GATE
-    GATE -->|符合条件| EXPORT["用户导出评测集"]
+    D["用户建集需求"] --> P["整批规划<br/>场景与任务 → 会话与轮次<br/>维度与难度 → 考点与历史去重"]
+    P --> A["模型 A · 按完整会话直接出题<br/>考点说明与题稿一次提交"]
+    A --> V["程序校验<br/>核对覆盖、来源和工具权限"]
+    V -->|通过即可开始| B["模型 B · 逐轮独立盲审<br/>只看当轮可见材料"]
+    B --> S["全批封存<br/>收齐并锁定所有结论"]
+    S --> Q["模型 B · 开卷核验<br/>对照题稿、证据与判据"]
+    Q --> R["交付只读首审包<br/>评测原稿、逐轮报告与修订建议"]
+    R -. 有待办 .-> T["按需修订或人工裁决<br/>确认改稿后复检"]
+    T -->|整批通过| G["核对正式导出条件"]
+    R -->|整批通过| G
+    G -->|满足条件| X["用户正式导出"]
 
-    classDef main fill:#e8f6ee,stroke:#7fbfa0,color:#123f32,stroke-width:1.5px
-    classDef primary fill:#074f3e,stroke:#074f3e,color:#fff,stroke-width:2px,font-weight:bold
-    classDef review fill:#fff,stroke:#99c7b2,color:#123f32,stroke-width:1.5px
-    classDef pending fill:#fff7e9,stroke:#e5b46d,color:#904410,stroke-width:1.5px
-    class A,BLIND,REVIEW main
-    class REPORT,EXPORT primary
-    class PLAN,CHECK,MERGE,SEAL,GATE review
-    class FIX,STOP,TODO pending
-    style GROUP fill:#f6fbf8,stroke:#acd3c1,color:#154738
-    linkStyle default stroke:#147557,stroke-width:2px
-    linkStyle 2,3,4,11 stroke:#bd691d,stroke-width:2px
+    classDef core fill:#e5f5e9,stroke:#78b999,color:#103e32,stroke-width:1.5px
+    classDef done fill:#074b39,stroke:#074b39,color:#fff,font-weight:bold
+    classDef base fill:#fff,stroke:#98bda9,color:#103e32
+    classDef optional fill:#fff5e6,stroke:#ca8c45,color:#813d03
+    class D,V,S,G base
+    class P,A,B,Q core
+    class R,X done
+    class T optional
+    linkStyle default stroke:#137253,stroke-width:2px
+    linkStyle 7 stroke:#bc741d

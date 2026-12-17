@@ -7,7 +7,7 @@ import contracts
 from review_state import digest, flatten, reason_valid
 
 
-PROMPT = """你是同一批出题角色 A，正在修正首次交稿。仅提交 targets 指定轮次的必要改动，原始委托、考点、其他题和权限不变。按全部 targets 返回 {"patches":[{"key":"原题号","ref":"原标识","stamp":"原摘要","changes":{"待改字段":"改后值"}}]}。逐字回传 key、ref 和 stamp。changes 只能用对应 fields 中的键，未改字段省略，值为完整替换值。字段名含点号和方括号时将其作为一个完整 JSON 键。仅有 case_fields 的目标才允许另给 case_changes，且只能填指定会话字段。相同会话的共享改动须一致。不要改写原话或考点来迁就错误，禁止删题、放宽权限或删除失败分支。不能返回 draft、blueprint 或其他字段。仅缺多分支说明时只给 case_changes.completion_review，说明哪些真实结果可同时成立。completion_options 列出会话内可引用的检查与分支。工具判据只写正负对，不能加 id。rules 必须是对象。权限和条件不明确时不得自行补猜。"""
+PROMPT = """你是同一批出题角色 A，正在修正首次交稿。仅提交 targets 指定轮次的必要改动，原始委托、考点、其他题和权限不变。按全部 targets 返回 {"patches":[{"key":"原题号","ref":"原标识","stamp":"原摘要","changes":{"待改字段":"改后值"}}]}。逐字回传 key、ref 和 stamp。changes 只能用对应 fields 中的键，未改字段省略，值为完整替换值。字段名含点号和方括号时将其作为一个完整 JSON 键。仅有 case_fields 的目标才允许另给 case_changes，且只能填指定会话字段。相同会话的共享改动须一致。不要改写原话或考点来迁就错误，禁止删题、放宽权限或删除失败分支。不能返回 draft、blueprint 或其他字段。仅缺多分支说明时只给 case_changes.completion_review，说明哪些真实结果可同时成立。completion_options 列出会话内可引用的检查与分支。若修正完整 completion，只能有 required_checks、required_branches、verification_turns 三个数组，核对整段所有必需检查，禁止 required_turns。无特殊核实轮则 verification_turns=[]。不得删除原本必需的分支。工具判据只写正负对，不能加 id。rules 必须是对象。缺动态创建请求号时用 request_id={"$dynamic":true}，正项只核本次 request_id 是 1 至 128 字符的非空文本。只凭单次记录不能判断历史复用，不指定示范编号。权限和条件不明确时不得自行补猜。"""
 _LOCATION = re.compile(r'^(Session-\d{3,}/T\d{2,})\s+(.+)',re.DOTALL)
 _CONDITION = re.compile(r'tool_policy\.calls\[(\d+)\]\.condition')
 

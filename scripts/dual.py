@@ -21,6 +21,8 @@ import production
 import contracts
 import qa_contract as qa
 import batch_plan
+import session_plan
+import topic_history
 import sqlite3
 import bumi
 import evidence
@@ -109,7 +111,13 @@ def job(store,name,provider,doc=None,request='',mode='revise',columns=None,visib
     settings=performance.settings(provider)
     tool_scope=None
     if mode == 'create':
-        tool_scope=check_plan(parts,turns,quotas,request=request,limit=limit,workers=settings['author_workers'])
+        history = {}
+        if ((parts is None and session_plan.scenes_for(turns,quotas)) or
+                (isinstance(parts,list) and any(isinstance(p,dict) and p.get('outline') for p in parts))):
+            history = topic_history.snapshot(store,purpose)
+        schedule = batch_plan.plan(turns,limit,parts,workers=settings['author_workers'],
+                                   quotas=quotas,offset=history.get('offset',0))
+        tool_scope=check_plan(schedule,turns,quotas,request=request,limit=limit,workers=settings['author_workers'])
     if doc is not None:
         if 'quality_pending' in doc:
             raise ValueError('未通过的工作副本须先在原生任务内解决')
@@ -129,7 +137,9 @@ def job(store,name,provider,doc=None,request='',mode='revise',columns=None,visib
                 protocol=protocol(),report_first=bool(report_first and mode=='create' and purpose!='holdout'),
                 **settings)
     if mode=='create':
-        frozen['plan']=deepcopy(batch_plan.plan(turns,limit,parts,workers=settings['author_workers'],quotas=quotas))
+        frozen['plan']=deepcopy(schedule)
+        if history:
+            frozen['topic_history']=history
         frozen['shared_context']=batch_plan.shared_context(frozen['plan'],request,tool_scope)
     state=dict(id=uuid4().hex,name=name,status='pending',mode=mode,source=deepcopy(doc),doc=doc,
         request=request,parts=parts,quotas=quotas,columns=columns,visible=visible or {},purpose=purpose,limit=limit,
@@ -271,13 +281,19 @@ class Engine:
              slots=slots,quotas=s.get('quotas'),
              environment=deepcopy(context),
              examples=examples,tasks=PARENT,tips=selected,tools=evidence.tool_contract(),deployment=s['frozen'].get('tool_contract'),baseline=qa.FACTS)
+        if part.get('quality')=='integrated':
+            import coverage_plan
+            instructions['planning_aid']=coverage_plan.planning_aid(part)
+            prior = topic_history.avoidance(s['frozen'].get('topic_history'))
+            if prior:
+                instructions['planning_aid']['recent_topics']=prior
         instructions.update(production.guide())
         author_payload.prepare(instructions,s['frozen'])
         if s['frozen'].get('compact_output'):
             instructions['examples']=author_payload.compact_examples(instructions['examples'])
         if s['frozen'].get('tool_scope') is not None:
             instructions['frozen_tools']=deepcopy(s['frozen']['tool_scope'])
-        elif len(plan)>1:
+        elif len(plan)>1 and not part.get('outline'):
             instructions['group_requirements']=[{k:v for k,v in p.items() if k in ('turns','request','quotas') and v}
                                                 for p in plan]
         raw=self.invoke(s,'author',CREATE+production.author_prompt(instructions)+contracts.JOINT+author_payload.output_hint(s['frozen']),instructions,lambda obj:obj)
@@ -311,7 +327,11 @@ class Engine:
                     # bind the design, even when they specify different dimensions.
                     if len(plan)==1 and s.get('quotas'):
                         contracts.validate_design(slots,raw,brief,s['quotas'])
-                    blueprint=contracts.validate_design(slots,raw,brief,part.get('quotas'))
+                    design=contracts.validate_design(slots,raw,brief,part.get('quotas'))
+                    if 'coverage' in part or 'quality' in part:
+                        import coverage_plan
+                        coverage_plan.check_submission(part, raw.get('draft'), design, index, s['request'])
+                    blueprint=design
                 except (ValueError,TypeError,AttributeError) as exc:
                     failures.append('考点设计未通过，请重新提交本组设计和题稿。'+str(exc))
                 else:
@@ -345,8 +365,9 @@ class Engine:
                 failures+=batch_plan.tool_failures(output,tool_scope)
             if not failures:
                 failures=yield 'check',partial(production.feedback,output,blueprint,s['frozen'].get('tool_contract'))
-                if not failures and len(plan)==1 and s.get('quotas'):
-                    failures=batch_plan.group_failures(output,plan,tool_scope)
+                if not failures and ('session_lengths' in part or (len(plan)==1 and s.get('quotas'))):
+                    failures=batch_plan.group_failures(output,[part],tool_scope,first_group=index,
+                                                      designs=blueprint,request=s['request'])
             if normalized:
                 record=dict(group=index,attempt=attempt,changes=normalized,
                             before=before,after=digest(output))
@@ -413,7 +434,8 @@ class Engine:
             examples=examples[:1]
         plan=s['frozen']['plan']
         if (plan!=batch_plan.plan(s['target'],s['limit'],s.get('parts'),
-                                  workers=s['frozen']['author_workers'],quotas=s.get('quotas')) or
+                                  workers=s['frozen']['author_workers'],quotas=s.get('quotas'),
+                                  offset=s['frozen'].get('topic_history',{}).get('offset',0)) or
                 s['frozen']['shared_context']!=batch_plan.shared_context(plan,s['request'],s['frozen']['tool_scope'])):
             raise ValueError('分组或共享前提与建批记录不符')
         for index,part in enumerate(plan,1):
@@ -442,7 +464,8 @@ class Engine:
         if len(parts)>1:
             failures=production.feedback(d,designs,s['frozen'].get('tool_contract'))
             if not failures:
-                failures=batch_plan.group_failures(d,plan,s['frozen'].get('tool_scope'))
+                failures=batch_plan.group_failures(d,plan,s['frozen'].get('tool_scope'),
+                                                  designs=designs,request=s['request'])
             if failures:
                 s.update(status='author_rejected',error='合并后未通过。'+failures[0])
                 self.store.save(s,'分组整体条件不一致',dict(errors=failures))
@@ -547,6 +570,7 @@ class Engine:
         for k,x in details.items():
             t=x['turn']
             probes[k]=assurance.probes(t,int(k.rsplit('T',1)[1]))+list(assurance.contrast(t))
+        checks_by_key=contracts.question_review.checks_by_key(s)
         def review_input(k):
             t=details[k]['turn']
             item=dict(key=k,**qa.records(views[k],seals[k]['value'],details[k]),
@@ -555,6 +579,8 @@ class Engine:
                 risks=facts[k],probes=probes[k],ruling=s['decisions'].get(k),
                 tips=contracts.select_tips(s['frozen']['tips'],{t['task']},t['text']))
 
+            if k in checks_by_key:
+                item['quality_checks']=checks_by_key[k]
             if k in s.get('numbering',{}):
                 mapping=s['numbering'][k]
                 if t.get('sources',[])==mapping['sources'] and t['text']==original[k]['text']:
@@ -844,7 +870,8 @@ class Engine:
             failures=production.feedback(edited,[s['plans'][k] for k in flatten(edited)],
                                          s['frozen'].get('tool_contract'),recheck=True)
             if not failures:
-                failures=batch_plan.group_failures(edited,s['frozen'].get('plan',s.get('parts')),s['frozen'].get('tool_scope'))
+                failures=batch_plan.group_failures(edited,s['frozen'].get('plan',s.get('parts')),s['frozen'].get('tool_scope'),
+                    designs=[s['plans'][k] for k in flatten(edited)],request=s['request'])
             if failures:
                 raise ValueError(failures[0])
 
@@ -1083,7 +1110,8 @@ def deliver(store,k,out,repo=None,*,verified=False):
             failures=production.feedback(d,[s['plans'][k] for k in flatten(d)],
                                          s['frozen'].get('tool_contract'),recheck=True,publishing=bool(repo))
             if not failures:
-                failures=batch_plan.group_failures(d,s['frozen'].get('plan',s.get('parts')),s['frozen'].get('tool_scope'))
+                failures=batch_plan.group_failures(d,s['frozen'].get('plan',s.get('parts')),s['frozen'].get('tool_scope'),
+                    designs=[s['plans'][k] for k in flatten(d)],request=s['request'])
             if failures:
                 raise ValueError(failures[0])
         if len(rows)!=s['target']:

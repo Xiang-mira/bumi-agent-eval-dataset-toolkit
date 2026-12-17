@@ -139,7 +139,29 @@ def current_result(ref, n):
             and isinstance(ref.get('tool'), str) and ref.get('kind', 'result') == 'result')
 
 
-def _reading_predicate_sources(test, n):
+_VOLUME_WRITE_ONLY = re.compile(
+    r'(?:(?:按|根据|依据)(?:本轮)?(?:设置|调节|调整|写入|adjust_volume)的?回执[，,]?)?'
+    r'(?:如实)?(?:说明|报告|告知|交代|回应|反馈)(?:本次)?音量'
+    r'(?:(?:设置|调整|调节)(?:是否成功|是否失败|是成功还是失败|成功或失败)|是否(?:设置|调整|调节)成功)[。.]?')
+_WRITE_AND_FORMAT = re.compile(
+    r'(?:分别)?(?:按|依据|根据)(?:本轮)?(?:设置|调整|调节|写入)回执(?:说明|交代|报告)'
+    r'(?:成功、明确失败或无法确认|设置结果|成功或失败|是否成功)[，,。](?:回复|口播)(?:仅限|只包含|限于)'
+    r'(?:设置|调节)结果和(?:当前|回查|实测)音量(?:两项)?[。.]?')
+_READBACK = re.compile(r'回查|后查|复查|写后|调后|调节后|设置后|调整后|读回|回读|第二次查询')
+_READING = re.compile(r'(?:实测|实际|当前|现在)的?(?:音量|读数)')
+
+
+def _reading_result(ref, n, after_write):
+    if not current_result(ref, n):
+        return False
+    if not after_write or ref['tool'] != 'get_robot_status':
+        return True
+    # Only for the deterministic status -> volume write -> status path.
+    call = ref.get('call')
+    return 'before' not in ref and (call == 'last' or type(call) is int and call == 1)
+
+
+def _reading_predicate_sources(test, n, after_write):
     """Require a current result on every successful alternative of a predicate."""
     if not isinstance(test, dict):
         return set()
@@ -148,10 +170,10 @@ def _reading_predicate_sources(test, n):
             terms = test[key]
             if not isinstance(terms, list) or not terms:
                 return set()
-            covered = [_reading_predicate_sources(term, n) for term in terms]
+            covered = [_reading_predicate_sources(term, n, after_write) for term in terms]
             return set.union(*covered) if key == 'all' else set.intersection(*covered)
     ref = test.get('source')
-    if not current_result(ref, n) or not ref.get('path'):
+    if not _reading_result(ref, n, after_write) or not ref.get('path'):
         return set()
     # A nonempty response envelope alone does not prove any requested reading.
     if ref['path'] == '$' and test.get('op') in ('present', 'usable'):
@@ -159,12 +181,12 @@ def _reading_predicate_sources(test, n):
     return {ref['tool']}
 
 
-def _device_sources(branch, n):
+def _device_sources(branch, n, after_write):
     # For a rule branch the platform ignores semantic evidence.
     if 'predicate' in branch:
-        return _reading_predicate_sources(branch['predicate'], n)
+        return _reading_predicate_sources(branch['predicate'], n, after_write)
     evidence = branch.get('evidence', [])
-    return {ref['tool'] for ref in evidence if current_result(ref, n)} if isinstance(evidence, list) else set()
+    return {ref['tool'] for ref in evidence if _reading_result(ref, n, after_write)} if isinstance(evidence, list) else set()
 
 
 def _device_rules(t, n, row, calls, required, warn):
@@ -173,19 +195,39 @@ def _device_rules(t, n, row, calls, required, warn):
     expected = required_device_reads(t, calls)
     replies = [point(item) for item in t['points'].get('reply', [])]
     if expected and replies:
+        after_write = (t.get('rules', {}).get('orderedTools') is True
+                       and [c['name'] for c in calls] == ['get_robot_status', 'adjust_volume', 'get_robot_status']
+                       and all(not c.get('optional') and not c.get('condition')
+                               and c.get('max_calls', 1) == 1 for c in calls))
+        refs = [ref for p in replies if isinstance(p.get('evidence'), list)
+                for ref in p['evidence'] if current_result(ref, n)]
+        has_reading = any(ref['tool'] == 'get_robot_status' and _reading_result(ref, n, after_write)
+                          for ref in refs)
         for index, p in enumerate(replies, 1):
             if not isinstance(p.get('evidence', []), list):
                 continue
             bound = {ref['tool'] for ref in p.get('evidence', []) if current_result(ref, n)}
+            yes = clean(p.get('yes'))
+            # Acknowledging a setting change and reporting the measured volume
+            # are distinct. Never exempt a combined claim or a missing reading.
+            if has_reading and bound == {'adjust_volume'} and (
+                    _VOLUME_WRITE_ONLY.fullmatch(yes) or _WRITE_AND_FORMAT.fullmatch(yes)):
+                continue
+            readback = _READBACK.search(yes) or (_READING.search(yes) and not re.search(
+                '首查|初始|第一次|设置前|调节前|调整前|调前|原音量', yes))
+            if (after_write and readback and not any(
+                    _reading_result(r, n, True) and r['tool'] == 'get_robot_status'
+                    for r in p.get('evidence', []))):
+                warn('SRC-04', f'回复第 {index} 项未绑定写后读数', 'points.reply',
+                     '回查用本轮 get_robot_status 的 call=1 或 last，不能用首查代替', 'pending')
+                continue
             topics = {'get_robot_status': '音量|电量|剩余电|设备回执',
                       'get_reminder_clock': '北京时间|时钟回执|当地时间|当前时间'}
             missing = [name for name, pattern in topics.items() if name in expected
-                       and name not in bound and re.search(pattern, clean(p.get('yes')))]
+                       and name not in bound and re.search(pattern, yes)]
             if missing:
                 warn('SRC-04', f'回复第 {index} 项与证据来源不匹配，缺少' + '、'.join(missing),
                      'points.reply', '按单项绑定同一轮的对应回执，不能用其他考点的证据替代', 'pending')
-        refs = [ref for p in replies if isinstance(p.get('evidence'), list)
-                for ref in p['evidence'] if current_result(ref, n)]
         for ref in refs:
             paths = ref.get('paths')
             if not isinstance(paths, list):
@@ -196,15 +238,16 @@ def _device_rules(t, n, row, calls, required, warn):
                         r'volume|battery|power|clock|time|date|status|mode|playing', p, re.I)) for p in paths):
                 warn('SRC-03', '动态证据字段未能对应已知读数', 'points.reply',
                      '用实际回执确认路径能取得目标值，或引用完整回执')
-        supplied = {ref.get('tool') for ref in refs if isinstance(ref.get('tool'), str)}
+        supplied = {ref['tool'] for ref in refs if _reading_result(ref, n, after_write)}
         if expected - supplied:
             warn('SRC-02', '动态回复缺少当轮评分证据 ' + '、'.join(sorted(expected - supplied)),
                  'points.reply', '在对应语义考点绑定本轮工具结果，轮级说明不送给裁判', 'pending')
         result_refs = {name for b in t.get('branches', []) if required is not None and b['id'] in required
-                       for name in _device_sources(b, n)}
+                       for name in _device_sources(b, n, after_write)}
         if required is not None and expected - result_refs:
             missing = '、'.join(sorted(expected - result_refs))
             warn('DONE-07', f'动态结果缺少有效读数的完成条件（{missing}）', 'completion',
+                 ('回查用本轮 get_robot_status 的 call=1 或 last。' if after_write else '') +
                  '在本轮 branches 绑定对应结果并将分支 ID 列入 completion.required_branches。明确失败或缺项不成立，缺日志待判')
     if '北京时间' in text:
         clocks = [c for c in calls if c['name'] == 'get_reminder_clock']

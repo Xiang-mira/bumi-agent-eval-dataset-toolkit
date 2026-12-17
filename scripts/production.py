@@ -16,16 +16,19 @@ _TOOL_AUTHOR = """
 
 def author_prompt(instructions):
     from design_checks import DEVICE
+    from coverage_plan import guidance
     catalog = instructions.get('parameter_catalog')
+    prompt = AUTHOR + guidance(instructions)
     if catalog == {}:
-        return AUTHOR
-    prompt = AUTHOR + _TOOL_AUTHOR
+        return prompt
+    prompt += _TOOL_AUTHOR
     if catalog and DEVICE.intersection(catalog):
         prompt += (' 查询设备状态或时钟时，先在设计 completion 写清必须取得哪些有效读数，'
                    '查不到时如实说明属于回复判据，不能算取得读数。'
                    '单轮只读且每种工具仅必调一次，回复判据逐项绑定本轮结果。仅在简写 standard 下由程序生成读数结果分支。'
                    '完整格式、多轮、同名多查、写后回查或条件路径须显式写 branches 和 required_branches。'
-                   '写入和回查按各自回执独立判定，不可相互证明。')
+                   '多轮的必需分支 ID 全会话唯一，按实际轮次列入会话完成条件，多个必需分支写 completion_review。'
+                   '证据 turn 从1起，同轮同名调用 call 从0起。写入和回查按各自回执独立判定，不可相互证明。')
     return prompt
 
 

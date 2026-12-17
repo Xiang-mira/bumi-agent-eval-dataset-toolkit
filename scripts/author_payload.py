@@ -201,6 +201,7 @@ def prepare(instructions, frozen):
         # Keep clock and mixed examples for time, dependency and cross-domain work.
         brief = _DECLARATION.sub('', instructions['part'].get('request') or instructions['request'])
         if (frozen.get('compact_output') and tasks == {'设备管理'} and 'get_robot_status' in names
+                and not any(n>1 for n in instructions['part'].get('session_lengths', []))
                 and re.search(r'电量|音量|剩多少电', brief)
                 and not re.search(r'时钟|时间|几点|日期|时区|跨轮|多轮|get_reminder_clock', brief)):
             paired = ('adjust_volume' in names and '音量' in brief
@@ -288,5 +289,6 @@ def output_hint(frozen):
             '轮级可写 orderedTools=true。评分组通常只交 calls，程序补编号、来源、正项描述与空语义列表。'
             '全部非工具判据和必调或禁调策略均必需时，可用 completion="standard"。已有分支时必须用 '
             '{"required_checks":"standard","required_branches":["选定编号"]}。'
-            '有条件、可选调用、语义参数或部分考点时明确列出 required_checks。空 verification_turns、无分支时的空 required_branches 可省略。'
+            'v3 下整轮可选、仅有无条件只读查询也可用 standard 检查策略，不强制查询。'
+            '有条件、调用级可选、语义参数或部分考点时明确列出 required_checks。空 verification_turns、无分支时的空 required_branches 可省略。'
             '设计 completion 仍写具体达成条件。')

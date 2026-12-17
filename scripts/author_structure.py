@@ -7,12 +7,17 @@ from dataset_io import point
 from review_state import digest
 
 
-def standard_checks(case):
+def standard_checks(case, *, v3=False):
     """An explicit choice by A, never a default for omitted completion evidence."""
     checks = []
     for n, turn in enumerate(case['turns'], 1):
         p = policy(turn)
-        if (p.get('mode') not in ('not_applicable', 'required', 'forbidden')
+        # V3 scores compliance with a limited read policy even when no
+        # call is made. Referencing auto_tools_N never requires the read.
+        optional_read = (v3 and p.get('mode')=='optional' and p.get('calls')
+                         and all(c.get('name') in ('get_reminders','get_robot_status','get_reminder_clock')
+                                 for c in p['calls']))
+        if ((not optional_read and p.get('mode') not in ('not_applicable', 'required', 'forbidden'))
                 or turn.get('tool_semantics') or any(c.get('optional') or 'condition' in c
                                                      for c in p.get('calls', []))):
             return None
@@ -22,7 +27,7 @@ def standard_checks(case):
                 if 'condition' in pair:
                     return None
                 checks.append(pair.get('id', f't{n}_{dim}_{i}'))
-        if p['mode'] in ('required', 'forbidden'):
+        if optional_read or p['mode'] in ('required', 'forbidden'):
             checks.append(f'auto_tools_{n}')
     return checks or None
 
@@ -69,7 +74,7 @@ def _device_result(case, completion, counts):
     counts['device_results'] += 1
 
 
-def _completion(case, counts):
+def _completion(case, counts, *, v3=False):
     turns = case['turns']
     if len(turns) == 1:
         turn = turns[0]
@@ -84,7 +89,7 @@ def _completion(case, counts):
     if not isinstance(value, dict):
         return
     if value.get('required_checks') == 'standard':
-        checks = standard_checks(case)
+        checks = standard_checks(case, v3=v3)
         if not checks:
             return
         value['required_checks'] = checks
@@ -184,9 +189,9 @@ def _single_turn_aliases(case, occupied, counts):
     counts['tool_check_refs'] += len(aliases)-1
 
 
-def assemble(case, counts):
+def assemble(case, counts, *, v3=False):
     """Only fill structurally determined values. Preserve all conflicting input for rejection."""
-    _completion(case, counts)
+    _completion(case, counts, v3=v3)
     occupied = set()
     for turn in case['turns']:
         for field in ('tool_score_groups', 'tool_semantics'):
@@ -200,3 +205,6 @@ def assemble(case, counts):
             counts['field_location'] += 1
         _groups(turn, n, occupied, counts)
     _single_turn_aliases(case, occupied, counts)
+    if v3:
+        import reminder_identity
+        reminder_identity.assemble(case,counts)

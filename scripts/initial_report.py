@@ -13,10 +13,12 @@ from openpyxl import load_workbook
 from openpyxl.comments import Comment
 
 import contracts
+import coverage_plan
+import review_report
 import evidence
 import review_reuse
 import qa_contract as qa
-from dataset_io import HEAD, make_grid, main_table, read_grid, save, workbook
+from dataset_io import DIM, HEAD, key, labels, make_grid, main_table, read_grid, save, workbook
 from review_state import digest, flatten, signature
 
 FILES = ('draft.json', 'dataset.json', 'dataset.xlsx', 'report.md', 'report.json')
@@ -49,6 +51,11 @@ def _inspect(store, state):
     plans = [p for group in state['blueprints'] for p in group['plan']]
     if [state['plans'][k] for k in turns] != plans:
         raise ValueError('原稿考点与冻结设计不一致')
+    import batch_plan
+    failures = batch_plan.group_failures(original, state['frozen']['plan'], state['frozen'].get('tool_scope'),
+                                         designs=plans, request=state['request'])
+    if failures:
+        raise ValueError(failures[0])
     _check_receipts(store, state)
     views = dict(pair for group in evidence.blind_groups(original, state['visible'], state['limit']) for pair in group)
     details = evidence.bundles(original, state['frozen'].get('tool_contract'))
@@ -63,6 +70,7 @@ def _inspect(store, state):
             for r in state['issues']):
         raise ValueError('待修题号与未决问题不一致')
     rows = []
+    checkpoints = contracts.question_review.checks_by_key(state)
     for k, turn in turns.items():
         view, seal, review = views[k], state['seals'][k], state['review'][k]
         blind = seal['value']
@@ -71,16 +79,21 @@ def _inspect(store, state):
         evidence.validate_items({'items': [blind]}, 1, ['expect', 'alternative', 'unknown'])
         evidence.parse_review({'items': [review]}, 1)
         record = qa.records(view, blind, details[k])
+        if k in checkpoints:
+            record['quality_checks'] = checkpoints[k]
         contracts.alignment(record, review)
         decision = '待修订' if k in eligible else '待人工处理' if pending[k] else '未发现阻断问题'
         rows.append(dict(key=k, task=turn['task'], difficulty=turn['difficulty'], text=turn['text'],
                          reply=turn['reply'], decision=decision, issues=pending[k],
                          numbering=state.get('numbering', {}).get(k),
-                         design={name: state['plans'][k][name] for name in evidence.LABELS},
+                         quality_refs={name:check.get('key',check.get('source',''))
+                                       for name,check in checkpoints.get(k,{}).items()},
+                         design={name: state['plans'][k][name] for name in (*evidence.LABELS,'continues','chain')
+                                 if name in state['plans'][k]},
                          blind={name: blind[name] for name in ('expect', 'alternative', 'unknown')},
                          requirements=record['targets'], checks=details[k]['checks'],
                          review={name: review[name] for name in ('basis', 'fair', 'counterexample',
-                                 'alignment', 'coverage', 'observations', 'reviews') if name in review},
+                                 'alignment', 'coverage', 'observations', 'reviews','quality_checks') if name in review},
                          probes=state.get('probes', {}).get(k, [])))
     return grid, rows
 
@@ -99,6 +112,32 @@ def _markdown(report):
              f"待处理 {counts['issues']} 项，可请求修订 {counts['eligible']} 轮，"
              f"待人工处理 {counts['human']} 轮。", '',
              ' · '.join(f"{label} {counts['categories'][kind]} 项" for kind, label in qa.CATEGORIES.items()), '']
+    actual = report['coverage']
+    plan = report['coverage_plan']
+    lines.extend(['## 会话与考点覆盖', '',
+                  f"共 {actual['sessions']} 个会话。" +
+                  '，'.join(f"{n} 轮会话 {v} 个" for n,v in actual['session_lengths'].items()) + '。', '',
+                  '，'.join(f"{k} {v} 轮" for k,v in actual['dimensions'].items()) + '。同轮可以计入多个维度。', '',
+                  f"非记忆任务 {actual['ordinary']} 轮，其中后续轮 {actual['ordinary_followups']} 轮，"
+                  f"多维轮 {actual['ordinary_multi']} 轮。全批只评回复 {actual['reply_only']} 轮。", ''])
+    if 'mixed_dialogues' in plan:
+        lines.extend([f"完整普通多轮会话中有 {actual['mixed_dialogues']} 个跨场景，"
+                      f"至少 6 轮的会话有 {actual['long_dialogues']} 个。",
+                      f"通过删除前文核验的承接有 {actual['verified_dependencies']} 轮，"
+                      f"其中远距离 {actual['verified_distant']} 轮。另有 {actual['transitions']} 轮自然转场。",
+                      f"核对了 {actual['history_candidates']} 个历史候选。候选数量不代表重复题数量。", ''])
+        for scene,values in actual['scene_mix'].items():
+            lines.append(f"- {_text(scene)}　{values['turns']} 轮，意图 {values['intent']}，记忆 {values['memory']}，"
+                         f"工具 {values['tools']}，回复 {values['reply']}，多维 {values['multi']}。")
+        lines.append('')
+    if plan['intent_min'] or plan['multi_min']:
+        lines.extend([f"非记忆多维轮下限为 {plan['multi_min']} 轮。分场景意图覆盖如下。", ''])
+        for scene, minimum in plan['intent_min'].items():
+            lines.append(f"- {scene}　实际 {actual['intent_by_scene'].get(scene,0)} 轮，至少 {minimum} 轮。")
+        lines.append('')
+    if actual['test_wording']:
+        lines.extend(['原话含测试或模拟提示，请核对是否泄露解法。仅作提示，不另计问题。' +
+                      '、'.join(actual['test_wording']), ''])
     notices = defaultdict(list)
     for item in report['issues'] + report['advice']:
         notices[item['key']].append(item)
@@ -131,6 +170,16 @@ def _markdown(report):
                       '- 盲审预期　' + _text(blind['expect']), '- 缺证处理　' + _text(blind['unknown']),
                       '- 开卷依据　' + _text(b['basis']), '- 合法替代　' + _text(b['fair']),
                       '- 反例　' + _text(b['counterexample']), ''])
+        if 'transition' in b.get('quality_checks',{}):
+            lines.extend(['**自然转场**　只核对同一事件中的衔接，不计入依赖前文的轮数。', ''])
+        elif 'continues' in a:
+            lines.extend([f"**普通承接**　请对照本会话 T{a['continues']:02d}，核实前文改变了本轮的哪项处理。", ''])
+        for name, item in b.get('quality_checks',{}).items():
+            label={'link':'承接依据','level':'高难依据','chain':'接词可解性','memory':'记忆依赖',
+                   'focus':'考点与错法','transition':'自然转场','history':'历史对照','history_exact':'历史原题重合'}.get(name,'考点对照')
+            ref=row['quality_refs'].get(name,'')
+            verdict='通过' if item['met'] and name!='history_exact' else '待核对'
+            lines.extend([f"- {label} {_text(ref)}　{verdict}。{_text(item['basis'])}",''])
         mapping = row['numbering']
         if mapping and mapping['local'] != key:
             lines.extend([f"**合并编号**　第 {mapping['group']} 组的 {_text(mapping['local'])} 对应本题。"
@@ -158,7 +207,42 @@ def _package(state, grid, rows, summary):
             action = '需要人工裁决' if any(i['decision']=='human' for i in issues) else '待关联问题裁决'
             manual.append(dict(key=k, action=action, reasons=[i['reason'] for i in issues],
                                issues=[i['id'] for i in issues]))
+    actual = review_report.coverage(grid)
+    ordinary = [r for _,r in grid if r[1]!=coverage_plan.MEMORY]
+    actual.update(ordinary=len(ordinary), ordinary_followups=sum(r[4]!='T01' for r in ordinary),
+                  ordinary_multi=sum(len(set(labels(r[9])))>=2 for r in ordinary),
+                  intent_by_scene=dict(Counter(r[1] for r in ordinary if DIM['intent'] in labels(r[9]))),
+                  reply_only=sum(labels(r[9])==[DIM['reply']] for _,r in grid),
+                  test_wording=[key(r) for _,r in grid if re.search('测试接口|模拟环境|模拟帮|不调用工具',r[5])])
+    plan = coverage_plan.preview(state['frozen']['plan'],state.get('quotas'))
+    if 'mixed_dialogues' in plan:
+        scenes = defaultdict(list)
+        sessions = defaultdict(list)
+        for _,r in grid:
+            scenes[r[1]].append(set(labels(r[9])))
+            sessions[r[0]].append(r[1])
+        by_scene = {name:dict(turns=len(values),intent=sum(DIM['intent'] in v for v in values),
+                              memory=sum(DIM['context_memory'] in v for v in values),
+                              tools=sum(DIM['tools'] in v for v in values),
+                              reply=sum(DIM['reply'] in v for v in values),
+                              multi=sum(len(v)>=2 for v in values))
+                    for name,values in scenes.items()}
+        links = []
+        for row in rows:
+            checks = row['review'].get('quality_checks',{})
+            links.append(checks)
+            if checks.get('link',{}).get('met') and checks['link'].get('effect') in ('object','action','answer'):
+                a = row['design']
+                row['dependency_distance'] = int(row['key'].split('/T')[1])-a['continues']
+        actual.update(scene_mix=by_scene,
+                      mixed_dialogues=sum(coverage_plan.MEMORY not in v and len(set(v))>1 for v in sessions.values()),
+                      long_dialogues=sum(len(v)>=6 for v in sessions.values()),
+                      verified_dependencies=sum('dependency_distance' in r for r in rows),
+                      verified_distant=sum(r.get('dependency_distance',0)>=3 for r in rows),
+                      transitions=sum('transition' in c for c in links),
+                      history_candidates=sum('history' in c or 'history_exact' in c for c in links))
     report = dict(name=state['name'], summary=summary, purpose=state['purpose'], formal=False,
+                  coverage=actual, coverage_plan=plan,
                   issues=state['issues'], advice=state.get('advice', []), rows=rows, manual_index=manual,
                   static=state.get('static', []), resolutions=state['doc']['batch'].get('resolutions', {}))
     notice = dict(kind='initial_report', status=state['status'], version=summary['version'],
