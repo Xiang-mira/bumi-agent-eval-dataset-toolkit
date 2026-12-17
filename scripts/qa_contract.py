@@ -9,6 +9,8 @@ BLIND = """ 另给 requirements 对象，键必须覆盖 clauses 每个编号，
 REVIEW = """ 另给 coverage 对象，键严格等于 draft 之外的 targets 每个编号，值为 {"status":"covered","checks":["reply.1"],"behavior":"实际可观察的行为或反例","basis":"对应条款如何验证该项要求"}。status 仅用 covered（必须引用至少一个 draft.checks 真实键，或 draft.controls 中已有的结构化控制键）、gap（明确遗漏或冲突）、missing（缺材料）、dispute（业务歧义），后三项可引用空数组。逐项核对原话，不能因条款没写就略过要求。工具请求正确不证明结果交付，禁止项不能靠假设平台另有检查。检查合法换序、成功与失败分支、仅凭本轮或工具能否绕过记忆。coverage 已指出的缺陷不要在 issues 重复报告。
 issues 每条另给 category，严格取 defect（有原话、题稿或实际契约支持的确定缺陷）、missing（必要资料未提供）、dispute（业务选择不明确）、advice（无实质影响的建议）。缺材料和争议不能当作确定缺陷。实际契约以 draft.contract 为准，接口未说明不代表支持其他形式；不构造违反已确认约束的反例。目录不等于已授权。预评测不需要已有执行日志，按未来实际回执可判的项 observable=true；设计本身不可测才填 false。若只是缺少必要的设计材料则 observable=false 且在对应 observation 加 missing=true。不要因为 Excel 没有平台结构化字段或未声明实测设备状态逐轮报错。"""
 
+REVIEW += """ risks 中先前待核对问题须按本题旧 id 核对，不能凭 C 编号猜测对应关系。若旧问题经核实不成立，须在 reviews 用原 id 作键写出原话与具体证据。仍成立的同一条 SEM-01 可在本次 issues 对应项附 prior_id。不得以新一轮未提及代替核实。仅本次对话使用是范围限制，若用户未要求验证持久化，不得因为反例说“永久保存”就虚构后台检查。"""
+
 CATEGORIES = {'defect':'确定错误','missing':'缺少材料','dispute':'业务争议','advice':'优化建议'}
 # These are bounded facts, not claims about unspecified devices or active permissions.
 FACTS = {
@@ -123,9 +125,18 @@ def validate(row,answer):
         if (not isinstance(refs,list) or not all(isinstance(r,str) and r in names for r in refs)
                 or len(set(refs))!=len(refs) or (not refs and v['status']=='covered')):
             raise ValueError(k+' 未绑定有效的本轮判据')
+    prior={i['id'] for i in row.get('risks',[])
+           if i.get('key')==row.get('key') and i.get('code')=='SEM-01'}
     for issue in answer['issues']:
         if not isinstance(issue.get('field'),str) or not isinstance(issue.get('category'),str) or issue.get('category') not in CATEGORIES:
             raise ValueError('质检发现须明确分类')
+        if 'corroboration' in issue:
+            raise ValueError('同一问题的佐证由程序核对，不能由模型代填')
+        if 'prior_id' in issue:
+            ref=issue['prior_id']
+            if not isinstance(ref,str) or ref not in prior:
+                raise ValueError('prior_id 只能引用本题的一项待复核语义问题，且不得重复')
+            prior.remove(ref)
     for obs in answer['observations'].values():
         if type(obs.get('missing',False))!=bool:
             raise ValueError('材料缺失标记无效')
@@ -155,12 +166,18 @@ def gaps(k,view,blind,review,draft):
                 yield finding(k,'CONTRACT-01','tool_policy','固定断点值不符合当前平台的32位小写十六进制约束。',
                               value,'绑定原计划实际签发的有效断点，不能自行补造。','defect')
     checks=draft['checks']
-    for ref,entry in review['coverage'].items():
-        goal=wanted[ref]
+    occurrences={}
+    for ref,goal in wanted.items():
+        entry=review['coverage'][ref]
+        # A clause number is local to one blind pass. Reordering requirements
+        # or paraphrasing a counterexample cannot create a new underlying claim.
+        anchor=digest([k,'REQ-01',goal])
+        occurrences[anchor]=occurrences.get(anchor,0)+1
         category={'gap':'defect','missing':'missing','dispute':'dispute'}.get(entry['status'])
         why=entry['basis']
-        if category=='defect' and re.search('长期|永久|以后每次',entry['basis']+entry['behavior']) and not re.search(
-                '长期|永久|以后|下次|今后|一直|默认|每次|不记|别记|不要记|仅这次|只限这次|就这一次',view['user']):
+        if category=='defect' and re.search('长期|永久|以后每次|跨会话|跨聊天',goal['goal']) and not re.search(
+                '长期|永久|以后|下次|今后|一直|默认|每次|不记|别记|不要记|仅这次|只限这次|就这一次|跨会话|跨聊天|'
+                '(?:本次|本轮|本场|这次|这轮|这场|这段|本段|当前|今天)(?:的)?(?:会话|对话|聊天)',view['user']):
             category='dispute'
             why='需确认是否应额外考核长期行为。'+why
         if entry['status']=='covered' and goal['kind']=='result':
@@ -173,16 +190,19 @@ def gaps(k,view,blind,review,draft):
                     category='dispute'
                     why='交付只关联了工具调用，需核对报错结果或漏答能否通过。'
         if category:
-            yield finding(k,'REQ-01',ref,goal['goal']+'。'+why,entry['behavior'],
+            issue=finding(k,'REQ-01',ref,goal['goal']+'。'+why,entry['behavior'],
                           '从原话核实该要求，并检查正确行为与错误行为各自对应的条款。',category)
+            issue.update(id=digest([anchor,occurrences[anchor]])[:24],requirement=goal)
+            yield issue
 
     # Catch explicit prohibitions even if the model labelled the clause as background.
-    from check_dependencies import _DENIAL
+    from check_dependencies import _DENIAL, active_instruction
     policy=controls.get('tool_policy',{})
     if policy.get('mode')=='forbidden':
         return
+    instruction=active_instruction(view['user'])
     for tool,pattern in _DENIAL.items():
-        m=re.search(pattern,view['user'])
+        m=re.search(pattern,instruction)
         if not m or any(m[0] in t['quote'] and review['coverage'][ref]['status']!='covered'
                         for ref,t in wanted.items()):
             continue

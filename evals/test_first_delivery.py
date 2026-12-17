@@ -26,10 +26,10 @@ class Delivery(unittest.TestCase):
         k = dual.job(self.store, '分组', p, request='提醒管理', mode='create', turns=2, limit=1)['id']
         return p, dual.Engine(self.store, p).run(k)
 
-    def test_first_group_problem_is_retained_without_second_review(self):
+    def test_first_group_problem_is_detected_once_after_merge(self):
         p, s = self.batch()
         self.assertEqual(s['status'], 'reviewed')
-        self.assertEqual(s['reused'], {'blind':1,'review':1})
+        self.assertEqual(s['reused'], {'blind':1,'review':0})
         self.assertTrue(s['issues'])
         self.assertEqual(s['eligible'], [FIRST])
         for role in ('blind','review'):

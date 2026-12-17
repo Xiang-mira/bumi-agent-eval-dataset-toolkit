@@ -44,6 +44,19 @@ class InspectorWork(unittest.TestCase):
         self.work = Work()
         self.good = example(False)
 
+    def test_demo_never_publishes_even_after_valid_local_preflight(self):
+        self.work.load({'demo.json':encode(self.good)},demo=True)
+        self.work.receipt = dict(checked=signature(self.work.doc))
+        self.assertFalse(self.work.snapshot()['ready'])
+        with self.assertRaisesRegex(ValueError,'演示'):
+            self.work.attachment({'action':'formal'})
+        for mode in ('draft','work'):
+            file,content=self.work.attachment({'action':mode})
+            restored=Work()
+            restored.load({file:content})
+            self.assertTrue(restored.quality_pending)
+            self.assertFalse(restored.snapshot()['ready'])
+
     def load(self, doc=None):
         self.work.load({'draft.json': encode(self.good if doc is None else doc)})
 

@@ -138,17 +138,10 @@ def verify_seals(state, views=None):
 
 
 def case_outline(c,cfg):
-    from check_dependencies import policy
+    from check_dependencies import automatic_checks
     result=[]
     for n,t in enumerate(c['turns'],1):
-        p=policy(t)
-        if not isinstance(p,dict):
-            p={}
-        checks=[]
-        if p.get('mode') in ('required','forbidden') or (cfg.get('schema')=='v3' and p.get('mode')=='optional'):
-            checks.append(f'auto_tools_{n}')
-        if p.get('calls') and (cfg.get('schema')=='v3' or p.get('mode')=='required'):
-            checks.append(f'auto_args_{n}')
+        checks=list(automatic_checks(t,n,cfg))
         for dim,points in t.get('points',{}).items():
             if dim!='tools' and isinstance(points,list):
                 for i,q in enumerate(points,1):

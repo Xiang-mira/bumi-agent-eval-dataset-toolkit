@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1326" viewBox="0 0 1080 1326" role="img" aria-labelledby="title desc" lang="zh-CN" xml:lang="zh-CN">
   <title id="title">布米评测集 · 多组新建工作原理</title>
-  <desc id="desc">首组通过程序检查后，模型 A 独立生成和重交后续各组，模型 B 同时检查首组。合并题稿后，收齐整批盲审结论并封存，开卷核验后交付只读原稿与报告。用户可按需请求修订。实际改稿后整批复检，仅考点说明有误则可重建一次并独立复核关联轮次。满足正式交付条件的生产批次可由用户导出。</desc>
+  <desc id="desc">首组通过程序检查后，模型 A 独立生成和重交后续各组，模型 B 同时盲审首组。合并题稿后，收齐整批盲审结论并封存，开卷核验后交付只读原稿与报告。用户可按需请求修订。实际改稿后核对整批与原生回执，对受影响范围复检，仅考点说明有误则可重建一次并独立复核关联轮次。满足正式交付条件的生产批次可由用户导出。</desc>
   <defs>
     <style>
       text { font: 500 21px "Microsoft YaHei","PingFang SC","Noto Sans CJK SC","Source Han Sans SC","WenQuanYi Micro Hei",sans-serif;fill:#294f44 }
@@ -85,20 +85,20 @@
     <circle cx="82" cy="366" r="18" fill="#0d6249"/>
     <text x="82" y="374" class="sub mid white">A</text>
     <text x="113" y="375" class="head">后续各组独立出题</text>
-    <text x="64" y="412" data-max="425">交稿即校验，设计锁定后只重交题稿。</text>
+    <text x="64" y="412" data-max="425">交稿即校验，可定位时局部重交。</text>
     <text x="64" y="446" data-max="425">各组可并行重交，按计划顺序合并。</text>
 
     <rect x="558" y="324" width="486" height="146" class="mint" rx="16"/>
     <circle cx="604" cy="366" r="18" fill="#0d6249"/>
     <text x="604" y="374" class="sub mid white">B</text>
-    <text x="635" y="375" class="head">首组独立质检</text>
-    <text x="586" y="412" data-max="425">先盲审，封存结论后再开卷核验。</text>
-    <text x="586" y="446" data-max="425">保留逐轮结论、问题和原生回执。</text>
+    <text x="635" y="375" class="head">首组独立盲审</text>
+    <text x="586" y="412" data-max="425">只看原话、可见历史和授权事实。</text>
+    <text x="586" y="446" data-max="425">封存结论，合并后统一开卷。</text>
 
     <path class="line" d="M142 471v60"/>
     <path class="line" d="M617 471v60" stroke-dasharray="6 8"/>
     <text x="166" y="510" class="label" data-max="350">核对合并后的编号与来源</text>
-    <text x="641" y="510" class="label" data-max="398">输入与回执均匹配时复用首组结论</text>
+    <text x="641" y="510" class="label" data-max="398">输入与回执匹配时复用首组盲审</text>
   </g>
 
   <!-- 所有轮次均须具备封存的盲审与开卷记录 -->
@@ -141,7 +141,7 @@
     <path d="M258 913H1014M634 931v82" fill="none" stroke="#edd6b3" stroke-width="1.6"/>
     <text x="258" y="950" class="sub">题稿需要修改</text>
     <text x="258" y="982" data-max="350">预览修订差异，用户确认后应用。</text>
-    <text x="258" y="1015" data-max="350">B 重新执行整批盲审和开卷核验。</text>
+    <text x="258" y="1015" data-max="350">核对整批，重审受影响的范围。</text>
     <text x="664" y="950" class="sub">仅考点说明有误</text>
     <text x="664" y="982" data-max="355">A 仅重建说明，每题至多一次。</text>
     <text x="664" y="1015" data-max="355">B 独立复核本题和受影响的轮次。</text>

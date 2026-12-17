@@ -37,6 +37,7 @@ def settings(provider):
                 author_workers=min(total, workers('BUMI_AUTHOR_WORKERS', total)),
                 review_workers=min(total, workers('BUMI_REVIEW_WORKERS', total)),
                 adaptive=native and os.environ.get('BUMI_ADAPTIVE') == '1',
+                incremental=os.environ.get('BUMI_INCREMENTAL','1')=='1',
                 compact_input=native and os.environ.get('BUMI_COMPACT_INPUT','1') == '1',
                 compact_output=native and os.environ.get('BUMI_COMPACT_OUTPUT','1') == '1',
                 timeout=getattr(provider, 'timeout', None))
@@ -301,6 +302,9 @@ def summary(store,k):
             stats['milestones'].setdefault(e['stage'],_duration(origin,e['at']))
         elif kind=='outcome' and end is None:
             end=e['at']
+            # Retain a first-pass counter alongside the live lifetime counters.
+            stats['first_pass']={a:stats[a] for a in ('calls','cache_hits','peak','retries','limited')}
+            stats['first_pass']['elapsed_s']=_duration(origin,end)
             stats.update({a:v for a,v in e.items() if a not in ('kind','at')})
     if events:
         stats['elapsed_s']=_duration(origin,end if end is not None else time.time())

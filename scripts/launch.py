@@ -326,7 +326,7 @@ def run(args):
     if args.cmd == 'check-plan':
         parts = read_json(args.plan) if args.plan else None
         quotas = read_json(args.quotas) if args.quotas else None
-        check_plan(parts, args.turns, quotas)
+        check_plan(parts, args.turns, quotas, request=args.request, limit=args.limit)
         return dict(valid=True, turns=args.turns, model_requests_sent=0)
     if args.cmd == 'models':
         return dict(models=models())
@@ -378,7 +378,9 @@ def run(args):
         if args.cmd == 'resume' and state['frozen']['protocol'] != dual.protocol():
             # Run pinned jobs only from the matching, locally archived release.
             old = state['frozen']['protocol']
-            archived = {'1b0258a594727249b4a88ed3e476cf8b1789aac48d29e857e75c88a49ff11199',
+            archived = {'e5dfc4f7a899aa73a1b92cd850b943c1d80529e9c0b6e1ab54ca4387186355c9',
+                        'eda1bd7ae1cce015913a5cd9d1152252f9efa0da2a1e4dbc93a179310bbf3a2d',
+                        '1b0258a594727249b4a88ed3e476cf8b1789aac48d29e857e75c88a49ff11199',
                         'b20aca1827f95c4ac2e7915df3bec8f02034f4b1d8c0de9608d95e01e88d6740',
                         '4d2060b6acfccec431996a20fb3402ebf5c7a32123d8439cf0e083f7018f57cf',
                         '039591660b297e84d47c4acb93727f8887322dcceede0f6ebd2e40eb90448fa1',
@@ -421,6 +423,8 @@ def parse(argv=None):
     check.add_argument('--turns', type=int, required=True)
     check.add_argument('--plan', type=Path)
     check.add_argument('--quotas', type=Path)
+    check.add_argument('--request', default='', help='与 create 使用同一份原始要求')
+    check.add_argument('--limit', type=int, default=10, choices=range(1,33))
     report = commands.add_parser('profile', help='只读统计题量、调用、并发与耗时')
     report.add_argument('job')
     report.add_argument('--requests', action='store_true', help='附加已结束的逐请求计时，包含失败和缓存命中')

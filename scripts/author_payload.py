@@ -1,10 +1,10 @@
 """Select reference material for A. Never modify grants, model receipts or B's view."""
 from copy import deepcopy
-import json
 from pathlib import Path
 import re
 
 from dataset_io import PARENT, TOOLS, read_json
+import batch_plan
 import contracts
 import sample_cases
 
@@ -26,7 +26,7 @@ _TASK_TOOLS = {
     '记忆管理': set(),
     '记忆检索': set(),
 }
-_DECLARATION = re.compile(r'(?<![A-Za-z_])(?:batch\.)?tools\s*(?:=|为|必须同序为)\s*(\[[^\]]*\])')
+_DECLARATION = re.compile(batch_plan._TOOL_LIST.pattern+r'\[[^\]]*\]')
 
 
 def _required(quotas, field):
@@ -52,9 +52,23 @@ def _scope(data):
     remainder = text
     for task in sorted(named):
         remainder = remainder.replace(task, '')
-    scenes.update(PARENT[t] for t in contracts.scope(remainder))
-    if len(scenes) != 1:
-        return None
+    if len(scenes)>1:
+        # Mixed briefs require complete quotas and an explicit task in each
+        # scene. A loose cue alone cannot establish the whole group scope.
+        full = any(sum(v if type(v) is int else v[0] for v in quotas.get(axis,{}).values())==part['turns']
+                   for axis in ('tasks','scenes'))
+        explicit = {t for t in PARENT if t in text} | _required(quotas,'tasks')
+        if not full or {PARENT[t] for t in explicit}!=scenes:
+            return None
+        # A library card used as a memory object is not a calculation task.
+        cues = contracts.scope(remainder.replace('借书证','证件'))
+        if any(PARENT[t] not in scenes for t in cues):
+            return None
+        tasks.update(cues)
+    else:
+        scenes.update(PARENT[t] for t in contracts.scope(remainder))
+        if len(scenes) != 1:
+            return None
     if not tasks:
         tasks = {t for t, s in PARENT.items() if s in scenes}
     if not tasks.issubset(_TASK_TOOLS):
@@ -64,10 +78,9 @@ def _scope(data):
     # Never treat the absence of a tool quota as a prohibition.
     declared = data.get('environment', {}).get('tools')
     request = data['request'] + '\n' + part.get('request', '')
-    for value in _DECLARATION.findall(request):
-        names = json.loads(value)
-        if (not isinstance(names, list) or any(n not in TOOLS for n in names)
-                or (declared is not None and names != declared)):
+    names = batch_plan.declared_tools([part],data['request'])
+    if names is not None:
+        if declared is not None and names!=declared:
             return None
         declared = names
     if declared is None and data['groups'] > 1:
@@ -118,6 +131,25 @@ def _examples(doc, tasks):
     return {'batch': batch, 'cases': out}
 
 
+def _reminder_read():
+    """A read-only example for groups which cannot use the rescheduling tool."""
+    evidence = [dict(turn=1,tool='get_reminders',call=0,paths=['$'],require_success=False)]
+    turn = dict(task='提醒管理',difficulty='低',primary='tools',
+        text='只查一下我现在一共有几条提醒，别改动。', reply='你现在有两条提醒。',
+        tool_policy=dict(mode='required',calls=[dict(name='get_reminders',arguments={})]),
+        branches=[dict(id='known',requirement='本轮查询成功，清单完整且总数可确认。',evidence=evidence)],
+        points=dict(tools=[['用 get_reminders 查询本人的全部提醒，不写入。','漏查、限定为单个编号或写入。']],
+                    reply=[dict(id='count',yes='只按本轮完整成功清单报出总数，查不到时明确说明无法确认。',
+                                no='误报数量或把查询失败当成零条。',evidence=evidence)]),
+        review='可以用中文数字报告数量。只返回部分清单时不能把本页数量说成总数。')
+    case = dict(sample_id='Session-001',task_goal='查询我的提醒总数并如实告知。',turns=[turn],
+                completion=dict(required_checks=['auto_tools_1','count'],required_branches=['known'],
+                                verification_turns=[]))
+    batch = dict(schema='v3',revision='51139b7',sessions=1,turns=1,tools=['get_reminders'],
+                 execution=['参考回复以两条为例，实际按本轮完整查询结果判定。'])
+    return dict(batch=batch,cases=[case])
+
+
 def prepare(instructions, frozen):
     """Narrow only the current request's references. Uncertain groups keep the originals."""
     if not frozen.get('compact_input'):
@@ -129,25 +161,23 @@ def prepare(instructions, frozen):
         tasks, names, declared = scope
         examples = instructions['examples']
         example = _examples(examples[0], tasks)
-        if '提醒管理' in tasks and {'get_reminders', 'modify_reminder'} <= names:
-            # A group can request rescheduling even when the global request does not mention it.
-            reminder = (examples[1] if len(examples) > 1 else
-                        read_json(Path(__file__).resolve().parents[1] / 'assets/reminder-draft.json'))
-            if example:
-                # Both device and reminder operations are possible. Keep both formats.
-                if len(examples) == 1:
-                    instructions['examples'] = [examples[0], reminder]
-                return
-            example = reminder
-        if example is None:
-            # When there is no exact case, use a matching format, preserving tool evidence.
+        selected = [example] if example else []
+        if '提醒管理' in tasks and 'get_reminders' in names:
+            if 'modify_reminder' in names:
+                sample = (examples[1] if len(examples) > 1 else
+                          read_json(Path(__file__).resolve().parents[1] / 'assets/reminder-draft.json'))
+            else:
+                sample = _reminder_read()
+            selected.append(sample)
+        if not selected:
             fallback = '设备管理' if names & {'get_robot_status', 'get_reminder_clock'} else '知识问答'
-            example = _examples(examples[0], {fallback})
-        if not example:
-            return
-        # A read-only tool example can illustrate evidence handling for a new
-        # task. Keep its parameter docs too, never extend a frozen declaration.
-        names.update(example['batch']['tools'])
+            sample = _examples(examples[0], {fallback})
+            if not sample:
+                return
+            selected.append(sample)
+        # Include parameter docs for every example without extending the declaration.
+        for sample in selected:
+            names.update(sample['batch']['tools'])
         if declared is not None and not names.issubset(declared):
             return
         references = {key: {k: v for k, v in instructions[key].items() if k in names}
@@ -155,11 +185,52 @@ def prepare(instructions, frozen):
     except (KeyError, ValueError, TypeError, IndexError, AttributeError, OSError, RecursionError):
         # Malformed references still go through the normal unabridged path and its checks.
         return
-    instructions.update(examples=[example], **references)
+    instructions.update(examples=selected, **references)
+
+
+def compact_examples(examples):
+    """Show the same compact input A should emit. Leave shared reference files untouched."""
+    from author_structure import standard_checks
+    from dataset_io import point
+    out = deepcopy(examples)
+    for doc in out:
+        for field in ('schema','revision','sessions','turns','quotas'):
+            doc['batch'].pop(field, None)
+        for case in doc['cases']:
+            done = case['completion']
+            if not done['verification_turns']:
+                done.pop('verification_turns')
+            if not done['required_branches'] and not any(t.get('branches') for t in case['turns']):
+                done.pop('required_branches')
+            checks = standard_checks(case)
+            if checks and sorted(checks)==sorted(done['required_checks']):
+                done['required_checks'] = 'standard'
+                if len(done)==1:
+                    case['completion'] = 'standard'
+            for t in case['turns']:
+                if set(t.get('rules', {})) == {'orderedTools'}:
+                    t['orderedTools'] = t.pop('rules')['orderedTools']
+                groups = t.get('tool_score_groups', [])
+                items = t.get('points', {}).get('tools', [])
+                if not groups or len(groups)!=len(items) or any(
+                        g.get('reference_only') or g['source']['number']!=i for i,g in enumerate(groups,1)):
+                    continue
+                for g, item in zip(groups,items):
+                    g.pop('id')
+                    g.pop('source')
+                    if not t.get('tool_semantics') and not g['semantic_ids']:
+                        g.pop('semantic_ids')
+                    if g['requirement'] == point(item)['yes']:
+                        g.pop('requirement')
+    return out
 
 
 def output_hint(frozen):
     if not frozen.get('compact_output'):
         return ''
-    return (' 省略 batch 的 schema、revision、sessions、turns、计划配额 quotas 及 '
-            'tool_score_groups 的 source.row，由程序补齐。保留 source.number 和其余字段。')
+    return (' 省略 batch 的 schema、revision、sessions、turns、计划配额 quotas。'
+            '轮级可写 orderedTools=true。评分组通常只交 calls，程序补编号、来源、正项描述与空语义列表。'
+            '会话要求全部非工具判据和所有必调或禁调策略时，写 completion="standard"。有分支时写 '
+            '{"required_checks":"standard","required_branches":["选定编号"]}。'
+            '有条件、可选调用、语义参数或部分考点时明确列出 required_checks。空 verification_turns、无分支时的空 required_branches 可省略。'
+            '设计 completion 仍写具体达成条件。')

@@ -6,13 +6,13 @@ flowchart TB
     LOCAL -->|首组通过| FORK["有空位即可并行"]
 
     FORK --> AUTHOR["A 独立生成后续各组"]
-    FORK --> PROBE["B 独立检查首组<br/>盲审、封存、开卷核验"]
+    FORK --> PROBE["B 提前盲审首组<br/>仅封存独立盲审"]
     AUTHOR --> CHECK["程序逐组校验<br/>本地检查不占模型并发名额"]
-    CHECK -->|各组可并行重交，已锁定设计只重交题稿| AUTHOR
+    CHECK -->|设计已锁且可定位时局部重交| AUTHOR
     CHECK -->|重复同一错稿或第三次未通过| STOP
     CHECK -->|各组通过| MERGE["按计划顺序合并<br/>核对编号和来源"]
     MERGE --> QA["B 整批质检"]
-    PROBE -. 输入和回执均匹配时复用首组结论 .-> QA
+    PROBE -. 输入和回执均匹配时复用首组盲审 .-> QA
 
     QA --> BLIND["逐轮盲审<br/>不看参考答案和判据"]
     BLIND --> SEAL["收齐全部轮次的结论并封存"]
@@ -22,7 +22,7 @@ flowchart TB
     REPORT -->|首审通过| GATE["核对正式导出条件<br/>原生双模型生产批次，版本、规则和回执一致"]
     REPORT -->|有待办| TODO["用户按需处理"]
     TODO -->|需要改稿| EDIT["预览修订差异，确认后应用"]
-    EDIT --> RECHECK["B 重新执行整批盲审和开卷核验"]
+    EDIT --> RECHECK["全批验收与逐轮核对<br/>变更、关联和未决范围重新审核"]
     RECHECK -->|整批通过| GATE
     RECHECK -->|仍有待办| TODO
     TODO -->|仅考点说明有误| CLAIM["A 只重建说明，每题至多一次<br/>B 独立复核本题和受影响的轮次"]

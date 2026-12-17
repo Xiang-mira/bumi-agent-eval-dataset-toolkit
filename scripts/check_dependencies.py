@@ -17,6 +17,27 @@ def policy(t):
     return p if isinstance(p, dict) else {'mode': None, 'calls': []}
 
 
+def automatic_checks(t, n, cfg):
+    """Match the platform's policy and static-argument checks, once per turn."""
+    p = policy(t)
+    v3 = cfg.get('schema') == 'v3'
+    if p.get('mode') in ('required', 'forbidden') or (v3 and p.get('mode') == 'optional'):
+        yield f'auto_tools_{n}'
+    calls = p.get('calls')
+    if not isinstance(calls, list) or not calls:
+        return
+    if not v3:
+        if p.get('mode') == 'required':
+            yield f'auto_args_{n}'
+        return
+    # The v3 importer strips an empty arguments object on semantic-only calls.
+    entries = t.get('tool_semantics', [])
+    semantic = [v.get('tool') for v in entries if isinstance(v, dict)] if isinstance(entries, list) else []
+    if any(isinstance(c, dict) and (c.get('stable_arguments') or isinstance(c.get('arguments'), dict)
+           and (c['arguments'] or c.get('name') not in semantic)) for c in calls):
+        yield f'auto_args_{n}'
+
+
 def normal(t):
     p = policy(t)
     if 'normal' in t:
@@ -43,13 +64,36 @@ _PLACEHOLDER = re.compile(r'(?:待(?:补(?:充)?|核验|填写|确认|定|复核
                           r'通过|符合要求|同上|略|TODO|TBD|N/?A|OK|[低中高](?:难度?|档)?|[-_.…？?]+)[。.]?', re.I)
 
 
+def active_instruction(text):
+    """Scope one explicitly revoked volume quote. All other restrictions stand."""
+    # Match the complete utterance, not a keyword anywhere after a denial.
+    # A question, a second quotation or a final prohibition fails this test.
+    from design_checks import NUMBER
+    match = re.fullmatch(
+        r'\s*(?:布米[，,]\s*)?(?:我)?(?:刚才|刚刚|之前|先前)(?:说|讲)(?:过|的)?[：:\s]*'
+        r"""([“‘"'「『])\s*(.{1,32}?)\s*[。！!]?\s*([”’"'」』])"""
+        r'[，,。；;\s]*(?:但|不过)?(?:我)?(?:现在|这次)?(?:我)?(?:改主意了|改变主意了|改口了|撤回刚才的要求)'
+        r'[，,。；;\s]*((?:请|麻烦)?(?:你)?(?:现在)?(?:帮我|给我)?(?:把|将)?(?:你的|设备的?)?音量'
+        r'(?:调到|调至|改成|设为|设置为|调整到)\s*(?:百分之\s*' + NUMBER + r'|\d{1,3}\s*[%％])(?:吧)?[。！!\s]*)',
+        text)
+    if (match and match[1]+match[3] in ('“”','‘’','""',"''",'「」','『』')
+            and re.fullmatch(_DENIAL['adjust_volume'], match[2])):
+        return match[4]
+    return text
+
+
 def _language_checks(row, names, calls, mode, ordered, branches, last_device, err):
-    text = row[5]
+    text = active_instruction(row[5])
     required = [c['name'] for c in calls if mode ==
                 'required' and not c.get('optional') and not c.get('condition')]
     if (set(names) & _MUTATING) and re.search(r'(?:拟|改写|润色|翻译|复述|模仿|练习|排练).{0,12}(?:指令|命令|这句话|台词|一句话|一句)', text):
         err('AUTH-01', '代拟、转述或排练中配置了实际操作', '核对用户是否另外授权执行引述的命令', 'F', 'review')
     conflict = {name for name in names if name in _DENIAL and re.search(_DENIAL[name], text)}
+    if text != row[5]:
+        if 'adjust_volume' in names:
+            err('AUTH-01', '用户引用旧禁令后改口并给出新音量目标',
+                '复核最后指令是否明确授权本次调节，不能据此扩大其他权限', 'F', 'review')
+        conflict.update((_MUTATING - {'adjust_volume'}).intersection(names))
     if re.search(r'只(?:查|看|读|列|告诉|核对)[^。；]{0,24}(?:不|别|禁止|不许)(?:要|做|许|能|准)?(?:任何|再)?(?:更改|修改|变更|调整|改动|写入|增删|动|改)',text):
         conflict.update(_WRITES.intersection(names))
     if 'adjust_volume' in names and re.search('只(?:查|读|看|报|告诉).{0,10}音量|(?:别|不要|禁止|不许|不准)(?:再|做)?(?:调节|调|调整|动|更改|改动)音量',text):
@@ -199,6 +243,8 @@ def _score_groups(groups, pts, calls, sem, num, err):
     expected = {x.get('id') for x in sem}
     positives = pts.get('tools', [])
     for g in groups:
+        if not isinstance(g.get('requirement'), str) or not g['requirement'].strip() or len(g['requirement']) > 2000:
+            err('TOOL-14', '工具评分组缺少有效要求', '核对本条正向判据与评分组描述', 'tool_score_groups')
         src = g.get('source')
         number = src.get('number') if isinstance(src, dict) else None
         if (type(number) is not int or not 1 <= number <= len(positives)
@@ -274,10 +320,7 @@ def _case_checks(case, cfg, issues, first):
         calls = p.get('calls', [])
         if not _admissible_calls(p):
             return
-        if p.get('mode') in ('required', 'forbidden') or (cfg.get('schema') == 'v3' and p.get('mode') == 'optional'):
-            checks.add(f'auto_tools_{n}')
-        if calls and (cfg.get('schema') == 'v3' or p.get('mode') == 'required'):
-            checks.add(f'auto_args_{n}')
+        checks.update(automatic_checks(t, n, cfg))
         if p.get('mode') == 'required' and any(
                 c['name'] in {'get_reminders', 'get_reminder_clock'} and not c.get('optional') and
                 not c.get('condition') and isinstance(c.get('result'), dict) and c['result'] for c in calls):

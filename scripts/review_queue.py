@@ -139,10 +139,49 @@ def prepare(engine, state, edited, keys, *, shared_basis=None, invalid=None):
 
 
 def hold_unresolved(state, updated):
-    """A different row changing cannot erase an outstanding semantic concern."""
+    """Carry every unmodified row's findings, including manual and coverage risks."""
     updated = set(updated)
-    state['unresolved'] = [deepcopy(i) for i in state['issues']
-                           if i['key'] not in updated and i['code'] == 'SEM-01']
+    state['unresolved'] = [deepcopy(i) for i in state['issues'] if i['key'] not in updated]
+
+
+def reconcile(issues, outstanding, reviews):
+    """A changed clause index or another row's review must never close a finding."""
+    if not outstanding:
+        return issues
+    confirmed = {}
+    for item in issues:
+        # A corroborating semantic issue may now be represented by a static one.
+        for q in [item, *item.get('corroboration', [])]:
+            key = q['key'], q['code']
+            confirmed[key + (q['id'],)] = item
+            prior = q.get('prior_id')
+            if q['code'] == 'SEM-01' and isinstance(prior, str):
+                confirmed[key + (prior,)] = item
+
+    result = list(issues)
+    for old in outstanding:
+        key, code, ident = old['key'], old['code'], old['id']
+        current = confirmed.get((key, code, ident))
+        if current is not None:
+            # Do not let a new choice of wording relax an unresolved human hold.
+            if old['severity'] == 'P0':
+                current['severity'] = 'P0'
+            if old['decision'] == 'human':
+                current['decision'] = 'human'
+                if current.get('category') == 'defect':
+                    current['category'] = old.get('category', 'defect')
+            continue
+        reason = reviews.get(key, {}).get('reviews', {}).get(ident)
+        if not old.get('reported') and old['decision'] != 'human' and reason_valid(reason):
+            continue
+        pending = dict(old, origin='先前待核对问题')
+        if code == 'REQ-01' and old['decision'] != 'human':
+            # Silence or 'covered' without an answer to the actual old claim is
+            # conflicting evidence, not a new verified defect or a dismissal.
+            pending.update(decision='human', category='dispute',
+                           contract_note='复核未明确回应此项旧要求，请核对原话、旧依据和当前判据。')
+        result.append(pending)
+    return result
 
 
 def _load(store, k, revision):

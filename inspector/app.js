@@ -612,7 +612,7 @@ function exportView() {
     pkg = S.receipt?.packages || [];
   const gate = (n, title, txt, ok) => `<div class="block ${ok?'green':''}">${tag(ok?'已通过':'待处理',ok?'mint':'review')}<h3>${n}. ${title}</h3><p class="sub">${e(txt)}</p></div>`;
   let risk = issues.filter(x => x.level !== 'info');
-  return `<div class="card widecard"><div class="apart"><div><h2>平台导出</h2><p class="sub">当前按 Bumi-Eval-Platform 提交 ${e(M.revision.slice(0,7))} 离线校验。下载文件后自行导入，不提交线上任务。</p></div>${tag(S.ready?'可以导出':S.platform?'只读预检':'暂未放行',S.ready?'mint':'review')}</div>
+  return `<div class="card widecard"><div class="apart"><div><h2>平台导出</h2><p class="sub">${S.demo?'演示样例仅供练习，下载的示例副本为只读，不能正式导出。':''}当前按 Bumi-Eval-Platform 提交 ${e(M.revision.slice(0,7))} 离线校验。下载文件后自行导入，不提交线上任务。</p></div>${tag(S.ready?'可以导出':S.platform?'只读预检':'暂未放行',S.ready?'mint':'review')}</div>
  <div class="gates">${gate(1,'完整工作副本',S.mismatch?'主表和建集稿不一致':S.doc?'核对主表、建集稿及关联规则':'需上传建集稿，平台文件只支持格式检查',S.doc&&!S.mismatch&&S.doc.batch?.schema)}${gate(2,'整批问题清零',S.blocked?'还有 '+S.blocked+' 项待处理':'核对错误、待核验项和复核结论',S.doc&&!S.blocked)}${gate(3,'平台离线预检',pkg.length?pkg.length+' 包通过前端导入与后端严格校验。':'检查实际展开的字段、条件、大小与映射',pkg.length)}</div>
  <div class="actions">${btn('preflight','运行预检','scan',S.ready?'line':'primary',!S.canPreflight)}${btn('download:formal','下载正式交付包','box','primary',!S.ready)}${btn('download:work','保存工作包','save','line',!S.canEdit)}${btn('batch','批次配置','cog','line',!S.canEdit)}</div></div>
  ${risk.length?`<div class="card widecard"><h2>待处理项目 · ${risk.length}</h2>${table(['题目','状态','问题','处理'],risk.slice(0,60).map(i=>[e(ikey(i)||'整批'),statusTag(i),e(i.reason),btn('issueOut:'+issues.indexOf(i),'定位','right','link small')]))}${risk.length>60?btn('nav:issues','查看全部问题','arrow'):''}</div>`:''}

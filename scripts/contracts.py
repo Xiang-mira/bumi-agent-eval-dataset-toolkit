@@ -209,4 +209,4 @@ def validate_design(rows, answer, brief, quotas):
 def version(s):
     return digest([s['doc'],s['frozen'],s['seals'],s['review'],s['request'],s.get('parts'),s.get('receipt_hashes'),
                    s.get('quotas'),s.get('briefs'),s.get('blueprints'),s.get('plans'),
-                   s.get('numbering'),s.get('design_history'),s.get('visible')])
+                   s.get('numbering'),s.get('design_history'),s.get('visible'),s.get('qa_proofs')])

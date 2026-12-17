@@ -76,7 +76,9 @@ class QueueTests(unittest.TestCase):
         with self.assertRaisesRegex(Unavailable, '模拟第二组'):
             Engine(self.store, p).run(k)
         state = self.store.get(k)
-        self.assertTrue(state['first_check']['issues'])
+        self.assertEqual(state['first_check']['stage'],'blind')
+        self.assertFalse(state['first_check']['issues'])
+        self.assertNotIn('review',[role for role,_ in p.calls])
         self.assertEqual(len(state['draft_groups']), 1)
         engine = Engine(Store(self.path, 'local'), p)
         state = engine.run(k)
@@ -97,8 +99,8 @@ class QueueTests(unittest.TestCase):
         result = engine.run(k)
         self.assertEqual(result['status'], 'passed', result['issues'])
         self.assertEqual(len(result['seals']), 2)
-        self.assertEqual(result['reused'],dict(blind=0,review=0))
-        self.assertEqual(len([x for r,x in p.calls if r == 'blind']), 4)
+        self.assertEqual(result['reused'],dict(blind=1,review=1))
+        self.assertEqual(len([x for r,x in p.calls if r == 'blind']), 3)
 
     def test_partial_confirm_reopens_full_batch_and_rejects_old_page(self):
         state = self.begin(merge([self.bad, different(self.bad)]))

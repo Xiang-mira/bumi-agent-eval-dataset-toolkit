@@ -95,7 +95,7 @@ def run(spec, cfg, out, execute=False, *, probe=None, resume=False):
             or spec.get('quotas',{}).get('scenes')!=QUOTAS
             or set(spec)-{'mode','turns','parts','limit','request','quotas','tool_contract'}):
         raise ValueError('需要五类场景各 10 轮、七组、50 轮的新建计划')
-    dual.check_plan(spec['parts'], 50, spec['quotas'])
+    dual.check_plan(spec['parts'], 50, spec['quotas'], request=spec['request'])
     provider = launch.Native(cfg['author'], cfg['reviewer'], cfg['timeout'])
     fixed = dict(spec=digest(spec), author=provider.author, reviewer=provider.reviewer,
                  timeout=provider.timeout, protocol=dual.protocol(), transport=native_transport.mode(),

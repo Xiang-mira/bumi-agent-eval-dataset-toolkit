@@ -51,7 +51,7 @@ class ParallelTests(unittest.TestCase):
         self.assertCountEqual([d['group'] for r,d in fake.calls if r=='author'],[1,2,3,4])
         self.assertEqual([c['turns'][0]['text'][:3] for c in result['doc']['cases']],
                          ['第1次','第2次','第3次','第4次'])
-        self.assertEqual(result['reused'],dict(blind=1,review=1))
+        self.assertEqual(result['reused'],dict(blind=1,review=0))
         self.assertEqual(self.st.audit_calls(k,result['receipt_hashes']),12)
         for receipt in before:
             self.assertIn(receipt,self.st.receipts(k))

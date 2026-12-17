@@ -80,7 +80,7 @@ class JointAuthor(unittest.TestCase):
         self.assertTrue(stats['ready'])
         self.assertEqual(stats['peak'],3)
         self.assertEqual(stats['checked'],50)
-        self.assertEqual(result['reused'],dict(blind=5,review=5))
+        self.assertEqual(result['reused'],dict(blind=5,review=0))
         for phase in ('blind','review'):
             self.assertEqual(sum(len(rows) for role,rows in provider.calls if role==phase),50)
         self.assertEqual(len(result['plans']),50)
@@ -88,7 +88,28 @@ class JointAuthor(unittest.TestCase):
         self.assertEqual(len(result['review']),50)
         for sent,group in zip(sorted(author,key=lambda x:x['group']),result['blueprints'],strict=True):
             self.assertEqual([x['ref'] for x in sent['slots']],[x['ref'] for x in group['plan']])
-        self.assertEqual(profile_job(self.store,key)['by_role'],dict(combined=7,blind=6,review=6))
+        self.assertEqual(profile_job(self.store,key)['by_role'],dict(combined=7,blind=6,review=5))
+
+        # Recheck only the changed item in a 50-session, no-finding control.
+        import review_queue, initial_report, review_reuse
+        self.assertTrue(any('$same' in str(rows) for role,rows in provider.calls if role=='review'))
+        for role,rows in provider.calls:
+            if role=='review':
+                self.assertEqual(len(review_reuse.unpack(rows)),len(rows))
+        first_zip=initial_report.download(self.store,result)
+        t=deepcopy(result['doc']['cases'][0]['turns'][0])
+        t['points']['reply'][0][0]+='接受同义的数量表达。'
+        review_queue.mutate(self.store,key,result['version'],'edit',key='Session-001/T01',
+                            turn=t,reason='核实同义表达不应失分，保持原数量。')
+        prior_count=len(provider.calls)
+        with patch.object(native,'call',provider.call):
+            final=Engine(self.store,native).run(key)
+        self.assertEqual(final['status'],'passed',final['issues'])
+        self.assertEqual(final['reused'],dict(blind=50,review=49))
+        self.assertEqual([(r,[row['key'] for row in rows]) for r,rows in provider.calls[prior_count:]],
+                         [('review',['Session-001/T01'])])
+        self.assertEqual(initial_report.download(self.store,final),first_zip)
+        self.assertEqual(len(final['review']),50)
 
     def test_completed_timestamp_survives_process_exit_before_runner_returns(self):
         import performance

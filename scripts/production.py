@@ -3,12 +3,21 @@ from collections import Counter
 import re
 from pathlib import Path
 
-from dataset_io import HEAD, DIM, CTX, LEVELS, TOOLS, make_grid, point, iter_turns, REV
+from dataset_io import HEAD, DIM, CTX, LEVELS, make_grid, point, iter_turns, REV
 from review_state import flatten, reason_valid
 import tool_contracts as tools
 
-AUTHOR = """ 题稿字段 draft 含 batch 和 cases。batch.schema="v3"，batch.revision="51139b7" 为平台版本，agent_revision 仅用于查参数，不得填入底稿。看图识物须通过当轮视觉工具取得输入，case.preconditions 仅支持 memoryContains 文本数组。跨会话题同时引用本会话和其他会话时，混合证据项显式用 {"yes":"…","no":"…","contextScope":"both"}。每轮按设计顺序、任务、原意和配额完成，不复制示例。review 给出合法替代和能暴露错误的反例。逐个对应用户明确提出的数量、语序、角色、比较对象与禁止动作。数量按可观察的交付核对，不能靠标点机械分句。除非用户指定，不加人称、措辞、解释步骤等要求。意图只判独立决策，不能把未完成的回复再扣一次。模型只填底稿字段，16列由程序生成。仅回复题用 basis.reply=[难度,具体关键判断]，只给真正独立的意图、记忆项各自同格式 basis。工具不写 basis.tools。不同维度难度不同时用 primary 指定一个真实主考点(intent/context_memory/tools/reply)，整轮据它定档。正常路径 1/2/3 次工具对应工具低中高，另行统计。普通承接不打记忆标签。只有记忆管理、记忆检索有 context_memory，必须有对应的 context 和早于本轮的 sources、证据。新会话 T01 不得标同一会话或引用自身。不能把当前直接给出的答案当成召回。跨会话准备身份、记忆授权和送达顺序。临时例外明确开始和失效边界，长期答案不可仅靠反转当前两项顺序推得。区分明确要求保存和仅允许环境保存。时间属于硬约束时须有可比较的事件证据。
-工具按 parameter_catalog 的真实参数和验收证据。只允许 batch.tools 内入口；web_search 还需 case.allow_web_search=true。不能让模型调 set_output_light。每个工具正项写明真实工具名及关键参数。多条工具判据须逐条 tool_score_groups 关联真实请求下标和来源行。需要工具结果的回复用 evidence 按当前轮、工具、真实字段或 paths=["$"] 绑定，同名调用用 call=0、1 等或 "last" 区分。条件动作必须用 condition 指向以实际前置结果取证的分支，normal 为成功基准路径的调用下标，必要顺序 rules.orderedTools=true。视觉和检索题要对答分点绑定当轮结果，并核对来源是否能证明结论。写入和状态目标还需独立的结果分支和完成证据，不把调用当成功。readback_after 只能用于提醒写后 get_reminders。completion 的 verification_turns 默认空，仅用于带非空 result 的无条件必调提醒或时钟查询。动态动作枚举和非空 cues 必须有操作者提供的 deployment 授权，不能猜动作名或可用灯效。每条写入成功需有对应回执的完成分支。严禁照抄示例的工具或权限。若有 rejection，按其中的错误返回完整修正版，不改变需求和考点、不能删题、降难或通过删除失败路径规避。"""
+AUTHOR = """ 题稿字段 draft 含 batch 和 cases。batch.schema="v3"，batch.revision="51139b7" 为平台版本，agent_revision 仅用于查参数，不得填入底稿。看图识物须通过当轮视觉工具取得输入，case.preconditions 仅支持 memoryContains 文本数组。跨会话题同时引用本会话和其他会话时，混合证据项显式用 {"yes":"…","no":"…","contextScope":"both"}。按设计和配额完成各轮，不复制示例。若已给出 frozen_tools，batch.tools 可省略，由程序原样填入。逐个对应用户明确提出的数量、语序、角色、比较对象与禁止动作。数量按可观察的交付核对，不能靠标点机械分句。除非用户指定，不加人称、措辞、解释步骤等要求。意图只判独立决策，不能把未完成的回复再扣一次。模型只填底稿字段，16列由程序生成。仅回复题用 basis.reply=[难度,具体关键判断]，只给真正独立的意图、记忆项各自同格式 basis。工具不写 basis.tools。不同维度难度不同时用 primary 指定一个真实主考点(intent/context_memory/tools/reply)，整轮据它定档。正常路径 1/2/3 次工具对应工具低中高，另行统计。普通承接不打记忆标签。只有记忆管理、记忆检索有 context_memory，必须有对应的 context 和早于本轮的 sources、证据。新会话 T01 不得标同一会话或引用自身。不能把当前直接给出的答案当成召回。跨会话准备身份、记忆授权和送达顺序。临时例外明确开始和失效边界，长期答案不可仅靠反转当前两项顺序推得。区分明确要求保存和仅允许环境保存。时间属于硬约束时须有可比较的事件证据。
+会话级 completion.required_checks 引用实际判据。required_branches 仅选必需分支，多项另写 case.completion_review 说明为何能同时成立。只允许 batch.tools 内入口，示例不授予权限。web_search 另需 case.allow_web_search=true，不能调 set_output_light。按 rejection 重交时保持原需求和考点，不能删题、降难或删除失败路径。"""
+_TOOL_AUTHOR = """
+工具参数及验收证据遵循 parameter_catalog。points.tools 只写 [正向,负向]，正项含真实工具名和关键参数，不加 id。多条按条款顺序绑定调用下标，如 tool_score_groups=[{"calls":[0]},{"calls":[1]}]，有 tool_semantics 时另给各组 semantic_ids。auto_tools_N 和 auto_args_N 分别检查第 N 轮全部工具策略和静态参数，勿按调用编号或引用评分组。
+回复依赖结果时 evidence 指明轮次、工具、真实字段或 paths=["$"]，同名调用用 call=0、1 或 "last" 区分首查与回查。condition 只能为 {"branch":"前置分支ID","when":"met"} 或 when 为 "conflict" 的对象。normal 列成功路径下标，顺序要求用轮级 rules 对象 {"orderedTools":true}。视觉与检索须核实当轮结果可支持结论。每次写入和状态目标需独立回执分支和完成证据，调用不等于成功。readback_after 只用于提醒写后 get_reminders。verification_turns 默认空，仅用于带非空 result 的无条件必调提醒或时钟查询。动态动作和非空 cues 必须有操作者 deployment 授权。"""
+
+
+def author_prompt(instructions):
+    # Only a deliberately narrowed, empty catalogue can suppress the tool examples.
+    return AUTHOR if instructions.get('parameter_catalog') == {} else AUTHOR + _TOOL_AUTHOR
+
 
 def guide():
     return dict(columns=HEAD,dimensions=DIM,contexts=CTX,tiers=LEVELS,
@@ -214,7 +223,11 @@ def author_alignment(case,t,n,calls):
         if expected and stated and not expected & stated:
             yield 'GROUP-05 工具评分组描述与绑定调用不符 '+group['id']
     proof=[r for pair in replies for r in refs(pair) if r.get('turn')==n]
-    required=case['completion']['required_checks']
+    completion=case.get('completion')
+    if not isinstance(completion,dict) or not isinstance(completion.get('required_checks'),list):
+        # _case_checks emits a local DONE-01. Do not replace it with a group KeyError.
+        return
+    required=completion['required_checks']
     asks_result=re.search('告诉我|说一下|说清|有几条|报给我|报一下|报出|回答',text)
     if asks_result and replies and not any(pair.get('id',f't{n}_reply_{j}') in required
                                            for j,pair in enumerate(replies,1)):
@@ -269,7 +282,7 @@ def author_alignment(case,t,n,calls):
                     '并未|并非|不能|没有|不是|不要|未能|没能|却|原来|原定',t['reply'])):
                 yield 'ARG-10 参考回复中的设置目标与请求值不一致'
             for branch in t.get('branches',[]):
-                if branch['id'] not in case['completion']['required_branches']:
+                if branch['id'] not in (completion.get('required_branches') or []):
                     continue
                 body=branch.get('requirement','')
                 stated=re.findall(r'(?:实际|实测|有效|返回的)音量(?:必须)?(?:为|是|达到|等于)\s*(\d+(?:\.\d+)?)\s*[%％]',body)
@@ -278,7 +291,37 @@ def author_alignment(case,t,n,calls):
                     yield 'END-05 完成条件中的实测目标与设置值不符'
 
 
-def feedback(doc,blueprint,custom=None,*,recheck=False):
+def _call_conditions(turn,calls):
+    branches={b.get('id') for b in turn.get('branches',[]) if isinstance(b,dict) and isinstance(b.get('id'),str)}
+    for i,call in enumerate(calls):
+        if not isinstance(call,dict) or 'condition' not in call:
+            continue
+        cond=call['condition']
+        if (not isinstance(cond,dict) or set(cond)!={'branch','when'} or
+                not isinstance(cond['branch'],str) or cond['branch'] not in branches or
+                cond['when'] not in ('met','conflict')):
+            code='TOOL-15' if not isinstance(cond,dict) else 'BR-04'
+            yield (f'{code} tool_policy.calls[{i}].condition 必须为对象，'
+                   'branch 指向本轮真实的前置分支，when 按原意选 met 或 conflict，禁止删除条件。')
+
+
+def _matches_tools(positive,calls,slots):
+    from check_dependencies import tool_names
+    expected={calls[i]['name'] for i in slots}
+    declared=tool_names(positive)
+    if not expected<=declared:
+        return False
+    # A scoring item may name an earlier call to locate its own readback.
+    # Never excuse unrelated tools, missing bindings or a new operation.
+    earlier={call['name'] for call in calls[:min(slots)]}
+    for name in declared-expected:
+        if name not in earlier or not re.search(
+                rf'(?<![A-Za-z0-9_]){name}(?![A-Za-z0-9_])\s*(?:调用|请求|执行|返回|完成|成功|失败|结束|尝试|的结果|的回执){{0,3}}(?:之|以)?后',positive):
+            return False
+    return True
+
+
+def feedback(doc,blueprint,custom=None,*,recheck=False,publishing=False):
     """Validate before B sees anything. Return actionable feedback, never repair by dropping rows."""
     import lessons
     from check_dependencies import policy
@@ -292,6 +335,7 @@ def feedback(doc,blueprint,custom=None,*,recheck=False):
             return ['没有冻结计划']
         if doc['batch'].get('schema')!='v3' or doc['batch'].get('revision') not in ('51139b7',REV):
             problems.append('MAP-01 新建 batch.schema 填 v3，batch.revision 填平台版本 51139b7，不能填 Agent 源码号')
+        condition_errors=set()
         idx=flatten(doc)
         if len(idx)!=len(blueprint) or len(make_grid(doc))!=len(blueprint):
             return ['轮数不匹配或编号重复，按冻结计划逐轮恢复']
@@ -305,18 +349,34 @@ def feedback(doc,blueprint,custom=None,*,recheck=False):
             problems.extend(k+' '+error for error in response_alignment(t))
             calls=policy(t).get('calls',[])
             if calls:
+                conditions=list(_call_conditions(t,calls))
+                if conditions:
+                    condition_errors.add(k)
+                    problems.extend(k+' '+issue for issue in conditions)
+                    continue
                 tools.check_calls(t,calls,lambda code,why,*args:problems.append(k+' '+code+' '+why),custom or {})
-                problems.extend(k+' '+error for error in author_alignment(case,t,n,calls))
                 linked=t.get('tool_score_groups',[])
+                # Invalid indices and incomplete bindings get located diagnostics from
+                # _score_groups. Never let a secondary lookup obscure the original error.
+                if not isinstance(linked,list) or any(
+                        not isinstance(g,dict) or not isinstance(g.get('source'),dict)
+                        or type(g['source'].get('number')) is not int
+                        or not isinstance(g.get('requirement'),str) or not isinstance(g.get('calls'),list)
+                        or any(type(i) is not int or not 0<=i<len(calls) for i in g['calls'])
+                        for g in linked):
+                    continue
+                problems.extend(k+' '+error for error in author_alignment(case,t,n,calls))
                 for j,item in enumerate(t['points'].get('tools',[]),1):
                     positive=point(item)['yes']
-                    expected={calls[i]['name'] for group in linked if group['source']['number']==j for i in group['calls']}
+                    slots={i for group in linked if group['source']['number']==j for i in group['calls']}
                     if not linked:
-                        expected={c['name'] for c in calls}
-                    declared=set(re.findall(r'[a-z]+(?:_[a-z]+)+',positive)) & set(TOOLS)
-                    if expected and declared!=expected:
+                        slots=set(range(len(calls)))
+                    if slots and not _matches_tools(positive,calls,slots):
+                        expected={calls[i]['name'] for i in slots}
                         problems.append(f'{k} 工具第{j}项需明确对应工具名 '+','.join(sorted(expected)))
         for i in lessons.diagnose(doc):
+            if i['code'] in ('TOOL-15','BR-04') and f"{i.get('session')}/{i.get('turn')}" in condition_errors:
+                continue  # Precise per-call diagnostics above supersede the generic one.
             if recheck and i.get('reviewed'):
                 continue
             if i['code']=='MAP-01' and any(reason.startswith('MAP-01') for reason in problems):
@@ -324,14 +384,15 @@ def feedback(doc,blueprint,custom=None,*,recheck=False):
             if i['level'] in ('error','pending') or i['code'] in {
                     'AUTH-02','AUTH-03','BR-08','TOOL-20','TOOL-17','BR-09','DONE-06','TOOL-22','ORDER-03','DONE-07','TOOL-24','TOOL-25','REUSE-04','BR-10','DIFF-05','MEM-15','MEM-16','MEM-20'}:
                 problems.append(f"{i.get('session')}/{i.get('turn')} {i['code']} {i['reason']}。{i['fix']}")
-        if not problems:
-            from export_platform import project,_check_projection
-            cases,mapping=project(doc)
-            _check_projection(doc,cases,mapping)
+        # emit() already projects and checks both the source and the actual
+        # round-trip. A release verifies its staged files against its own repo.
+        if not problems and not publishing:
+            from export_platform import project,_check_projection,preflight
             repo=Path.home()/'.codex/bumi-platform-51139b7'
             if (repo/'src/agentDatasetV3.js').exists():
-                from export_platform import preflight
                 preflight(doc,repo,tool_contract=custom)
+            else:
+                _check_projection(doc,*project(doc))
         return list(dict.fromkeys(problems))
     except (ValueError,TypeError,KeyError,IndexError,AttributeError,OverflowError) as exc:
         return ['底稿结构或引用无效，按示例修正 '+str(exc)[:300]]

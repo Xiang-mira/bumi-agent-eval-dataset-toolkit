@@ -61,6 +61,7 @@ def local_label_fix(turn, risks):
 
 def canonical_draft(raw):
     """Never mutate receipts, existing files, human edits, or ambiguous references."""
+    from author_structure import assemble
     doc = deepcopy(raw)
     counts = Counter()
     try:
@@ -94,6 +95,8 @@ def canonical_draft(raw):
                 if type(doc['batch'].get(key)) is not int or doc['batch'][key] != n:
                     doc['batch'][key] = n
                     counts['batch_counts'] += 1
+        for case in cases:
+            assemble(case, counts)
         seen = set()
         for row, (case, number, turn) in enumerate(iter_turns(doc), 2):
             sid = case['sample_id']
@@ -119,7 +122,9 @@ def canonical_draft(raw):
                 turn['difficulty'] = tier
                 counts['difficulty'] += 1
             for group in turn.get('tool_score_groups', []):
-                src = group['source']
+                src = group.get('source')
+                if not isinstance(src, dict):
+                    continue  # Keep the malformed source for the localized TOOL-11 diagnostic.
                 # Source always refers to the containing turn, not an earlier tool result.
                 if 'row' not in src or (type(src.get('row')) is int and src['row'] != row):
                     src['row'] = row
@@ -129,15 +134,18 @@ def canonical_draft(raw):
     return doc, dict(counts)
 
 
-def check_plan(parts, total, quotas):
-    """Catch deterministic contradictions before the first native call."""
+def check_plan(parts, total, quotas, *, request='', limit=10):
+    """Validate independent groups and return a copy of the declared batch inventory."""
     import batch_plan
     if type(total) is not int or total < 1:
         raise ValueError('轮数必须为正整数')
-    if parts is not None:
-        batch_plan.plan(total, 10, parts)
+    plan = batch_plan.plan(total, limit, parts)
+    scope = batch_plan.declared_tools(plan, request)
     allowed = dict(scenes=set(PARENT.values()), tasks=set(PARENT), difficulty=set(LEVELS),
                    context=set(CTX), dimensions=set(DIM.values()), tools=set(TOOLS))
+    memory = ('scenes', '个性化记忆')
+    memory_dim = ('dimensions', DIM['context_memory'])
+    contexts = [('context', name) for name in CTX]
     def bounds(q, n, group):
         if q is None:
             q = {}
@@ -160,6 +168,8 @@ def check_plan(parts, total, quotas):
                         or pair[0] > cap):
                     raise ValueError(f'{group} {label} 配额范围无效')
                 result[kind, label] = (pair[0], min(cap, pair[1]))
+                if kind == 'tools' and pair[0] and scope is not None and label not in scope:
+                    raise ValueError(f'{group} 需要 {label}，但整批 batch.tools 未声明该工具')
             if kind in ('scenes', 'tasks', 'difficulty') and not (
                     sum(result[kind, l][0] for l in labels) <= n <= sum(result[kind, l][1] for l in labels)):
                 raise ValueError(f'{group} {kind} 配额与 {n} 轮冲突')
@@ -182,26 +192,47 @@ def check_plan(parts, total, quotas):
                     for scene in allowed['scenes']}
         for scene, tasks in children.items():
             constrain(('scenes',scene),sum(result[k][0] for k in tasks),sum(result[k][1] for k in tasks))
+        # A memory task needs a preceding source inside its own group, whether
+        # that source is in the same session or in a previous complete session.
+        low = max(result[memory][0], result[memory_dim][0], sum(result[k][0] for k in contexts))
+        if low >= n:
+            raise ValueError(f'{group} 缺少记忆来源轮，请在组内先安排非记忆任务提供事实')
+        constrain(memory,low,min(n-1,result[memory_dim][1],sum(result[k][1] for k in contexts)))
         for kind in ('scenes','difficulty'):
             distribute([(kind,label) for label in allowed[kind]],n,n)
+        constrain(memory_dim,*result[memory])
+        distribute(contexts,*result[memory])
         for scene, tasks in children.items():
             distribute(tasks,*result['scenes',scene])
         return result
     overall = bounds(quotas, total, '整批')
-    groups = []
-    for i, p in enumerate(parts or [], 1):
-        groups.append(bounds(p.get('quotas'), p['turns'], f'第{i}组'))
-        for text in re.findall(r'\bbatch\.tools\s*(?:=|为|必须同序为)\s*(\[[^\]]*\])', p.get('request','')):
-            try:
-                names = json.loads(text)
-            except ValueError:
-                continue
-            if any(not isinstance(t, str) or t not in TOOLS for t in names):
-                raise ValueError(f'第{i}组 batch.tools 存在未知工具，请对照工具清单')
-    if groups:
-        for key, (low, high) in overall.items():
-            if sum(g[key][0] for g in groups) > high or sum(g[key][1] for g in groups) < low:
-                raise ValueError(f'{key[1]} 分组与总配额冲突')
+    groups = [bounds(p.get('quotas'), p['turns'], f'第{i}组') for i,p in enumerate(plan,1)]
+    # MEM-04: once a memory session starts, every subsequent session must
+    # contain a memory task. A later independent group starts from scratch.
+    # A group containing only cross-session targets may start the tail, but
+    # cannot follow it: its own first complete session must provide a source.
+    same = contexts[0]
+    earliest = max(0, len(groups)-1-overall[same][1])
+    for i,g in enumerate(groups):
+        if not g[memory][1]:
+            earliest = max(earliest, i+1)
+        elif not g[same][1]:
+            earliest = max(earliest, i)
+    for i,g in enumerate(groups[:earliest]):
+        if g[memory][0]:
+            raise ValueError(f'第{i+1}组后仍需单独的非记忆会话，请将记忆会话排在整批末尾')
+        for key in (memory, memory_dim, *contexts):
+            g[key] = (0,0)
+    tail = False
+    for g in groups[earliest:]:
+        if tail:
+            for key in (memory, memory_dim, same):
+                g[key] = max(g[key][0],1),g[key][1]
+        tail = tail or g[memory][0]>0
+    for key, (low, high) in overall.items():
+        if sum(g[key][0] for g in groups) > high or sum(g[key][1] for g in groups) < low:
+            raise ValueError(f'{key[1]} 分组与总配额冲突')
+    return scope
 
 
 def pack(components, limit):
@@ -258,8 +289,11 @@ def profile_job(store, job):
             role = json.loads(receipt)['role']
             if role == 'author':
                 payload = json.loads(result)
-                role = ('combined' if 'blueprint' in payload else
-                        'draft' if 'draft' in payload else 'design' if 'items' in payload else 'unknown_author')
+                role = ('unknown_author' if not isinstance(payload,dict) else
+                        'combined' if 'blueprint' in payload and 'draft' in payload else
+                        'retained' if 'blueprint' in payload and 'draft_sha256' in payload else
+                        'draft' if 'draft' in payload or 'patches' in payload else
+                        'design' if 'items' in payload or 'blueprint' in payload else 'unknown_author')
             calls[role] += 1
     doc = state.get('doc')
     conflict = None

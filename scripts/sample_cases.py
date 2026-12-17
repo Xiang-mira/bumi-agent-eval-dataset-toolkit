@@ -3,7 +3,7 @@ import re
 from copy import deepcopy
 from functools import lru_cache
 
-from dataset_io import PARENT
+from dataset_io import PARENT, DIM
 
 
 # 短写 S001 必须带轮次。普通编号 S001 和编号中的数字都不改。
@@ -27,20 +27,16 @@ def _rewrite(case, visit):
             return {k: walk(v, 'dialogue' if k in {'text','reply'} and isinstance(v,str) else
                                     k in {"task_goal", "expected_behavior", "text", "reply",
                                      "basis", "yes", "no", "requirement", "review",
-                                     "evidence", "sources"} or (prose and k in {"intent", "context_memory"}))
+                                     "evidence", "sources", "points"} or (prose and k in DIM))
                     if k not in {"arguments", "rules", "predicate", "preconditions", "result"}
                     else deepcopy(v) for k, v in value.items()}
         if isinstance(value, list):
             return [walk(v, prose) for v in value]
         return value
 
-    result = walk(case)
-    for t in result["turns"]:
-        for items in t.get("points", {}).values():
-            for j, pair in enumerate(items):
-                if isinstance(pair, list):
-                    items[j] = walk(pair, True)
-    return result
+    # A target ID can also be a local ID. Every text field, including [yes, no]
+    # pairs inside each dimension of points, must pass through the mapping once.
+    return walk(case)
 
 
 def _graph(cases):
@@ -208,7 +204,23 @@ def _choose(cases, target):
     raise ValueError(f"保留完整会话及来源后无法抽取 {target} 轮，可选 " + "、".join(hints))
 
 
-def remap_batch(batch, mapping):
+_RANGE = r'Session-\d{3,}(?: 至 Session-\d{3,})?'
+_SCOPE = re.compile(rf'^【适用会话 ({_RANGE}(?:、{_RANGE})*)】')
+
+
+def _scope_label(sessions):
+    """Do not expand an old group's scope over newly inserted sessions."""
+    ranges = []
+    for sid in sorted(set(sessions), key=lambda s: int(s[8:])):
+        if ranges and int(sid[8:]) == int(ranges[-1][1][8:]) + 1:
+            ranges[-1][1] = sid
+        else:
+            ranges.append([sid, sid])
+    names = '、'.join(a if a == b else a+' 至 '+b for a,b in ranges)
+    return '【适用会话 '+names+'】'
+
+
+def remap_batch(batch, mapping, *, group=False):
     """Rewrite explicit references. Never guess the meaning of a removed prose step."""
     def rename(m):
         old = 'Session-' + m[2]
@@ -222,9 +234,32 @@ def remap_batch(batch, mapping):
         steps = batch[field]
         if not isinstance(steps, list) or not all(isinstance(x, str) for x in steps):
             raise ValueError(field + ' 须为文本列表')
-        batch[field] = [_REF.sub(rename, step) for step in steps
-                        if not re.fullmatch(r'Session-\d{3,}(?:/T\d{2,})?', step)
-                        or step.split('/')[0] in mapping]
+        scoped = field=='execution'
+        default = _scope_label(mapping.values()) if group and scoped else ''
+        updated = []
+        for step in steps:
+            label = default
+            marker = _SCOPE.match(step) if scoped else None
+            if marker:
+                # Generated ranges may be clipped for sampling. Never clip or
+                # discard a reference in the instruction itself.
+                kept = []
+                for part in marker[1].split('、'):
+                    endpoints = part.split(' 至 ')
+                    lo,hi = int(endpoints[0][8:]),int(endpoints[-1][8:])
+                    if lo>hi or (group and any(sid not in mapping for sid in endpoints)):
+                        raise ValueError('无效的执行说明会话范围 '+part)
+                    kept.extend(new for old,new in mapping.items() if lo<=int(old[8:])<=hi)
+                if not kept:
+                    continue
+                label = _scope_label(kept)
+                step = step[marker.end():]
+            if not step.strip():
+                raise ValueError(field+' 不得包含空白步骤')
+            if not group and re.fullmatch(r'Session-\d{3,}(?:/T\d{2,})?', step) and step.split('/')[0] not in mapping:
+                continue
+            updated.append(label + _REF.sub(rename, step))
+        batch[field] = updated
 
 
 def mapped_case(case, mapping, first_row):

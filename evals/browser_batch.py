@@ -104,13 +104,14 @@ def test_batch(out=None, repo=None, channel='msedge'):
             assert engine.run(k)['status'] == 'preview'
             desk.locator('[data-qa="all"]').wait_for()
             assert desk.locator('.qaMetric-preview strong').inner_text() == '1'
-            # The managed launcher starts rechecking immediately. Hold the first
-            # blind response long enough to observe a live progress update.
+            # All four user-visible views are unchanged. Hold the fresh open
+            # review to verify progress, controls and reuse in the live launcher.
             release = Event()
             original = provider.call
 
             def paused(role, *args):
-                if role == 'blind':
+                assert role != 'blind', 'unchanged visible material was resubmitted'
+                if role == 'review':
                     assert release.wait(20), 'live check was not released'
                 return original(role, *args)
 
@@ -120,7 +121,7 @@ def test_batch(out=None, repo=None, channel='msedge'):
                     desk.locator('[data-qa="refresh"]').click()
                     desk.locator('[data-qa="all"]').click()
                     desk.get_by_text('确认应用并复检', exact=True).click()
-                    desk.locator('.qaProgress').filter(has_text='独立盲审').wait_for()
+                    desk.locator('.qaProgress').filter(has_text='开卷核验').wait_for()
                     assert desk.locator('[data-qa="edit"]').count() == 0
                     assert desk.locator('[data-qa="download"][data-id="work"]').is_disabled()
                     native.assert_called_once()
@@ -128,6 +129,7 @@ def test_batch(out=None, repo=None, channel='msedge'):
                     release.set()
                     service.native = service.auto_run = False
                 desk.get_by_text('已通过复检', exact=True).wait_for()
+            assert store.get(k)['reused']['blind'] == 4
             assert desk.locator('.qaMetric-passed strong').inner_text() == '4'
             capture(desk, 'passed')
             for kind in ['work'] + (['formal'] if repo else []):

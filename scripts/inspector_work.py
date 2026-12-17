@@ -333,7 +333,7 @@ class Work:
                 'canonical': make_grid(self.doc) if self.state[1] else [],
                 'report': report, 'receipt': self.receipt, 'source': self.source_hash,
                 'qualityPending': self.quality_pending,
-                'ready': bool(self.doc and not active and self.receipt and not self.state[1] and not archived
+                'ready': bool(not self.demo and self.doc and not active and self.receipt and not self.state[1] and not archived
                               and not self.quality_pending),
                 'canPreflight': bool((self.doc or data['platform']) and not self.state[1] and not self.quality_pending and
                                      not any(i['code'] != 'PLATFORM-01' for i in active)),
@@ -515,6 +515,10 @@ class Work:
 
     def attachment(self, p):
         mode = p['action']
+        if self.demo and mode == 'formal':
+            raise ValueError('演示样例不能作为正式评测集导出')
+        output_doc = (dict(self.doc,quality_pending={'kind':'local_demo'}) if self.demo and self.doc
+                      else self.doc)
         if self.quality_pending and mode in ('formal', 'handoff', 'work'):
             raise ValueError('当前为只读副本，请回到原批次处理和导出')
         with tempfile.TemporaryDirectory(prefix='bumi-review-') as tmp:
@@ -531,7 +535,7 @@ class Work:
             if mode == 'history':
                 return ('history.json', json.dumps(self.history, ensure_ascii=False, indent=2).encode())
             if mode == 'draft' and self.doc:
-                return ('draft.json', json.dumps(self.doc, ensure_ascii=False, indent=2).encode())
+                return ('draft.json', json.dumps(output_doc, ensure_ascii=False, indent=2).encode())
             if mode == 'handoff':
                 wanted = p.get('code')
                 requested = [i for i in blockers(report['issues']) if not wanted or i['code'] == wanted]
@@ -576,11 +580,12 @@ class Work:
                                     'kind': '复查共性规则' if len(labels) > 1 else '逐题修订',
                                     'reference': 'references/' + MODULES[module], 'check': 'scripts/' + script,
                                     'regression': ['一条合规替代路径仍通过', '一条同类错答不再漏判']})
-                save(folder / 'history' / 'request.json', {'source': self.source_hash,
+                save(folder / 'history' / 'request.json', {'source': self.source_hash, 'demo': self.demo,
                                                            'draft_hash': signature(self.doc) if self.doc else None, 'version': self.version,
                                                            'scope': '完整工作副本，选中项定向修订', 'routing': routing})
                 save(folder / 'history' / 'selected.json', requested)
                 if self.doc:
+                    # An editable order returns to this same instance and source hash.
                     save(folder / 'draft.json', self.doc)
                 if self.imported['kind'] == 'platform':
                     (folder / 'history' / 'platform-input.json').write_bytes(self.imported['native'])
@@ -594,7 +599,7 @@ class Work:
             if mode == 'formal':
                 if blockers(report['issues']) or not self.receipt or self.receipt.get('checked') != signature(self.doc):
                     raise ValueError('本批尚未通过全部核验，或修改后未重新预检')
-            save(folder / 'draft.json', self.doc)
+            save(folder / 'draft.json', output_doc)
             workbook(folder / 'dataset.xlsx', rows)
             from dataset_io import main_table
             main_table(folder,rows)

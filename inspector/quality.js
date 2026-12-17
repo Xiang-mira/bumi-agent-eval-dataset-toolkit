@@ -167,7 +167,7 @@ function qaModel(){
 function qaProgress(j){
   const stage=j.progress||{}, done=Number(stage.done)||0, total=Number(stage.total)||j.target||0;
   const pct=total?Math.max(0,Math.min(100,100*done/total)):0;
-  const unit=['分组出题','核对合并后的题号与依赖','首组独立质检','首组独立质检与后续出题'].includes(stage.stage)?'组':'轮';
+  const unit=['分组出题','核对合并后的题号与依赖','首组独立质检','首组独立质检与后续出题','首组盲审与后续出题'].includes(stage.stage)?'组':'轮';
   if(!stage.stage)return '';
   return `<div class="qaProgress"><span>${e(stage.stage)}</span>
       <div class="qaTrack"><i style="width:${pct}%"></i></div><span>${done} / ${total} ${unit}</span></div>`;
@@ -182,6 +182,8 @@ function qaPerformance(j){
   const info=[`${j.adaptive?'动态':'配置'}上限 ${p.limit} 路`];
   if(p.effective!==p.limit)info.push(`当前上限 ${p.effective} 路`);
   info.push(`执行中 ${p.active} · 排队 ${p.queued}`,`峰值 ${p.peak} 路`,`重试 ${p.retries} 次 · 限流 ${p.limited} 次`);
+  if(p.first_pass)info.push(`首次交付前 ${p.first_pass.calls} 次请求 · 累计 ${p.calls} 次`);
+  if(j.protocolCurrent && j.reused?.blind!=null)info.push(`本轮复用盲审 ${j.reused.blind} 题 · 开卷 ${j.reused.review} 题`);
   if(j.timeout)info.push(`单次超时 ${j.timeout} 秒`);
   if(p.eligible&&!j.report_first)info.push(`首次修订预览 ${p.previewed} / ${p.eligible} 轮`);
   if(p.human&&!j.initial_report)info.push(`首次转人工 ${p.human} 轮`);
@@ -835,7 +837,7 @@ function historyPage(m){
   }
   const when=h=>Number.isFinite(h.time)?new Date(h.time*1000).toLocaleString('zh-CN',{hour12:false}):'';
   if(historyMode==='timeline'){
-    const p=j.performance||{}, phases={probe:'首组核验汇入',draft:'原稿合并',qa:'全批质检',report:'首审包可下载'};
+    const p=j.performance||{}, phases={probe:j.first_check?.stage==='blind'?'首组盲审封存':'首组核验汇入',draft:'原稿合并',qa:'全批质检',report:'首审包可下载'};
     return header+`<section class="card qaBlock">${subheading('运行概览',j.id+' · 流程版本 '+j.protocol.slice(0,12))}
       <div id="qaPerformance">${qaPerformance(j)}</div>
       <div class="bxFacts">${Object.entries(p.milestones||{}).map(([key,v])=>`<div>${e(phases[key]||key)}<b>${timeLabel(v)}</b></div>`).join('')}</div>
