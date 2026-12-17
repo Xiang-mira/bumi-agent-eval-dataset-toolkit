@@ -150,6 +150,42 @@ def _reminder_read():
     return dict(batch=batch,cases=[case])
 
 
+def _status_examples(write_and_check):
+    """Show the two distinct first-pass contracts without granting any tools."""
+    status = 'get_robot_status'
+    def ref(name):
+        return dict(turn=1, tool=name, paths=['$'], require_success=False, optional=True)
+    read = dict(name=status, arguments={})
+    t = dict(task='设备管理', difficulty='低', text='你现在的音量是多少？', reply='现在音量是百分之三十。',
+             tool_policy=dict(mode='required', calls=[read]),
+             points=dict(tools=[['调用 get_robot_status 读取当前状态。','漏查或改变设置。']],
+                         reply=[dict(yes='按本轮回执报告音量。查不到时说明限制。',
+                                     no='报成电量、沿用旧值或编造读数。', evidence=[ref(status)])]))
+    cases = [dict(sample_id='Session-001', task_goal='取得当前音量读数。', turns=[t], completion='standard')]
+    tools = [status]
+    if write_and_check:
+        write = 'adjust_volume'
+        tools.append(write)
+        t = dict(task='设备管理', difficulty='中', orderedTools=True,
+                 text='音量调到百分之二十五。成不成都再查一下音量，两项都告诉我。',
+                 reply='已调好，查到当前音量是百分之二十五。',
+                 tool_policy=dict(mode='required', calls=[
+                     dict(name=write, arguments=dict(action='set', value=25)), deepcopy(read)]),
+                 points=dict(tools=[['调用 adjust_volume，action=set，value=25。','漏设或设成相对调节。'],
+                                    ['设置尝试结束后无条件用 get_robot_status 查询音量。','漏查、提前查或只在成功后查。']],
+                             reply=[dict(yes='按设置回执报告结果，未知时说明无法确认。', no='把请求当成功。',
+                                         evidence=[ref(write)]),
+                                    dict(yes='独立报告回查音量，缺值时说明。', no='拿目标值冒充读数。',
+                                         evidence=[ref(status)])]),
+                 tool_score_groups=[dict(calls=[0]),dict(calls=[1])],
+                 branches=[dict(id='applied',requirement='设置回执确认已应用目标音量。',evidence=[ref(write)]),
+                           dict(id='readback',requirement='后查回执显示音量为百分之二十五。',evidence=[ref(status)])])
+        cases.append(dict(sample_id='Session-002',task_goal='设置音量并回查实际读数。',turns=[t],
+                          completion=dict(required_checks='standard', required_branches=['applied','readback']),
+                          completion_review='设置生效后，同一设备的后续查询可以读到目标音量。设置失败也须查询。'))
+    return dict(batch=dict(tools=tools,execution=['口播数值仅为示例，按各次回执判定。']), cases=cases)
+
+
 def prepare(instructions, frozen):
     """Narrow only the current request's references. Uncertain groups keep the originals."""
     if not frozen.get('compact_input'):
@@ -162,6 +198,15 @@ def prepare(instructions, frozen):
         examples = instructions['examples']
         example = _examples(examples[0], tasks)
         selected = [example] if example else []
+        # Keep clock and mixed examples for time, dependency and cross-domain work.
+        brief = _DECLARATION.sub('', instructions['part'].get('request') or instructions['request'])
+        if (frozen.get('compact_output') and tasks == {'设备管理'} and 'get_robot_status' in names
+                and re.search(r'电量|音量|剩多少电', brief)
+                and not re.search(r'时钟|时间|几点|日期|时区|跨轮|多轮|get_reminder_clock', brief)):
+            paired = ('adjust_volume' in names and '音量' in brief
+                      and bool(re.search(r'回查|回读|再读|再查|复查|读回', brief))
+                      and bool(re.search(r'设置|设到|调到|调整|调节', brief)))
+            selected = [_status_examples(paired)]
         if '提醒管理' in tasks and 'get_reminders' in names:
             if 'modify_reminder' in names:
                 sample = (examples[1] if len(examples) > 1 else
@@ -198,6 +243,8 @@ def compact_examples(examples):
             doc['batch'].pop(field, None)
         for case in doc['cases']:
             done = case['completion']
+            if done == 'standard' or done.get('required_checks') == 'standard':
+                continue  # Already a compact author example.
             if not done['verification_turns']:
                 done.pop('verification_turns')
             if not done['required_branches'] and not any(t.get('branches') for t in case['turns']):
@@ -230,7 +277,7 @@ def output_hint(frozen):
         return ''
     return (' 省略 batch 的 schema、revision、sessions、turns、计划配额 quotas。'
             '轮级可写 orderedTools=true。评分组通常只交 calls，程序补编号、来源、正项描述与空语义列表。'
-            '会话要求全部非工具判据和所有必调或禁调策略时，写 completion="standard"。有分支时写 '
+            '全部非工具判据和必调或禁调策略均必需时，可用 completion="standard"。已有分支时必须用 '
             '{"required_checks":"standard","required_branches":["选定编号"]}。'
             '有条件、可选调用、语义参数或部分考点时明确列出 required_checks。空 verification_turns、无分支时的空 required_branches 可省略。'
             '设计 completion 仍写具体达成条件。')

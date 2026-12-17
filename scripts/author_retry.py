@@ -46,6 +46,8 @@ def _fields(turn, errors):
     if all('REVIEW-' in e or '需补充本轮合法解和反例' in e for e in errors):
         return ['review'], []
     codes = {e.partition(' ')[0] for e in errors}
+    if codes == {'DONE-07'}:
+        return ['branches'], ['completion.required_branches']
     if codes == {'POINT-04'}:
         return ['points'], []
     if codes <= {'DONE-01','DONE-02','DONE-03'}:
@@ -101,7 +103,7 @@ def prepare(instructions, doc, plan, rejection, previous_errors=None):
             sid = key.split('/')[0]
             c = cases[sid]
             fields, shared = _fields(turns[key],errors[key])
-            if len(plan)==1 and fields not in ([], ['tool_score_groups']):
+            if len(plan)==1 and fields not in ([], ['tool_score_groups'], ['branches']):
                 return None
             rows.append(dict(key=key,turn=turns[key],design=bykey[key],errors=errors[key],
                              fields=fields,case_fields=shared))

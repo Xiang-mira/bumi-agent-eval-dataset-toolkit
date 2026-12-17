@@ -126,18 +126,57 @@ def _check_groups(t, calls, warn):
         warn('TOOL-23', '同一请求归入多个计分组', 'tool_score_groups', '区分共享证据和重复扣分')
 
 
+def required_device_reads(t, calls):
+    """The same direct reads need result evidence at authoring and validation."""
+    if t.get('tool_policy', {}).get('mode') != 'required' or not t.get('points', {}).get('reply'):
+        return set()
+    return {c['name'] for c in calls if not c.get('optional') and not c.get('condition')
+            and c.get('name') in DEVICE}
+
+
+def current_result(ref, n):
+    return (isinstance(ref, dict) and type(ref.get('turn')) is int and ref['turn'] == n
+            and isinstance(ref.get('tool'), str) and ref.get('kind', 'result') == 'result')
+
+
+def _reading_predicate_sources(test, n):
+    """Require a current result on every successful alternative of a predicate."""
+    if not isinstance(test, dict):
+        return set()
+    for key in ('all', 'any'):
+        if key in test:
+            terms = test[key]
+            if not isinstance(terms, list) or not terms:
+                return set()
+            covered = [_reading_predicate_sources(term, n) for term in terms]
+            return set.union(*covered) if key == 'all' else set.intersection(*covered)
+    ref = test.get('source')
+    if not current_result(ref, n) or not ref.get('path'):
+        return set()
+    # A nonempty response envelope alone does not prove any requested reading.
+    if ref['path'] == '$' and test.get('op') in ('present', 'usable'):
+        return set()
+    return {ref['tool']}
+
+
+def _device_sources(branch, n):
+    # For a rule branch the platform ignores semantic evidence.
+    if 'predicate' in branch:
+        return _reading_predicate_sources(branch['predicate'], n)
+    evidence = branch.get('evidence', [])
+    return {ref['tool'] for ref in evidence if current_result(ref, n)} if isinstance(evidence, list) else set()
+
+
 def _device_rules(t, n, row, calls, required, warn):
     text = row[5]
     names = {c['name'] for c in calls}
-    expected = {c['name'] for c in calls if not c.get('optional') and not c.get('condition')
-                and c['name'] in DEVICE and t['tool_policy']['mode'] == 'required'}
+    expected = required_device_reads(t, calls)
     replies = [point(item) for item in t['points'].get('reply', [])]
     if expected and replies:
         for index, p in enumerate(replies, 1):
             if not isinstance(p.get('evidence', []), list):
                 continue
-            bound = {ref['tool'] for ref in p.get('evidence', []) if isinstance(ref, dict)
-                     and ref.get('turn') == n and isinstance(ref.get('tool'), str)}
+            bound = {ref['tool'] for ref in p.get('evidence', []) if current_result(ref, n)}
             topics = {'get_robot_status': '音量|电量|剩余电|设备回执',
                       'get_reminder_clock': '北京时间|时钟回执|当地时间|当前时间'}
             missing = [name for name, pattern in topics.items() if name in expected
@@ -146,7 +185,7 @@ def _device_rules(t, n, row, calls, required, warn):
                 warn('SRC-04', f'回复第 {index} 项与证据来源不匹配，缺少' + '、'.join(missing),
                      'points.reply', '按单项绑定同一轮的对应回执，不能用其他考点的证据替代', 'pending')
         refs = [ref for p in replies if isinstance(p.get('evidence'), list)
-                for ref in p['evidence'] if isinstance(ref, dict) and ref.get('turn') == n]
+                for ref in p['evidence'] if current_result(ref, n)]
         for ref in refs:
             paths = ref.get('paths')
             if not isinstance(paths, list):
@@ -161,14 +200,12 @@ def _device_rules(t, n, row, calls, required, warn):
         if expected - supplied:
             warn('SRC-02', '动态回复缺少当轮评分证据 ' + '、'.join(sorted(expected - supplied)),
                  'points.reply', '在对应语义考点绑定本轮工具结果，轮级说明不送给裁判', 'pending')
-        result_refs = {ref.get('tool') for b in t.get('branches', [])
-                       if required is not None and b['id'] in required and isinstance(b.get('evidence'), list)
-                       for ref in b['evidence'] if isinstance(ref, dict) and ref.get('turn') == n
-                       and isinstance(ref.get('tool'), str)}
-        if required is not None and expected - result_refs and not any(
-                b['id'] in required and b.get('predicate') for b in t.get('branches', [])):
-            warn('DONE-07', '动态结果缺少有效读数的完成条件', 'completion',
-                 '将明确失败、回执缺失和真实读数分开判定')
+        result_refs = {name for b in t.get('branches', []) if required is not None and b['id'] in required
+                       for name in _device_sources(b, n)}
+        if required is not None and expected - result_refs:
+            missing = '、'.join(sorted(expected - result_refs))
+            warn('DONE-07', f'动态结果缺少有效读数的完成条件（{missing}）', 'completion',
+                 '在本轮 branches 绑定对应结果并将分支 ID 列入 completion.required_branches。明确失败或缺项不成立，缺日志待判')
     if '北京时间' in text:
         clocks = [c for c in calls if c['name'] == 'get_reminder_clock']
         if not clocks or any(c['arguments'].get('timezone_name') not in ('Asia/Shanghai', 'PRC', 'Asia/Chongqing')

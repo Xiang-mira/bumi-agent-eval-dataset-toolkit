@@ -1,5 +1,8 @@
 """Expand A's compact submissions on the private draft copy, before strict validation."""
+from copy import deepcopy
+
 from check_dependencies import policy, tool_names
+from design_checks import current_result, required_device_reads
 from dataset_io import point
 from review_state import digest
 
@@ -24,6 +27,48 @@ def standard_checks(case):
     return checks or None
 
 
+def _device_result(case, completion, counts):
+    """Compile the read outcome as part of standard, never from a rejected answer.
+
+    Only a direct read has a fixed goal. The reply can correctly report a failed
+    lookup while the independent reading requirement remains unmet.
+    """
+    if (len(case['turns']) != 1 or 'required_branches' in completion
+            or completion.get('verification_turns')):
+        return
+    turn = case['turns'][0]
+    calls = policy(turn).get('calls', [])
+    expected = required_device_reads(turn, calls)
+    if (not expected or len(expected) != len(calls) or turn.get('branches', []) != []
+            or any(c.get('max_calls', 1) != 1 or 'readback_after' in c or 'result' in c for c in calls)):
+        return
+    # Carry only evidence already bound to these replies. No widening a field
+    # path to '$', looking at the sample answer, or guessing a missing source.
+    refs = {}
+    for item in turn.get('points', {}).get('reply', []):
+        for ref in point(item).get('evidence', []):
+            if (not current_result(ref, 1) or ref['tool'] not in expected or 'before' in ref
+                    or not isinstance(ref.get('paths'), list) or not ref['paths']
+                    or not (ref.get('call') == 'last' or
+                            type(ref.get('call', 0)) is int and ref.get('call', 0) == 0)):
+                return
+            # A failed receipt must remain visible to the branch evaluator.
+            # optional here is about evidence for an uncalled tool, not the policy.
+            basis = dict(deepcopy(ref), require_success=False, optional=True)
+            refs[digest(basis)] = basis
+    if not 1 <= len(refs) <= 16 or {r['tool'] for r in refs.values()} != expected:
+        return
+    source = '和'.join(label for name, label in (
+        ('get_robot_status', '设备状态'), ('get_reminder_clock', '目标时区时钟')) if name in expected)
+    requirement = (f'本轮{source}回执提供了用户所问或计算所需的全部有效读数。'
+                   '明确未调用、查询失败或缺少必要读数时不成立，回执日志缺失时待判。'
+                   '不能用回复自述或工具调用记录代替读数。')
+    branch = dict(id='reading_available_1', requirement=requirement, evidence=list(refs.values()))
+    turn['branches'] = [branch]
+    completion['required_branches'] = [branch['id']]
+    counts['device_results'] += 1
+
+
 def _completion(case, counts):
     turns = case['turns']
     if len(turns) == 1:
@@ -45,7 +90,9 @@ def _completion(case, counts):
         value['required_checks'] = checks
         case['completion'] = value
         counts['completion_checks'] += 1
-    # Branch selection and success evidence always come from the author.
+        if not branches:
+            _device_result(case, value, counts)
+    # Existing branches and explicit selections always belong to the author.
     if 'required_branches' not in value and not branches:
         value['required_branches'] = []
         counts['completion_fields'] += 1

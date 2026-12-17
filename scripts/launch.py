@@ -378,7 +378,8 @@ def run(args):
         if args.cmd == 'resume' and state['frozen']['protocol'] != dual.protocol():
             # Run pinned jobs only from the matching, locally archived release.
             old = state['frozen']['protocol']
-            archived = {'e5dfc4f7a899aa73a1b92cd850b943c1d80529e9c0b6e1ab54ca4387186355c9',
+            archived = {'14af435a6ea93707803495c229a1f9fb09ae89947463aebf4ab716777f4e66e1',
+                        'e5dfc4f7a899aa73a1b92cd850b943c1d80529e9c0b6e1ab54ca4387186355c9',
                         'eda1bd7ae1cce015913a5cd9d1152252f9efa0da2a1e4dbc93a179310bbf3a2d',
                         '1b0258a594727249b4a88ed3e476cf8b1789aac48d29e857e75c88a49ff11199',
                         'b20aca1827f95c4ac2e7915df3bec8f02034f4b1d8c0de9608d95e01e88d6740',
