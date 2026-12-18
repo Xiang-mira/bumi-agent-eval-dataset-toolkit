@@ -208,6 +208,21 @@ class BatchInspection(unittest.TestCase):
                              status='reviewed',eligible=[FIRST,SECOND,third]))
         self.assertEqual(view['revisionGroups'],[[FIRST,third]])
 
+    def test_related_rulings_match_direct_dependencies_in_preview(self):
+        doc = read_json(ROOT/'assets/example.json')
+        third = 'Session-003/T01'
+        doc['cases'][2]['turns'][0]['sources'] = [FIRST]
+        issues = [dict(key=key, decision='repair') for key in (FIRST, SECOND, third)]
+        issues.append(dict(key=FIRST, decision='human'))
+        state = dict(mode='create', doc=doc, target=7, limit=10, frozen={}, issues=issues, status='preview')
+        self.assertEqual(batch_view(state)['rulingLinks'], {third: [FIRST]})
+        state['candidates'] = {third: {}}
+        self.assertEqual(batch_view(state)['rulingLinks'], {})
+        issues.append(dict(key='', decision='human'))
+        self.assertEqual(batch_view(state)['rulingLinks'], {SECOND: ['']})
+        state['mode'] = 'audit'
+        self.assertEqual(batch_view(state)['rulingLinks'], {})
+
     def test_audit_sheet_does_not_infer_tool_counts_or_allow_mutations(self):
         s=job(self.store,'主表只读',Fixture(),self.doc,mode='audit',sheet_issues=[])
         view=self.show(s['id'])

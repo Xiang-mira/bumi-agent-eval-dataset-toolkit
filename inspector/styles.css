@@ -13,7 +13,6 @@
   --faint: #87938f;
   --red: #bc4939;
   --orange: #a3610a;
-  --purple: #7353a4;
   --shadow: 0 2px 4px #173c2c04, 0 1px 2px #173c2c05
 }
 
@@ -281,24 +280,6 @@ nav button:hover,
   gap: 20px
 }
 
-.local {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--sub);
-  font-size: 12px;
-  white-space: nowrap
-}
-
-.local:before {
-  content: '';
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #1aa272;
-  box-shadow: 0 0 0 4px #e9f7ef
-}
-
 .h,
 .tags {
   gap: 9px
@@ -375,26 +356,22 @@ nav button:hover,
   padding: 0 7px
 }
 
-.tag.error,
-.state.error {
+.tag.error {
   color: var(--red);
   background: #fff0ec
 }
 
-.tag.pending,
-.state.pending {
-  color: var(--purple);
-  background: #f3eefb
+.tag.pending {
+  color: #50665e;
+  background: #eef3f1
 }
 
-.tag.review,
-.state.review {
+.tag.review {
   color: var(--orange);
   background: #fff4df
 }
 
-.tag.info,
-.state.info {
+.tag.info {
   color: var(--g);
   background: #e8f6ef
 }
@@ -420,37 +397,6 @@ nav button:hover,
   overflow: hidden
 }
 
-.metric {
-  border-radius: 0;
-  justify-content: flex-start;
-  gap: 14px;
-  height: 100px;
-  text-align: left;
-  padding: 0 clamp(14px, 2vw, 30px);
-  position: relative;
-  min-width: 0
-}
-
-.metric:hover,
-.metric.chosen {
-  background: #f6fbf8
-}
-
-.metric.chosen {
-  box-shadow: inset 0 -3px 0 var(--g)
-}
-
-.metric+.metric:before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 23%;
-  height: 54%;
-  width: 1px;
-  background: var(--line)
-}
-
-.metric .state,
 .iconbox {
   display: grid;
   place-items: center;
@@ -465,57 +411,9 @@ nav button:hover,
   color: var(--g)
 }
 
-.metric svg,
 .iconbox svg {
   height: 22px;
   width: 22px
-}
-
-.digit {
-  font: bold 29px/1.17 'Segoe UI', sans-serif;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -.7px;
-  margin-top: 3px;
-  color: #1a3029
-}
-
-.cap {
-  font-weight: 500;
-  font-size: 13px;
-  color: var(--sub)
-}
-
-.metric small {
-  font-weight: 400;
-  font-size: 12px;
-  color: var(--sub);
-  margin-left: 6px;
-  letter-spacing: 0
-}
-
-.ring {
-  position: relative;
-  border-radius: 100%;
-  width: 52px;
-  height: 52px;
-  display: grid;
-  place-items: center;
-  background: conic-gradient(#198560 var(--fill), #e1efe7 0)
-}
-
-.ring:before {
-  position: absolute;
-  content: '';
-  inset: 6px;
-  border-radius: 100%;
-  background: #fff
-}
-
-.ring svg {
-  position: relative;
-  width: 20px;
-  height: 20px;
-  color: var(--g)
 }
 
 .layout {
@@ -1341,34 +1239,12 @@ td .mono {
     gap: 25px
   }
 
-  .local {
-    display: none
-  }
-
   .brand span {
     display: none
   }
 
-  .metric {
-    gap: 11px;
-    padding: 0 16px
-  }
-
-  .metric .state {
-    width: 35px;
-    height: 35px
-  }
-
   .hero .actions {
     gap: 7px
-  }
-
-  .metric {
-    height: 87px
-  }
-
-  .metric small {
-    display: none
   }
 
   .left,
@@ -1403,30 +1279,8 @@ td .mono {
     display: none
   }
 
-  .metric .state {
-    display: none
-  }
-
   .stats {
     grid-template-columns: repeat(4, 1fr) 1.4fr
-  }
-
-  .metric .ring {
-    width: 39px;
-    height: 39px
-  }
-
-  .metric .ring:before {
-    inset: 5px
-  }
-
-  .metric {
-    height: 80px;
-    justify-content: center
-  }
-
-  .digit {
-    font-size: 25px
   }
 
   .head,
@@ -1544,24 +1398,6 @@ td .mono {
     margin-bottom: 12px
   }
 
-  .metric .ring {
-    display: none
-  }
-
-  .metric {
-    padding: 0 4px;
-    height: 73px
-  }
-
-  .metric .digit {
-    font-size: 22px;
-    text-align: center
-  }
-
-  .cap {
-    font-size: 12px
-  }
-
   .left {
     height: auto;
     max-height: 47dvh;
@@ -1638,10 +1474,6 @@ td .mono {
     padding: 12px
   }
 
-  .metric svg {
-    display: none
-  }
-
   .note {
     font-size: 12px
   }
@@ -1678,10 +1510,6 @@ td .mono {
 
   .brand {
     gap: 6px
-  }
-
-  .metric .cap {
-    font-size: 11px
   }
 
   .actions button {
@@ -1777,15 +1605,6 @@ td .mono {
 .qaPerformance strong{color:var(--g)}
 .qaTrack{height:6px;background:#dceae3;border-radius:6px;overflow:hidden}
 .qaTrack i{display:block;height:100%;background:#30996c;border-radius:inherit}
-.qaMetrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));overflow:hidden}
-.qaMetric{height:76px;border-radius:0;position:relative;justify-content:space-between;padding:0 clamp(14px,2.2vw,38px);color:#526b61;font-size:14px}
-.qaMetric:not(:last-child)::after{content:"";position:absolute;right:0;height:52%;width:1px;background:var(--line)}
-.qaMetric span{display:flex;align-items:center;gap:7px}
-.qaMetric strong{color:var(--ink);font-size:25px;font-variant-numeric:tabular-nums}
-.qaMetric-passed strong{color:var(--g)}
-.qaMetric-preview strong{color:var(--orange)}
-.qaMetric-manual strong{color:var(--purple)}
-.qaMetric[aria-pressed=true]{box-shadow:inset 0 -3px var(--g);background:var(--mint);color:var(--forest)}
 .qaBlock{padding:22px}
 .qaBlock h2{font-size:18px;line-height:1.6;margin:12px 0}
 .qaBlock h3,.qaProposal h3{font-size:15px;color:#155643}
@@ -1832,8 +1651,6 @@ td .mono {
 .qaInputs input,.qaInputs select,.qaInputs textarea,.qaDecide textarea{display:block;width:100%;font-weight:normal;color:var(--ink);margin:6px 0 12px;font-size:14px}
 .qaInputs select[disabled],.qaInputs textarea[readonly]{background:var(--soft);color:var(--sub)}
 @media(max-width:1080px){
-  .qaMetric{padding:0 12px}
-  .qaMetric strong{font-size:22px}
   .qaGrid{gap:10px}
   .qaBlock{padding:14px}
   .qaPair{gap:8px}
@@ -1843,8 +1660,6 @@ td .mono {
   .qaGrid,.qaPair{grid-template-columns:minmax(0,1fr)}
   .qaSidebar{position:static}
   .qaKeys{max-height:166px}
-  .qaMetric{padding:6px 0;flex-direction:column;height:65px;gap:2px;justify-content:center;font-size:12px}
-  .qaMetric strong{font-size:19px;line-height:1.1}
   .qaTop .qaSummary{font-size:12px;gap:3px}
   .qaProgress{gap:8px;font-size:12px}
   .qaPerformance{gap:3px 12px;font-size:12px}
@@ -1852,7 +1667,6 @@ td .mono {
   .qaBlock h2{font-size:16px}
 }
 @media(max-width:520px){
-  .qaMetric svg,#qaSync:empty{display:none}
   .qaTop button,#qaDetail button{font-size:12px;padding:0 8px;gap:4px}
   #qaJob{width:min(65vw,245px)}
   .qaTop .actions{gap:6px}
@@ -1891,27 +1705,10 @@ header nav button.active:after{border-radius:6px 6px 0 0}
 .bxModels i{height:11px;width:1px;background:#c5d6cc;margin:0 3px}
 .bxReadOnly{font-size:13px;color:#596e65;margin-top:10px}
 .bxReadOnly svg{margin-right:4px}
-.bxActionRow:has(+ #qaProgress:not(:empty)){margin-bottom:9px}
 .bxJob select{height:36px;background-color:#fff}
 .qaBlock,.qaSidebar{min-width:0}
-.quality .qaMetrics{gap:0;border-radius:13px}
-.quality .qaMetric{height:94px;display:flex;gap:14px;align-items:center;justify-content:flex-start;padding:0 clamp(16px,2vw,36px);transition:background .16s}
-.quality .qaMetric .bxValue{display:flex;flex-direction:column;align-items:flex-start;gap:4px;line-height:1.2}
-.quality .qaMetric small{font-size:13px;color:#52675f}
-.quality .qaMetric strong{font-size:27px;font-weight:650;letter-spacing:-.02em}
 .quality .bxIcon{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:40px;height:40px;background:#e6f4ee;border-radius:12px;color:#147858}
-.bxIcon svg,.qaMetric .bxIcon svg{width:21px;height:21px}
-.quality .qaMetric-preview .bxIcon{background:#fff1d8;color:#a9610f}
-.quality .qaMetric-manual .bxIcon{background:#f5edf9;color:#7f548f}
-.quality .qaMetric-unseen .bxIcon{background:#eff2f1;color:#75817a}
-.quality .qaMetric-all[aria-pressed=true] .bxIcon{display:none}
-.quality .qaMetric[aria-pressed=true]{background:#e5f5ec;box-shadow:inset 0 -3px #08734f}
-.quality .qaMetric-all[aria-pressed=true]{background:#124f3f;color:white;box-shadow:none}
-.quality .qaMetric-all[aria-pressed=true] :is(small,strong){color:white}
-.quality .qaMetric-all[aria-pressed=true]:after{display:none}
-.quality .qaMetric-all:not([aria-pressed=true]) .bxMiniRing{display:none}
-.quality .qaMetric .bxMiniRing{margin-left:auto;display:grid;place-items:center;isolation:isolate;position:relative;width:58px;height:58px;color:#f1fff5;border-radius:100%;background:conic-gradient(#85e4b0 var(--pass),#ffffff29 0);font-weight:600;font-size:13px}
-.bxMiniRing:before{position:absolute;content:"";inset:5px;background:#124f3f;border-radius:100%;z-index:-1}
+.bxIcon svg{width:21px;height:21px}
 .quality .qaGrid{grid-template-columns:clamp(308px,28vw,400px) minmax(0,1fr);gap:16px}
 .quality .qaSidebar{padding:17px 15px 8px}
 .qaSidebar h3 small{font-weight:400;margin-left:5px}
@@ -1926,11 +1723,8 @@ header nav button.active:after{border-radius:6px 6px 0 0}
 .qaEntry .tag{font-size:11px}
 .qaEntry input,.qaSelectArea input{accent-color:var(--g)}
 #qaDetail{padding:22px 26px}
-#qaDetail h2{font-size:19px;color:#173f34;margin:16px 0 10px;line-height:1.6}
 #qaDetail .qaReply{background:#f1f6f3;border-radius:9px;gap:16px;line-height:1.7}
 .qaReply div,.bxRows td,.bxVoice p{white-space:pre-line}
-#qaDetail .qaCall{background:#fff8ea;border:1px solid #f1dcae;padding:14px 18px;border-radius:10px;color:#755124;font-size:14px;line-height:1.8}
-#qaDetail .qaCall p{margin:5px 0;color:#503a20}
 #qaDetail .qaPair>div{border-radius:10px}
 #qaDetail .qaPair:not(.qaDelta .qaPair)>div+div{background:#f1f5f3}
 #qaDetail .qaOver{color:#39705e}
@@ -2008,17 +1802,12 @@ header nav button.active:after{border-radius:6px 6px 0 0}
 .qaBlock .qaPerformance{margin-top:18px}
 @media(max-width:1190px){
   header .wrap{gap:18px}
-  .quality .qaMetric{gap:10px;padding:0 16px}
-  .quality .qaMetric .bxMiniRing{height:46px;width:46px}
   .bxFacts,.bxGates{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:1010px){
-  #toolbar .local{display:none}
-  nav button svg{display:none}
+    nav button svg{display:none}
   .bxJob{flex:1 1 280px}
-  .bxJob #qaJob{flex:1}
   .bxDash{grid-template-columns:minmax(0,1fr)}
-  .quality .qaMetric .bxIcon{display:none}
   .quality .qaGrid{grid-template-columns:290px minmax(0,1fr)}
   #qaDetail{padding:17px}
 }
@@ -2026,18 +1815,12 @@ header nav button.active:after{border-radius:6px 6px 0 0}
   .quality{gap:10px}
   .quality .qaTop{padding-top:14px}
   .quality .qaGrid,.bxPacks{grid-template-columns:minmax(0,1fr);gap:10px}
-  .quality .qaMetric{height:67px;padding:0;gap:3px}
-  .quality .qaMetric .bxMiniRing{display:none}
-  .quality .qaMetric small{font-size:12px}
-  .quality .qaMetric strong{font-size:21px}
-  .quality .qaMetric .bxValue{align-items:center}
   .quality .qaSidebar{padding:12px 14px 8px}
   .quality .qaKeys{max-height:168px}
   .bxHead,.bxActionRow{gap:8px}
   .bxActionRow{margin-top:8px}
   .bxName h1{font-size:21px}
   .bxHead .bxJob{order:-1}
-  .bxJob #qaJob{height:34px}
   .bxFilters .qaSearch{flex-basis:100%}
   .bxFilters select{flex-basis:42%;max-width:none}
   .bxVoice{display:block}
@@ -2067,8 +1850,6 @@ header nav button.active:after{border-radius:6px 6px 0 0}
   .bxDonutRow button{gap:5px;padding-inline:5px}
   .bxDonutRow button b{min-width:42px}
   .bxBar,button.bxBar{grid-template-columns:78px 1fr 28px 38px}
-  .qaTop .bxActionRow .actions{width:100%;gap:6px}
-  .qaTop .bxActionRow .actions button{font-size:12px;flex:1 1 auto;padding:0 6px}
   .bxState{padding:12px}
   .bxState .bxIcon{display:none}
   .bxSwitch{gap:1px;padding:3px}
@@ -2077,10 +1858,204 @@ header nav button.active:after{border-radius:6px 6px 0 0}
 }
 @media(max-width:350px){
   .batch-mode .brand span{display:none}
-  .quality .qaMetric small{font-size:11px}
   .bxDonutRow{flex-wrap:wrap}
 }
 
 .bxGroupSwitch{padding:14px 18px;color:#165e46;background:#e2f2e8;border:1px solid #c8e4d3;border-radius:11px}
 .bxGroupSwitch select{max-width:100%;min-width:min(195px,100%)}
 .bxGroupSwitch p{font-size:13px;margin-top:3px}
+
+/* The header stays available in both workspaces. */
+header .bar{gap:16px;min-height:62px}
+header .brand{margin-right:clamp(0px,1vw,20px)}
+header nav{gap:clamp(12px,1.7vw,30px)}
+header #toolbar{margin-left:0;gap:8px}
+#guideLink,#guideReturn{margin-left:auto}
+#guideLink{color:#38554a}
+#guideReturn,body.guiding :is(#nav,#guideLink,#toolbar),
+#app[hidden],#guidePage[hidden],.guidePaper article[hidden],#guideSelect{display:none}
+body.guiding #guideReturn{display:inline-flex}
+
+/* Compact batch summary and the status filters. */
+.quality .qaTop{padding-top:20px}
+.bxHead{align-items:center}
+.bxControls{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:flex-end;min-width:0}
+.bxControls .actions{margin:0;gap:8px}
+.bxControls .bxJob{flex:0 1 auto}
+.qaSwitchJob{display:inline-flex;gap:6px;align-items:center;position:relative;height:34px;background:white;
+  padding:0 10px;color:#344a42;border:1px solid #d7e1dd;border-radius:8px;font-size:13px;font-weight:550}
+.qaSwitchJob:hover{border-color:#9fbdae;color:var(--g)}
+.qaSwitchJob:focus-within{outline:3px solid #73bf9a}
+.qaSwitchJob svg:last-of-type{width:14px;transform:rotate(90deg)}
+.qaSwitchJob #qaJob{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
+#qaSync:empty{display:none}
+.quality .card{border-radius:12px;box-shadow:none}
+.qaMetrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));overflow:hidden}
+:is(.qaMetric,.metric){position:relative;height:64px;gap:12px;padding:0 4px;min-width:0;border-radius:0;border:0;color:#4b6359}
+:is(.qaMetric,.metric):not(:last-child)::after{content:"";position:absolute;right:0;height:46%;width:1px;background:var(--line)}
+:is(.qaMetric,.metric) small{font-size:14px}
+:is(.qaMetric,.metric) strong{font-size:23px;font-weight:650;color:var(--ink)}
+.qaMetric .qaRate,.metric span{font-size:12px;color:var(--sub)}
+.metric span{margin-left:-7px}
+.metric.clearTurns strong{color:var(--g)}
+.metric:focus-visible{outline-offset:-3px}
+:is(.qaMetric,.metric)[aria-pressed=true]{background:#e5f5ed;box-shadow:inset 0 -3px var(--g);color:var(--forest)}
+:is(.qaMetric,.metric)[aria-pressed=true] strong,.qaMetric-passed strong{color:var(--g)}
+.qaGrid .qaEntry{border-radius:7px;border-bottom-color:#eaf0ec}
+.qaGrid .qaEntry button{gap:4px;white-space:normal}
+.qaGrid .qaEntry .qaExcerpt{white-space:nowrap;text-align:left}
+.qaGrid .qaEntry .tag{font-size:12px}
+.qaEntry .qaRowMeta:empty{display:none}
+.qaEntry .apart{gap:4px;flex-wrap:wrap}
+.qaGrid .qaSidebar{padding:17px 16px 8px}
+
+/* Reading order follows a single turn, then findings and optional evidence. */
+.qaItemHead,.qaIdentity,.qaPager,.qaReviewHead,.findingHead{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}
+.qaIdentity small,.findingHead small,.qaReviewHead span,.qaPager{color:var(--sub);font-weight:400;font-size:13px}
+.qaPager{gap:8px;margin-left:auto}
+.qaPager button{height:30px;width:30px;padding:0;border:1px solid var(--line)}
+.qaPager span{min-width:48px;text-align:center}
+.qaBlock .qaEarlier{margin-top:12px;border-top:0;font-size:13px}
+.qaEarlier summary{padding:3px 0}
+.qaEarlier>div{display:flex;gap:14px;margin:7px 0;white-space:pre-wrap}
+.qaEarlier b{flex-shrink:0;color:var(--sub)}
+.qaDialogue{display:grid;grid-template-columns:60px minmax(0,1fr);gap:12px 16px;margin:20px 0}
+.qaDialogue>span,.qaDialogue .qaReply b{font-size:13px;font-weight:550;color:#50695e;padding-top:3px}
+#qaDetail h2{margin:0;color:#163c2e;line-height:1.6;font-size:18px;white-space:pre-wrap}
+.qaDialogue h2:only-child{grid-column:1/-1}
+#qaDetail .qaReply{display:contents}
+#qaDetail .qaReply div{font-size:15px;line-height:1.8;color:#2e433a;white-space:pre-wrap}
+.qaReviewHead{border-top:1px solid var(--line);padding:17px 0 6px}
+.qaReviewHead h3{font-size:16px}
+.qaReviewHead span{margin-left:6px}
+.qaNext{font-size:13px;color:#476355;margin:0 0 7px}
+#qaDetail .finding{border:0;border-radius:0;background:none;color:var(--ink);padding:14px 0 8px;margin:0}
+#qaDetail .finding+.finding{border-top:1px solid var(--line)}
+.findingHead{justify-content:space-between;align-items:baseline}
+.findingHead b{color:#89530e}
+.findingHead small{font-size:12px}
+#qaDetail .finding p,.finding dd{margin:6px 0;line-height:1.8;color:#293e35;white-space:pre-wrap}
+#qaDetail .finding details{border-top:0;margin:0}
+.finding summary{font-weight:500;font-size:13px;padding:3px 0 5px}
+.finding dl{display:grid;grid-template-columns:86px minmax(0,1fr);gap:8px;margin:6px 0;padding:14px 16px;
+  font-size:13px;background:#f5f8f6;border-radius:8px}
+.finding dt{color:var(--sub);line-height:1.8}
+.finding dd,.finding dd pre{margin:0}
+.finding dd pre{padding:0;background:transparent}
+#qaDetail .qaReasoning{margin-top:12px}
+#qaDetail .qaReasoning>div{padding:14px 16px}
+
+/* Guide chapters share the workspace header and preserve the active view. */
+#guidePage{max-width:1110px;display:grid;grid-template-columns:242px minmax(0,1fr);align-items:start;
+  gap:clamp(20px,3vw,50px);padding:34px 0 56px}
+.guideSide{position:sticky;top:24px}
+.guideSide h1{font-weight:650;font-size:21px;color:#163e33;margin:6px 14px 22px}
+#guideMenu{display:grid;gap:5px}
+#guideMenu button{text-align:left;justify-content:flex-start;gap:14px;height:44px;font-size:14px;
+  font-weight:500;padding:0 14px;color:#40584e}
+#guideMenu button span{font-size:13px;font-variant-numeric:tabular-nums;color:#697b73}
+#guideMenu button[aria-current=page]{background:#dcefe5;color:#0b5942;font-weight:650}
+#guideMenu button[aria-current=page] span{color:inherit}
+.guidePaper{border:1px solid var(--line);border-radius:14px;background:white;min-width:0;
+  padding:clamp(24px,3vw,46px);padding-bottom:24px;line-height:1.85;font-size:15px;color:#31483d;overflow-wrap:anywhere}
+.guideIndex{font-size:13px;color:var(--g);font-weight:600}
+.guidePaper h2{color:#103e31;font-size:26px;font-weight:670;line-height:1.45;margin:8px 0 12px;outline:none}
+.guidePaper h3{font-size:17px;color:#123d30;margin:24px 0 10px}
+.guidePaper p{margin:8px 0}
+.guidePaper ol,.guidePaper ul{margin:8px 0;padding-left:1.65em}
+.guidePaper li{margin:8px 0;padding-left:5px}
+.guidePaper li::marker{color:var(--g);font-weight:650}
+.guidePaper dl{display:grid;grid-template-columns:114px minmax(0,1fr);margin:18px 0 12px;border-bottom:1px solid var(--line)}
+.guidePaper :is(dt,dd){border-top:1px solid var(--line);margin:0;padding:13px 0}
+.guidePaper dt{color:var(--forest);font-weight:620;padding-right:12px}
+.guidePaper .guideTip,.guidePaper .guideExample{padding:14px 18px;background:#eef7f2;color:#244e3d;
+  font-size:14px;border-radius:8px;margin:24px 0 0}
+.guidePaper .guideExample{background:#f5f7f6;color:#374d42;margin:14px 0}
+.guideExample h3,.guideExample p:first-child{margin-top:0}
+.guideExample p:last-child{margin-bottom:0}
+.guidePager{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:32px;
+  padding-top:20px;border-top:1px solid var(--line)}
+.guidePager span{color:var(--sub);font-size:13px}
+.guidePager button{min-width:84px;height:36px}
+@media(max-width:1170px){
+  header .bar{gap:8px}
+  header .brand{margin-right:4px}
+  header nav{gap:12px}
+  header nav button svg{display:none}
+  .bxName{flex-basis:330px}
+  .bxControls{justify-content:flex-start}
+}
+@media(max-width:1010px){
+  header .bar{flex-wrap:wrap;gap:4px 8px;padding:9px 0 0}
+  header nav{order:3;flex-basis:100%;height:42px;gap:16px;overflow:auto}
+  body.guiding .bar{padding-bottom:9px}
+  .qaMetric .qaRate{display:none}
+  .metric span{margin-left:-4px}
+  :is(.qaMetric,.metric){gap:8px}
+  #guidePage{grid-template-columns:210px minmax(0,1fr);gap:20px;padding:24px 0}
+}
+@media(max-width:800px){
+  :is(.qaMetric,.metric){height:60px;gap:2px;flex-direction:column;line-height:1.2}
+  :is(.qaMetric,.metric) small{font-size:12px}
+  :is(.qaMetric,.metric) strong{font-size:20px}
+  .stats .metric{display:grid;grid-template-columns:auto auto;justify-content:center;align-content:center;gap:3px 4px}
+  .stats .metric small{grid-column:1/-1}
+  .stats .metric span{margin:0;font-size:11px}
+  .stats .metric strong{font-size:18px}
+  .bxControls,.bxControls .bxJob,.bxControls .bxActionRow{gap:6px;justify-content:flex-start}
+  .bxControls .bxJob{order:0}
+  .qaGrid .qaSidebar{padding:13px}
+  .qaDialogue{margin:14px 0;gap:8px 12px}
+  #qaDetail h2{font-size:17px}
+  #guidePage{display:block;padding-top:14px}
+  .guideSide{position:static;display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:12px}
+  .guideSide h1{margin:0;font-size:17px;white-space:nowrap}
+  #guideMenu{display:none}
+  #guideSelect{display:block;min-width:0;max-width:100%;height:38px;font-size:13px}
+  .guidePaper{padding:20px;font-size:14px}
+  .guidePaper h2{font-size:22px}
+}
+@media(max-width:580px){
+  header .bar,header #toolbar{gap:5px}
+  header .bar nav{gap:5px}
+  header nav button{padding-inline:1px}
+  .bxControls .bxActionRow button svg,.bxControls .bxJob button svg,.qaSwitchJob svg:first-child{display:none}
+  .bxControls :is(button,.qaSwitchJob){height:32px;padding-inline:7px}
+  .bxName .bxMeta{gap:2px 10px}
+  .bxName .bxMeta span+span:before{display:none}
+  .bxReadOnly{font-size:12px}
+  .quality .qaKeys{max-height:134px}
+  .quality .qaTop{padding-top:14px}
+  .qaGrid .qaSidebar{padding:12px 12px 6px}
+  header .brand{gap:5px;font-size:17px;margin:0}
+  header .brand span{font-size:12px;padding-left:7px;margin:0}
+  #guideLink,#guideReturn,header #toolbar button,.qaSwitchJob{font-size:12px;padding:0 7px}
+  #guideLink svg,#toolbar button svg{display:none}
+  .qaDialogue{display:block}
+  .qaDialogue>span,#qaDetail .qaReply b{display:block;margin:9px 0 3px;font-size:12px}
+  #qaDetail .qaReply div{font-size:14px}
+  .qaItemHead{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+  .qaIdentity{gap:5px 8px}
+  .qaIdentity small{flex-basis:100%;font-size:12px}
+  .qaItemHead{align-items:start}
+  .qaPager{gap:3px}
+  .finding dl,.guidePaper dl{display:block}
+  .finding dd{margin:0 0 8px}
+  .guidePaper dt{padding:10px 0 0}
+  .guidePaper dd{border:0;padding:3px 0 11px}
+  .guidePager button{padding:0 9px;min-width:0}
+  .guidePager span{font-size:12px}
+}
+@media(max-width:390px){
+  header .brand span{display:none}
+  .batch-mode .brand span{display:inline}
+  header .brand img{width:23px}
+  :is(.qaMetric,.metric) small{font-size:11px}
+  .stats{grid-template-columns:repeat(4,1fr) 1.25fr}
+  .guidePaper{padding:16px}
+}
+@media(max-width:360px){
+  .batch-mode .brand span{display:none}
+  header nav button{font-size:12px}
+  .qaItemHead{display:flex}
+}

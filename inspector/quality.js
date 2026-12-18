@@ -3,16 +3,36 @@
 // in app.js is a different document, even when the same table was imported.
 let qualityState, qualityKey, qualityFilter='', qualityScene='', qualityTimer;
 let qaQuery='', qaSample=null, qaChosen=new Set(), qaDialog=null, qaEpoch=0;
-const statusNames={author_rejected:'出题已退回',pending:'待原生任务',repair:'待修订',waiting:'待人工裁决',isolated:'已隔离',
-  passed:'已通过复检',reviewed:'首审完成',read_only:'只读报告',paused:'技术暂停',active:'已启用',observing:'观察中',preview:'待确认修订',
+const statusNames={author_rejected:'出题已退回',pending:'等待运行',repair:'待修订',waiting:'待人工裁决',isolated:'已隔离',
+  passed:'已通过复检',reviewed:'首审完成',read_only:'只读报告',paused:'已暂停',active:'已启用',observing:'观察中',preview:'待确认修订',
   suspended:'已暂停',failed:'验证失败'};
+const qaDims={reply:'回复质量',tools:'工具决策',context_memory:'上下文与记忆',intent:'意图理解',safety:'安全性'};
 const qaFields={predicate:'判定条件',all:'同时满足',any:'任一满足',value:'目标值',condition:'执行条件',text:'用户原话',task:'二级任务',reply:'参考回复',review:'复核依据',difficulty:'难度',primary:'主考维度',context:'上下文',
-  points:'正负判据',basis:'定档依据',tool_policy:'工具设置',branches:'条件分支',completion:'完成条件',completion_review:'完成依据',
+  points:'评分判据',basis:'定档依据',tool_policy:'工具设置',branches:'条件分支',completion:'完成条件',completion_review:'完成依据',
   sources:'记忆来源',evidence:'证据',normal:'正常路径',tool_semantics:'工具语义',tool_score_groups:'工具评分组',rules:'执行约束'};
 const qaInfo=(title,value)=>`<details><summary>${e(title)}</summary><pre>${pretty(value)}</pre></details>`;
 const qaBtn=(action,name,kind='line',id='',ico='',disabled=false)=>`<button class="${kind}" data-qa="${action}" data-id="${e(id)}" ${disabled?'disabled':''}>${icon(ico)}${e(name)}</button>`;
-const qaApplyLabel=()=>(qualityState.current.status==='reviewed'?'修订所选':'应用所选')+(qaChosen.size?'（'+qaChosen.size+'）':'');
-const qaLabels={all:'全部轮次',passed:'已通过',preview:'待修正',manual:'待裁决',unseen:'待质检'};
+const qaApplyLabel=()=>(qualityState.current.status==='reviewed'?'申请所选修订':'应用所选预览')+(qaChosen.size?'（'+qaChosen.size+'）':'');
+function qaLabels(j){
+  return {all:'全部轮次',passed:'已通过',preview:j.status==='preview'?'待确认':'可修订',manual:'待处理',unseen:'待质检'};
+}
+function qaDisposition(m,k){
+  if(m.j.isolated.includes(k))return 'isolated';
+  if(m.state(k)!=='manual')return m.state(k);
+  if(m.j.mode==='audit'||m.j.purpose==='holdout')return 'audit';
+  if(m.grouped.get(k)?.some(i=>i.decision==='human'))return 'human';
+  return m.j.rulingLinks?.[k]?.length?'linked':'manual';
+}
+function qaBadge(m,k){
+  const kind=qaDisposition(m,k);
+  const label={isolated:'隔离中',human:'需直接裁决',linked:'等待关联裁决',audit:'有问题'}[kind]||qaLabels(m.j)[kind];
+  const color={passed:'mint',preview:'info',human:'review',manual:'review',audit:'review',isolated:'error'}[kind]||'ghost';
+  return tag(label,color);
+}
+function qaNumber(k){
+  const m=/^Session-(\d+)\/T(\d+)$/.exec(k);
+  return m?'会话 '+Number(m[1])+' · 第 '+Number(m[2])+' 轮':k||'批次问题';
+}
 function qaRoute(id) {
   const url=new URL(location.href);
   if(id)url.searchParams.set('job',id);
@@ -32,7 +52,7 @@ function qaSchedule(host,epoch) {
   if(host!==$('#quality') || !qualityState?.configured || epoch!==qaEpoch)return;
   qualityTimer=setTimeout(async ()=>{
     if(host!==$('#quality') || epoch!==qaEpoch)return;
-    if(waiting || document.hidden || modal.open || $('#qaReason')?.value.trim())return qaSchedule(host,epoch);
+    if(waiting || document.hidden || !$('#guidePage').hidden || modal.open || $('#qaReason')?.value.trim())return qaSchedule(host,epoch);
     const j=qualityState.current;
     if(!j)return qualityLoad();
     try{
@@ -42,7 +62,7 @@ function qaSchedule(host,epoch) {
       if(!res.ok)throw Error('未能读取进度');
       const update=await res.json();
       if(epoch!==qaEpoch || host!==$('#quality'))return;
-      if(!modal.open&&!waiting&&!$('#qaReason')?.value.trim()){
+      if($('#guidePage').hidden&&!modal.open&&!waiting&&!$('#qaReason')?.value.trim()){
         if(update.version!==j.version||!!update.running!==!!qualityState.running||update.status!==j.status)
           return qualityLoad({job:j.id});
         if(JSON.stringify(update.progress)!==JSON.stringify(j.progress)){
@@ -122,7 +142,11 @@ function qaDiff(before={},after={}){
     if(Object.is(a,b))return;
     if(a&&b&&typeof a==='object'&&typeof b==='object'&&Array.isArray(a)===Array.isArray(b)){
       for(const key of new Set([...Object.keys(a),...Object.keys(b)])){
-        const label=Array.isArray(a)?'第 '+(Number(key)+1)+' 项':
+        const rubric=path[0]===qaFields.points;
+        const pair=rubric&&path.length===3;
+        const label=pair&&(key==='0'||key==='yes')?'得分条件':pair&&(key==='1'||key==='no')?'失分条件':
+          rubric&&path.length===1&&Object.hasOwn(qaDims,key)?qaDims[key]:
+          Array.isArray(a)?'第 '+(Number(key)+1)+' 项':
           key==='value'&&a.op==='count'&&b.op==='count'?'匹配数量':Object.hasOwn(qaFields,key)?qaFields[key]:key;
         compare(Object.hasOwn(a,key)?a[key]:undefined,Object.hasOwn(b,key)?b[key]:undefined,[...path,label]);
       }
@@ -140,7 +164,7 @@ function qaProposal(item){
   const linked=item.linked?.length?'关联轮次　'+item.linked.join('、'):'';
   const caseDiff=qaDiff(item.case_before,item.case_after);
   return `<section class="qaProposal"><div class="apart">
-    <h3>${icon('edit')} 修订预览</h3> ${tag(item.kind==='rewrite'?'A 重新设计':'局部修正','mint')}</div>
+    <h3>${icon('edit')} 修订预览</h3> ${tag(item.kind==='rewrite'?'重新设计':'局部修正','mint')}</div>
     ${qaDiff(item.before,item.after)}${caseDiff?'<h3>同时调整会话条件</h3>'+caseDiff:''}
     ${item.case_basis?'<p class="qaLinks">共享修订依据　'+e(item.case_basis)+'</p>':''}
     ${linked?'<p class="qaLinks">'+e(linked)+'</p>':''}
@@ -194,16 +218,17 @@ function qaPerformance(j){
 }
 function qaSidebar(m){
   const {j,counts,writable}=m;
-  const filters=[['','全部轮次'],['passed','已通过'],['preview','待修正'],['manual','待裁决'],['unseen','待质检'],
-    ['issues','有问题'],['human','需人工判断'],['isolated','当前隔离'],['changed','已修订'],...Object.entries(j.categories||{})];
+  const filters=[...Object.entries(qaLabels(j)).map(([k,v])=>[k==='all'?'':k,v]),
+    ['issues','全部问题'],...(j.mode==='audit'||j.purpose==='holdout'?[]:[['human','需直接裁决'],['linked','等待关联裁决']]),
+    ['isolated','已隔离'],['changed','已修订'],...Object.entries(j.categories||{})];
   const select=qualityFilter;
   return `<aside class="card qaBlock qaSidebar">
-    <div class="apart"><h3>逐题核对 <small id="qaCount"></small></h3>${qaBtn('clear-queue','清除筛选','link small')}</div>
+    <div class="apart"><h3>题目列表 <small id="qaCount" role="status"></small></h3>${qaBtn('clear-queue','清除筛选','link small')}</div>
     ${qaSample?`<div class="qaSampling apart">抽检 ${qaSample.length} 轮${qaBtn('end-sample','退出抽检','link')}</div>`:''}
-    <div class="qaSearch">${icon('search')}<input id="qaQuery" type="search" value="${e(qaQuery)}" placeholder="查题号、原话或问题" aria-label="搜索轮次"></div>
+    <div class="qaSearch">${icon('search')}<input id="qaQuery" type="search" value="${e(qaQuery)}" placeholder="搜索题号、原话、回复或问题" aria-label="搜索轮次"></div>
     <div class="qaPick"><select id="qaFilter" aria-label="筛选轮次">${filters.map(([v,n])=>opt(v,select,n)).join('')}</select>
       <select id="qaScene" aria-label="筛选场景">${opt('',qualityScene,'全部场景')}${opts([...new Set(Object.values(j.scope))],qualityScene)}</select></div>
-    ${counts.preview&&writable&&['reviewed','preview'].includes(j.status)?`<div class="qaSelectArea apart"><label><input type="checkbox" id="qaMarkAll">全选可修项</label>${qaBtn('selected',qaApplyLabel(),'pale small','','',!qaChosen.size)}</div>`:''}
+    ${counts.preview&&writable&&['reviewed','preview'].includes(j.status)?`<div class="qaSelectArea apart"><label><input type="checkbox" id="qaMarkAll">全选当前可选项</label>${qaBtn('selected',qaApplyLabel(),'pale small','','',!qaChosen.size)}</div>`:''}
     <div class="qaKeys"></div>
   </aside>`;
 }
@@ -218,23 +243,23 @@ function qaList(m,keepScroll=false){
     if(qualityFilter==='issues')return risks.length>0;
     if(qualityFilter==='changed')return j.changed.includes(k);
     if(qualityFilter==='isolated')return j.isolated.includes(k);
-    if(qualityFilter==='human')return risks.some(i=>i.decision==='human');
+    if(qualityFilter==='human'||qualityFilter==='linked')return qaDisposition(m,k)===qualityFilter;
     if(Object.hasOwn(j.categories||{},qualityFilter))return risks.some(i=>i.category===qualityFilter)||j.advice?.some(i=>i.key===k&&i.category===qualityFilter);
     return k&&state(k)===qualityFilter;
   });
   if(!keys.includes(qualityKey))qualityKey=keys[0];
-  $('#qaCount').textContent=keys.length+' 项';
+  $('#qaCount').textContent=keys.filter(Boolean).length+' 轮'+(keys.includes('')?' · 含批次问题':'');
   const host=$('.qaKeys'), top=host.scrollTop;
   host.innerHTML=keys.map(k=>{
-    const mode=state(k), row=j.rows[k], checked=qaChosen.has(k);
+    const row=j.rows[k], checked=qaChosen.has(k);
     const eligible=writable&&(m.repairable.has(k)||j.status==='preview'&&candidates[k]);
-    const label=j.isolated.includes(k)?'隔离中':qaLabels[mode];
+
     return `<div class="qaEntry ${k===qualityKey?'current':''}">
       ${eligible?`<input type="checkbox" data-mark="${e(k)}" aria-label="选择 ${e(k)}" ${checked?'checked':''}>`:''}
       <button data-qa="key" data-id="${e(k)}" aria-pressed="${k===qualityKey}">
-        <span class="apart"><b>${e(k||'批次问题')}</b>${tag(label,{preview:'review',passed:'mint',manual:'pending',unseen:'ghost'}[mode])}</span>
-        <span class="qaRowMeta">${e([j.scope[k],row?.task,risksCount(grouped,k)].filter(Boolean).join(' · '))}</span>
+        <span class="apart"><b title="${e(k)}">${e(qaNumber(k))}</b>${qaBadge(m,k)}</span>
         <span class="qaExcerpt">${e(row?.text||grouped.get(k)?.[0]?.reason||'')}</span>
+        <span class="qaRowMeta">${e([row?.task,risksCount(grouped,k)].filter(Boolean).join(' · '))}</span>
       </button></div>`
   }).join('')||'<p class="qaSummary">没有匹配的轮次</p>';
   const cur=host.querySelector('.current');
@@ -243,7 +268,7 @@ function qaList(m,keepScroll=false){
     host.scrollTop=cur.offsetTop-(host.clientHeight-cur.offsetHeight)/2
   }
   qaSyncSelection();
-  $('#qaDetail').innerHTML=qualityKey===undefined?noData(j.turns?'没有匹配项':'等待题稿',j.turns?'试试其他筛选条件。':'题稿就绪后，可在这里逐题核对。','book'):qaDetail(m,qualityKey);
+  $('#qaDetail').innerHTML=qualityKey===undefined?noData(j.turns?'没有匹配的题目':'等待题稿',j.turns?'请修改搜索内容或清除筛选。':'题稿就绪后，可在这里逐题核对。','book',qaBtn('clear-queue','清除筛选','pale')):qaDetail(m,qualityKey,keys);
 }
 function qaSyncSelection(){
   const master=$('#qaMarkAll');
@@ -256,8 +281,27 @@ function qaSyncSelection(){
   apply.textContent=qaApplyLabel();
   apply.disabled=!qaChosen.size;
 }
-function qaDetail(m,k){
-  const {r,j,grouped,candidates,writable}=m;
+function findingView(q,kinds,n){
+  // Keep the evidence itself verbatim. Only tidy punctuation at the join
+  // between the generated claim and the reviewer's explanation.
+  const field=Object.hasOwn(qaFields,q.field)?qaFields[q.field]:q.field;
+  const flags=[q.severity,q.code,field].filter(Boolean).join(' · ');
+  const note=(title,v)=>v?`<dt>${title}</dt><dd>${v}</dd>`:'';
+  const more=[
+    note('适用规则',e(q.contract_note)),
+    note('可能影响',q.impact!==q.reason?e(q.impact):''),
+    note('反例或实际值',q.example?pretty(q.example):''),
+    note('处理建议',e(q.fix))
+  ].join('');
+  const reason=String(q.reason||'').replace(/。{2,}/gu,'。');
+  return `<div class="qaCall finding">
+    <div class="findingHead"><b>${String(n+1).padStart(2,'0')}　${e(kinds[q.category]||'待核实')}</b><small>${e(flags)}</small></div>
+    <p>${e(reason)}</p>
+    ${more?`<details><summary>依据与建议</summary><dl>${more}</dl></details>`:''}
+  </div>`;
+}
+function qaDetail(m,k,keys){
+  const {j,grouped,candidates,writable}=m;
   const row=j.rows[k]||{}, a=j.plans[k]||{}, b=j.review[k]||{}, risks=grouped.get(k)||[],
     candidate=candidates[k], decided=j.decisions[k], kinds=j.categories||{};
   const reviewable=writable&&['reviewed','waiting','isolated','preview'].includes(j.status)&&risks.length>0&&!candidate&&j.mode!=='audit'&&j.purpose!=='holdout';
@@ -272,35 +316,64 @@ function qaDetail(m,k){
   }
   const impact=[...related].filter(x=>x in j.rows);
   const evidence={此前用户原话:history,本轮提供的可见事实:j.visible[k]||[],会话判定依据:j.goals[sid]||{}};
-  const blocked=j.protected?.includes(k)||j.protected?.includes(sid)||j.isolated.includes(k);
+  const locked=j.protected?.includes(k)||j.protected?.includes(sid);
+  const blocked=locked||j.isolated.includes(k);
   const claim=risks.some(q=>q.field==='evidence_plan.claim'&&q.decision==='repair');
   const rebuilt=j.design_history?.find(change=>change.key===k);
   const actions=k&&writable&&blocked?tag('受保护或隔离中','ghost'):k&&writable?[
     qaBtn('flag','反馈问题','line','','note'),qaBtn('edit','手动编辑','line','','edit'),
-    m.repairable.has(k)?qaBtn('revise-one',claim?'请求重建考点说明':'请求修订本题','primary','','edit'):'',
-    candidate&&j.status==='preview'?qaBtn('single','应用本题','primary','','circle'):''
+    m.repairable.has(k)?qaBtn('revise-one',claim?'请求重建考点说明':'申请修订本题','primary','','edit'):'',
+    candidate&&j.status==='preview'?qaBtn('single','应用本题预览','primary','','circle'):''
   ].join(''):'';
-  const options=[['author','采纳出题意见并复核'],['reviewer','采纳质检意见并修正'],['supply','补充依据并复检'],['custom','指定修法'],['isolate','暂时隔离']];
-  if(k&&j.mode==='create'&&!blocked)options.push(['regenerate','按原能力重出']);
-  return `<div class="apart"><div class="qaOver">${e([k||'批次',j.scope[k],row.task,row.difficulty?row.difficulty+'难度':null].filter(Boolean).join('　/　'))}</div>
-    <div class="actions">${actions}</div></div>
-    <h2>${e(row.text||(k===''?'查看批次问题':'当前筛选没有对应题目'))}</h2>
+  const options=[['author','采纳出题意见并复核'],['supply','补充依据并复检']];
+  if(!locked&&k)options.push(['reviewer','采纳质检意见并修正'],['custom','指定修改方式']);
+  options.push(['isolate','暂时隔离']);
+  if(k&&j.mode==='create'&&!locked)options.push(['regenerate','按原能力重出']);
+  const idx=keys.indexOf(k);
+  const kind=qaDisposition(m,k);
+  const advice=(j.advice||[]).filter(q=>q.key===k);
+  const earlier=history.length?`<details class="qaEarlier"><summary>前文 · ${history.length} 轮</summary>
+    ${history.map((t,i)=>`<div><b>第 ${i+1} 轮</b><span>${e(t)}</span></div>`).join('')}</details>`:'';
+  const nextStep=kind==='linked'?'本轮与其他问题有关。请先查看需要直接裁决的轮次。':
+    kind==='isolated'?'本轮已隔离。解除隔离并通过复检后，才能正式导出整批题目。':
+    kind==='human'&&writable?'请核对下列问题，在「人工裁决」中填写依据并选择处理方式。':
+    kind==='preview'&&writable?(candidate?'核对下方的修改前后差异，确认后再应用。':'本轮可申请修订。申请后请核对预览，确认后才会改动题稿。'):'';
+  const step=(direction,label,move)=>`<button class="pagerArrow" data-qa="key" data-id="${e(keys[idx+move])}"
+    aria-label="${label}" title="${label}" ${idx+move<0||idx+move>=keys.length?'disabled':''}>${icon(direction)}</button>`;
+  return `<div class="apart qaItemHead">
+    <div class="qaIdentity"><span class="qaOver">${e(k||'批次问题')}</span>${k?qaBadge(m,k):''}
+      <small>${e([j.scope[k],row.task,row.difficulty?row.difficulty+'难度':''].filter(Boolean).join(' / '))}</small></div>
+    <div class="qaPager">${step('left','上一题',-1)}<span>${idx+1} / ${keys.length}</span>${step('right','下一题',1)}</div>
+  </div>
+  ${earlier}
+  <div class="qaDialogue">
+    ${k?'<span>用户原话</span>':''}
+    <h2>${e(row.text||(k===''?'整批问题':'当前筛选没有对应题目'))}</h2>
     ${row.reply?`<div class="qaReply"><b>参考回复</b><div>${e(row.reply)}</div></div>`:''}
-    ${[...risks,...(j.advice||[]).filter(q=>q.key===k)].map(q=>`<div class="qaCall"><strong>${e([kinds[q.category]||'问题',q.severity,q.code,Object.hasOwn(qaFields,q.field)?qaFields[q.field]:q.field].filter(Boolean).join(' · '))}</strong><p>${e(q.reason)}</p>${q.contract_note?'<p>'+e(q.contract_note)+'</p>':''}${q.impact&&q.impact!==q.reason?('影响　'+e(q.impact)+'<br>'):''}${q.example?'反例或实值　'+pretty(q.example)+'<br>':''}${q.fix?'建议　'+e(q.fix):''}</div>`).join('')}
+  </div>
+  <div class="apart qaReviewHead">
+    <h3>${risks.length?'质检发现 <span>'+risks.length+' 项</span>':kind==='passed'?'本轮已通过质检':'核验结果'}</h3>
+    ${actions?'<div class="actions">'+actions+'</div>':''}
+  </div>
+  ${nextStep?`<p class="qaNext">${e(nextStep)}</p>`:''}
+  ${kind==='unseen'&&!risks.length?'<p class="qaNext">本轮尚未完成独立质检。</p>':''}
+  ${kind==='linked'?'<div class="actions qaBlocking">'+j.rulingLinks[k].map(id=>qaBtn('related',qaNumber(id),'line small',id,'arrow')).join('')+'</div>':''}
+  ${risks.map((q,i)=>findingView(q,kinds,i)).join('')}
+  ${advice.length?`<details class="qaAdvice"><summary>补充建议（${advice.length}）</summary>${advice.map((q,i)=>findingView(q,kinds,i)).join('')}</details>`:''}
     ${candidate?qaProposal(candidate):''}
     ${rebuilt?`<section class="qaHint"><strong>考点说明 · ${rebuilt.status==='approved'?'独立复核通过':'保留原说明，待人工处理'}</strong>
       <p>原说明　${e(rebuilt.before)}</p>${rebuilt.after?`<p>重建说明　${e(rebuilt.after)}</p>`:''}
       <p>${e(rebuilt.reason)}</p>关联核验　${e(rebuilt.affected.join('、'))}</section>`:''}
     ${k?rowRubric(row):''}
     ${k?qaInfo('可见上下文与会话目标',evidence):''}
-    ${impact.length?'<div class="qaLinks">同会话及直接关联轮次</div><div class="actions">'+impact.map(x=>qaBtn('related',x,'line',x)).join('')+'</div>':''}
-    <div class="qaPair"><div><h3>A　出题依据</h3>${e(a.claim||row.review||'暂无设计')}<p>${e(a.evidence)}</p>${e(a.alternative)}</div>
-    <div><h3>B　质检依据</h3>${e(j.blind[k]?.value?.expect||'尚未封存')}<p>${e(b.counterexample)}</p>${e(b.fair)}<p>${e(b.basis)}</p></div></div>
-    ${decided?`<div class="qaCall">已记录　${e(decided.reason)} · 仅本次</div>`:''}
+    ${impact.length?'<div class="qaLinks">同一会话与关联轮次</div><div class="actions qaLinked">'+impact.map(x=>qaBtn('related',x,'line',x)).join('')+'</div>':''}
+    <div class="qaPair qaReasoning"><div><h3>出题依据</h3>${e(a.claim||row.review||'暂无设计')}<p>${e(a.evidence)}</p>${e(a.alternative)}</div>
+    <div><h3>独立质检依据</h3>${e(j.blind[k]?.value?.expect||'暂无盲审结论')}<p>${e(b.counterexample)}</p>${e(b.fair)}<p>${e(b.basis)}</p></div></div>
+    ${decided?`<div class="qaHint"><b>已记录的裁决依据</b><p>${e(decided.reason)}</p></div>`:''}
     ${reviewable?`<section class="qaDecide"><h3>人工裁决</h3><label for="qaReason">裁决依据与适用范围</label>
     <textarea id="qaReason" maxlength="1500" rows="3" placeholder="说明适用的原话、业务条件及应保留的合法例外"></textarea>
     <div class="actions">${options.map(([v,n])=>qaBtn('decide',n,'line',v)).join('')}</div>
-    <small>决定仅对当前版本生效。保存后仍须复检，不能跳过明确错误或改写受保护内容。</small></section>`:''}
+    <small>裁决只对当前版本有效。保存后仍需复检。隔离会保留问题并暂停整批正式导出。</small></section>`:''}
 ${j.briefs?.[k]||j.request?qaInfo('原始建集要求与分组目标',j.briefs?.[k]||j.request):''}
     ${a.claim?qaInfo(j.mode==='create'?'当前考点和证据':'本轮能力与证据',a):''}
     ${b.alignment?'<p class="qaHint"><b>需求对照 · '+(b.alignment.met?'符合':'待处理')+'</b>　'+e(b.alignment.basis)+'</p>':''}
@@ -313,7 +386,7 @@ ${j.briefs?.[k]||j.request?qaInfo('原始建集要求与分组目标',j.briefs?.
     ${b.observations?'<details><summary>逐条证据与重复归责检查</summary>'+Object.entries(b.observations).map(([id,o])=>
         '<div class="qaHint"><b>'+e(id)+' · '+(o.observable?'可观察':o.missing?'待补材料':'不可独立判断')+'</b>　'+e(o.source)+(o.duplicate_of?'　与 '+e(o.duplicate_of)+' 重复':'')+'</div>').join('')+'</details>':''}
     ${risks.some(v=>v.corroboration)?qaInfo('同一问题的其他发现依据',risks.flatMap(v=>v.corroboration||[])):''}
-    ${qaInfo('完整题稿与判据',row)}${qaInfo('独立初审与反例',j.blind[k])}${qaInfo('条件变换',j.probes[k])}`
+    ${qaInfo('完整题稿与判据',row)}${qaInfo('独立初审与反例',j.blind[k])}${qaInfo('变更条件后的核验记录',j.probes[k])}`
 }
 function qaModal(title,body,action,payload,label){
   qaDialog={job:qualityState.current.id,revision:qualityState.current.version,action,payload};
@@ -333,9 +406,9 @@ function qaRevise(keys){
   keys=[...selected];
   const lines=keys.map(k=>`<li>${e(k)}　${e(j.rows[k].text)}</li>`).join('');
   const claim=j.issues.some(q=>keys.includes(q.key)&&q.field==='evidence_plan.claim'&&q.decision==='repair');
-  const note=claim?'<p>当考点说明与题面和证据明确冲突时，A 可重写一次说明。B 独立核验关联轮次，通过后直接更新说明并保留原题，未通过转人工。</p>':'';
-  qaModal('请求修订或重建考点说明',`<p>仅请求处理以下 ${keys.length} 轮。需要语义判断时会调用模型。首审报告保留原样，题稿改动须经确认后才会应用。</p>${extra?hint('本次包含 '+extra+' 轮关联题，须一起核验。请核对完整列表后再确认。'):''}${note}<ol>${lines}</ol>`,
-    'confirm-revise',{keys},'确认请求修订')
+  const note=claim?'<p>当考点说明与题面和证据明确冲突时，出题模型可重写一次说明。质检模型独立核验关联轮次，通过后直接更新说明并保留原题，未通过转人工。</p>':'';
+  qaModal('核对申请修订的范围',`<p>仅请求处理以下 ${keys.length} 轮。需要语义判断时会调用模型。首审报告保留原样，题稿改动须经确认后才会应用。</p>${extra?hint('本次包含 '+extra+' 轮关联题，须一起核验。请核对完整列表后再确认。'):''}${note}<ol>${lines}</ol>`,
+    'confirm-revise',{keys},'确认申请修订')
 }
 function qaConfirm(keys){
   const j=qualityState.current;
@@ -351,7 +424,7 @@ function qaConfirm(keys){
 function qaSampleDialog(m){
   const keys=m.rows.filter(k=>m.state(k)==='passed');
   if(!keys.length)return;
-  qaModal('自主抽检',
+  qaModal('抽检已通过的轮次',
     `<p>从已自动质检通过的轮次中随机抽取，可按场景缩小范围。保留原题号与关联内容，查看不会改变题稿或导出状态。</p>
     <div class="qaPair qaInputs"><label>场景<select id="qaSampleScene">${opt('','','全部场景')}${opts([...new Set(keys.map(k=>m.j.scope[k]))],'')}</select></label>
     <label>抽检轮数<input type="number" min="1" max="${keys.length}" id="qaSize" value="${Math.min(10,keys.length)}"></label></div>
@@ -381,7 +454,7 @@ function qaEdit(j,k){
   }).join('')).join('');
   const more=['tool_policy','branches','basis','rules','tool_semantics','tool_score_groups','normal','evidence','sources'].filter(n=>Object.hasOwn(t,n));
   qaModal('手动编辑 · '+k,`<div class="qaInputs">
-    ${hint('当前编辑原稿。保存后，旧建议需要重新核验。请保留考点、关联引用与授权边界。')}
+    ${hint('修改的是当前工作版本。保存后需重新核验，已生成的首审包保持不变。请保留考点、引用关系和授权范围。')}
     ${j.columns?.length?hint('本批仅允许修改主表 '+e([...j.columns].join('、'))+' 列。其余列及配套规则只读。'):''}
     ${j.candidates?.[k]?'<details><summary>查看本题修订建议</summary>'+qaProposal(j.candidates[k])+'</details>':''}
     ${textarea('用户原话'+(j.mode!=='create'?'（已有题面只读）':''),'qaText',t.text,3,j.mode!=='create'||locked('F'))}
@@ -496,6 +569,10 @@ async function qaAction(el) {
       batchView='issues';qaBrowseAll();qualityKey=id;qualityRender();return;
     case 'key':
       qualityKey=id;qaList(qaModel(),true);
+      if(el.classList.contains('pagerArrow')){
+        const next=$('.qaPager button[aria-label="'+el.getAttribute('aria-label')+'"]');
+        (next?.disabled?$('.qaPager button:enabled'):next)?.focus({preventScroll:true});
+      }
       if(innerWidth<=800 || $('#qaDetail').getBoundingClientRect().top<0)$('#qaDetail').scrollIntoView({block:'start'});
       return;
     case 'sample': return qaSampleDialog(qaModel());
@@ -551,7 +628,7 @@ const risksCount=(groups,key)=>groups.get(key)?.length?groups.get(key).length+' 
 const subheading=(title,sub='')=>`<div class="bxTitle"><h2>${e(title)}</h2>${sub?`<p>${e(sub)}</p>`:''}</div>`;
 const timeLabel=s=>Number.isFinite(s)?(s>=60?Math.floor(s/60)+' 分 '+Math.floor(s%60)+' 秒':s.toFixed(1)+' 秒'):'未记录';
 const groupTitle=j=>({production:'生产批次',demo:'演示批次',development:'开发验证',holdout:'独立验收'}[j.purpose]||'双模型批次');
-const stateTag=(m,k)=>tag(m.j.isolated.includes(k)?'隔离中':qaLabels[m.state(k)],{preview:'review',passed:'mint',manual:'pending',unseen:'ghost'}[m.state(k)]);
+
 function batchAction(action,id,el){
   if(action==='view'&&Object.hasOwn(batchTabs,id))batchView=id;
   if(action==='clear-queue'){qaBrowseAll();qualityKey=undefined}
@@ -580,14 +657,13 @@ function batchAction(action,id,el){
 }
 
 function qaMetrics(m){
-  const {counts}=m;
+  const {counts,j}=m;
   if(!counts.all)return '';
-  return `<div class="qaMetrics card">${Object.entries(qaLabels).map(([key,label])=>{
-    const sym={all:'layer',passed:'circle',preview:'edit',manual:'user',unseen:'clock'}[key];
+  return `<div class="qaMetrics card" role="group" aria-label="按质检状态筛选">${Object.entries(qaLabels(j)).map(([key,label])=>{
     const current=qualityFilter===(key==='all'?'':key)&&!qaSample;
+    const rate=key==='passed'?`<span class="qaRate">${Math.round(counts.passed/counts.all*100)}%</span>`:'';
     return `<button class="qaMetric qaMetric-${key}" data-qa="count" data-id="${key}" aria-pressed="${current}">
-      <span class="bxIcon">${icon(sym)}</span><span class="bxValue"><small>${label}</small><strong>${counts[key]}</strong></span>
-      ${key==='all'?`<span class="bxMiniRing" style="--pass:${counts.passed/counts.all*100}%" title="已通过轮次占比">${Math.round(counts.passed/counts.all*100)}%</span>`:''}</button>`;
+      <small>${label}</small><strong>${counts[key]}</strong>${rate}</button>`;
   }).join('')}</div>`;
 }
 
@@ -601,8 +677,8 @@ function qaHeader(m){
   const native=r.native&&j.provider!=='custom';
   const tools=[];
   if(reviewing&&counts.all){
-    tools.push(qaBtn('sample','自主抽检','line','','search',!counts.passed));
-    if(writable&&repairable.size)tools.push(qaBtn('revise-all','请求全部修订（'+repairable.size+'）','line','','edit'));
+    tools.push(qaBtn('sample','抽检已通过','line','','search',!counts.passed));
+    if(writable&&repairable.size)tools.push(qaBtn('revise-all','申请全部可修订项（'+repairable.size+'）','line','','edit'));
     if(writable&&available.length&&j.status==='preview')tools.push(qaBtn('all','应用全部预览（'+available.length+'）','primary','','circle'));
   }
   if(!exporting&&(reviewing||batchView==='library')){
@@ -612,24 +688,31 @@ function qaHeader(m){
       if(j.platformReady&&j.exportable)tools.push(qaBtn('download','导出平台包','line','formal','box',r.running));
     }
   }
-  if(canRun&&native)tools.push(qaBtn('resume','继续原生任务','primary','','refresh'));
-  const meta=[groupTitle(j),r.viewOnly?'只读查看':'','版本 '+j.version,j.target?'目标 '+j.target+' 轮':'',j.summary?.sessions?j.summary.sessions+' 个会话':'',
-    initial&&j.performance?.ready?'首审 '+timeLabel(j.performance.elapsed_s):''].filter(Boolean);
+  if(canRun&&native)tools.push(qaBtn('resume','继续运行','primary','','refresh'));
+  const meta=[groupTitle(j),r.viewOnly?'只读窗口':'','版本 '+j.version,j.summary?.sessions?j.summary.sessions+' 个会话':'',
+    j.target&&j.turns!==j.target?'目标 '+j.target+' 轮':j.turns?j.turns+' 轮':'',
+    initial&&j.performance?.ready?'首审用时 '+timeLabel(j.performance.elapsed_s):''].filter(Boolean);
   return `<section class="qaTop">
     <div class="bxHead">
       <div class="bxName">
-        <div class="actions"><h1>${e(j.title)}</h1>${tag(status,j.status==='passed'?'mint':rejected?'error':r.running?'info':'review')}</div>
+        <div class="actions"><h1>${e(j.title)}</h1>${tag(status,j.status==='passed'?'mint':rejected?'error':r.running?'info':'ghost')}</div>
         <div class="bxMeta">${meta.map(x=>`<span>${e(x)}</span>`).join('')}</div>
       </div>
-      <div class="actions bxJob"><small id="qaSync" role="status"></small>
-      <select aria-label="切换批次" id="qaJob">${r.jobs.map(x=>opt(x.id,j.id,x.title+' · '+x.id.slice(0,6))).join('')}</select>
-      ${qaBtn('refresh','刷新','line','','refresh')}</div>
+      <div class="bxControls">
+        <div class="actions bxJob">
+          <small id="qaSync" role="status"></small>
+          <label class="qaSwitchJob">${icon('layer')} 切换批次 ${icon('right')}
+            <select aria-label="切换批次" id="qaJob">${r.jobs.map(x=>opt(x.id,j.id,x.title+' · '+x.id.slice(0,6))).join('')}</select>
+          </label>
+          ${qaBtn('refresh','刷新','line','','refresh')}
+        </div>
+        ${tools.length?'<div class="actions bxActionRow">'+tools.join('')+'</div>':''}
+      </div>
     </div>
-    <div class="bxActionRow"><div class="bxModels">${icon('layer')}<span>出题</span> ${e(j.models[0])}<i></i><span>质检</span> ${e(j.models[1])}</div><div class="actions">${tools.join('')}</div></div>
     <div id="qaProgress" role="status">${qaProgress(j)}</div>
     ${batchView!=='history'&&r.running?`<div id="qaPerformance">${qaPerformance(j)}</div>`:''}
-    ${j.protocolCurrent===false?`<div class="bxReadOnly">${icon('history')} 旧版批次仅供查看。请在原版本中处理需要复检的内容。</div>`:''}
-    ${canRun&&!native?hint(j.provider==='custom'?'请在原外接模型工作包中继续处理。':'当前窗口未启用原生执行，可在同一项目中恢复任务。'):''}
+    ${j.protocolCurrent===false?`<div class="bxReadOnly">${icon('history')} 此批次由旧版程序创建。当前窗口可查看和下载，修改与复检请使用原版本。</div>`:''}
+    ${canRun&&!native?hint(j.provider==='custom'?'请在原外接模型工作包中继续处理。':'此窗口不能运行模型。请从原项目恢复任务。'):''}
     ${j.error&&!rejected?`<p class="qaCall">${e(j.error)}</p>`:''}
     ${m.grouped.has('')&&reviewing?`<div class="qaCall">整批存在待处理问题。${qaBtn('related','查看批次问题','link')}</div>`:''}
   </section>`;
@@ -674,12 +757,11 @@ function returnTimeline(j){
     </div>`).join('')}</div>`;
 }
 function rowRubric(row){
-  const dim={reply:'回复质量',tools:'工具使用',context_memory:'上下文记忆',intent:'意图理解',safety:'安全性'};
   const rows=[];
   for(const [k,points] of Object.entries(row.points||{})){
     if(!Array.isArray(points))continue;
     for(const v of points){
-      rows.push([e(dim[k]||k),e(v?.yes??v?.[0]??'—'),e(v?.no??v?.[1]??'—')]);
+      rows.push([e(qaDims[k]||k),e(v?.yes??v?.[0]??'—'),e(v?.no??v?.[1]??'—')]);
     }
   }
   return rows.length?`<details><summary>评分判据（${rows.length}）</summary>${table(['维度','得分条件','失分条件'],rows)}</details>`:'';
@@ -708,7 +790,7 @@ function batchLibrary(m){
       ${filter('scene','全部场景',Object.values(scope))}
       ${filter('task','全部任务',keys.map(k=>rows[k].task))}
       ${filter('tier','全部难度',keys.map(k=>rows[k].difficulty))}
-      <select data-book="status" aria-label="全部状态">${opt('',bookFilter.status,'全部状态')}${Object.entries(qaLabels).filter(([key])=>key!=='all').map(([key,value])=>opt(key,bookFilter.status,value)).join('')}</select>
+      <select data-book="status" aria-label="全部状态">${opt('',bookFilter.status,'全部状态')}${Object.entries(qaLabels(m.j)).filter(([key])=>key!=='all').map(([key,value])=>opt(key,bookFilter.status,value)).join('')}</select>
       ${qaBtn('clear-book','重置','link','','refresh')}
     </div>
     <div class="bxApplied">${['session','tool','signal'].filter(k=>bookFilter[k]).map(k=>tag('已筛选 · '+bookFilter[k],'mint')).join('')}</div>
@@ -750,7 +832,7 @@ function drawBook(m){
     const row=rows[k];
     const origin=m.j.partialNumbering?.[k];
     const number=qaBtn('open-row',k,'link',k)+(origin?'<small>第 '+e(origin.group)+' 组 · '+e(origin.local)+'</small>':'');
-    return [number,`${e(scope[k])}<small>${e(row.task)}</small>`,tag(row.difficulty,'ghost'),e(row.text),e(row.reply),partial?tag('未合并','ghost'):stateTag(m,k)];
+    return [number,`${e(scope[k])}<small>${e(row.task)}</small>`,tag(row.difficulty,'ghost'),e(row.text),e(row.reply),partial?tag('未合并','ghost'):qaBadge(m,k)];
   }),'bxRows'):noData('没有匹配的轮次','更换筛选条件，或重置后查看全部题目。','search',qaBtn('clear-book','清除筛选','pale'));
   $('#bookPager').innerHTML=pages>1?`<small>第 ${f.page+1} / ${pages} 页</small><div class="actions">${qaBtn('book-page','上一页','line',f.page-1,'left',!f.page)}${qaBtn('book-page','下一页','line',f.page+1,'right',f.page>=pages-1)}</div>`:'';
 }
@@ -790,7 +872,7 @@ function analysisPage(m){
   const section=batchRows(j), c=section.analytics||j.analytics||{}, n=Number(c.turns||0);
   if(!n)return blankBatch(j,'覆盖统计');
   const meta=`<div class="apart bxSection">${subheading('覆盖分析',`${partial?'已保存分组':'当前题稿'} · ${c.sessions} 个会话 · ${n} 轮${partial?'，合并后重新统计':''}`)}
-    ${sectionSwitch('analysis',analysisMode,{coverage:'场景与难度',tools:'工具与记忆',feel:'表达肤感'})}</div>`;
+    ${sectionSwitch('analysis',analysisMode,{coverage:'场景与难度',tools:'工具与记忆',feel:'表达检查'})}</div>`;
   if(analysisMode==='feel'){
     const {questions,answers,signals}=expressionSignals(rows);
     return meta+`<section class="card qaBlock">
@@ -834,7 +916,7 @@ function analysisPage(m){
     ${donut}
     <section class="card qaBlock bxFull">${subheading('场景与任务明细','计划按整批配额展示，未指定时显示为横线。')}
     ${table(['一级场景','计划轮数','当前轮数','二级任务与轮数'],tasks)}</section>
-    ${distribution('评测维度',c.dimensions||{},null,n,'同一轮可以涉及多个维度')}
+    ${distribution('评测维度',c.dimensions||{},null,n,'一轮可涉及多个维度，占比之和可能超过 100%。')}
     ${distribution('会话长度',lengths,null,c.sessions,'按会话统计')}
     </div>`;
 }
@@ -853,12 +935,14 @@ function historyPage(m){
   }
   const when=h=>Number.isFinite(h.time)?new Date(h.time*1000).toLocaleString('zh-CN',{hour12:false}):'';
   if(historyMode==='timeline'){
-    const p=j.performance||{}, phases={draft_ready:'首份合格组稿',blind_ready:'首个分组盲审完成',authored:'全部组稿通过校验',draft:'原稿合并',
+    const p=j.performance||{}, phases={draft_ready:'首份题稿通过校验',blind_ready:'首个分组盲审完成',authored:'全部题稿通过校验',draft:'原稿合并',
       sealed:'整批盲审封存',qa:'全批质检',report:'首审包可下载',probe:j.first_check?.stage==='blind'?'首组盲审封存':'首组核验汇入'};
     return header+`<section class="card qaBlock">${subheading('运行概览',j.id+' · 流程版本 '+j.protocol.slice(0,12))}
+      <div class="bxModels"><span>出题模型</span> ${e(j.models[0])}<i></i><span>质检模型</span> ${e(j.models[1])}</div>
       <div id="qaPerformance">${qaPerformance(j)}</div>
+      <p class="muted">以下时间均从创建批次开始计算，各阶段可能并行，不能直接相加。</p>
       <div class="bxFacts">${Object.entries(p.milestones||{}).map(([key,v])=>`<div>${e(phases[key]||key)}<b>${timeLabel(v)}</b></div>`).join('')}</div>
-      ${p.resubmissions?.length?table(['分组','交稿次数','距上一稿返回'],p.resubmissions.map(x=>['第 '+e(x.group)+' 组','第 '+e(x.attempt)+' 次',x.gap_s==null?'未知':e(x.gap_s)+' 秒'])):''}
+      ${p.resubmissions?.length?table(['分组','交稿次数','上次交稿后等待时间'],p.resubmissions.map(x=>['第 '+e(x.group)+' 组','第 '+e(x.attempt)+' 次',x.gap_s==null?'未知':e(x.gap_s)+' 秒'])):''}
       ${j.author_returns?.length?returnTimeline(j):''}
       ${j.blind_groups_done?.length?qaInfo('按组完成的盲审',{'分组':j.blind_groups_done,'已盲审轮次':j.blind_group_turns}):''}
       ${j.first_check?qaInfo('首组独立核验记录',j.first_check):''}
@@ -892,13 +976,13 @@ function exportPage(m){
   const {r,j}=m;
   const initial=j.initial_report, available=!!j.exportable&&!r.running;
   const reason=r.running?'当前任务正在运行，请等待本次检查完成。':j.protocolCurrent===false?'请使用创建该批次的版本继续处理。':
-    j.mode==='audit'?'当前为只读核验，不能正式导出。':j.purpose!=='production'?'仅生产批次可以正式交付。':
+    j.mode==='audit'?'只读审校仅提供核验结果，不能正式导出。':j.purpose!=='production'?groupTitle(j)+'仅供核对。请使用通过质检的生产批次正式导出。':
     j.provider!=='native'?'外接模型结果仅供核验。':j.issues.length?'尚有 '+j.issues.length+' 项问题待处理。':
     j.status==='author_rejected'?'出题已退回，尚无完整原稿。':!available?'当前版本仍需完整质检、回执及规则核对。':'';
   const packs=[
-    ['initial','file','首审原稿与报告','保留首次审核时的原稿、16 列主表、逐题依据、反例和修正建议。',initial?'首次审核 · 版本 '+initial.version+' · '+initial.checked+' 轮':'默认新建批次完成首审后可下载。','下载首审包',initial&&!r.running],
+    ['initial','file','首审原稿与报告','只读保存首次质检的题稿、主表与逐轮报告。包含当时的待办，后续修改不会覆盖原稿。',r.running?'请等待本次检查结束后再下载。':initial?'首次审核 · 版本 '+initial.version+' · '+initial.checked+' 轮':(j.mode!=='create'?'仅新建评测集时生成首审包。':!j.report_first?'本批次未启用独立首审包。':'整批完成首次质检后即可下载。'),'下载首审包',initial&&!r.running],
     ['work','book','正式评测集','包含当前通过质检的主表、建集稿与核验报告，可用于后续复核。',reason||'当前版本已通过整批质检。','导出评测集',available],
-    ['formal','box','平台导入包','按平台契约预检、分包和回读。只将包内 platform 目录中的 JSON 导入平台。',!j.platformReady?'需要匹配版本的平台离线校验环境。':reason||'导出时会执行离线预检。','导出平台包',available&&j.platformReady]
+    ['formal','box','平台导入包','先验证文件能否导入平台，再核对导入结果。只需导入 platform 目录下的 JSON 文件。',!j.platformReady?'需要匹配版本的平台离线校验环境。':reason||'导出时会执行离线预检。','导出平台包',available&&j.platformReady]
   ];
   const examined=!!m.rows.length&&m.rows.every(k=>j.blind[k]&&j.review[k]);
   const passed=j.status==='passed'&&!j.issues.length;
@@ -935,3 +1019,92 @@ function qualityRender(){
   if($('#qaDetail'))qaList(m);
   if($('#bookTable'))drawBook(m);
 }
+
+// The tutorial is a separate local page. Keep the working DOM, draft inputs,
+// filters and scroll position intact while reading it. Never run a job here.
+function installGuide() {
+  const root=$('#guidePage'), link=$('#guideLink'), back=$('#guideReturn');
+  const pages=[...root.querySelectorAll('article')];
+  const menu=$('#guideMenu'), select=$('#guideSelect');
+  const prev=$('#guidePrev'), next=$('#guideNext'), originalTitle=document.title;
+  let position=0, savedY=0, priorFocus, sourceHash='';
+  const path=i=>'#guide/'+pages[i].id;
+  pages.forEach((page,i)=>{
+    const title=page.querySelector('h2').textContent;
+    const item=document.createElement('button');
+    item.innerHTML='<span>'+String(i+1).padStart(2,'0')+'</span>'+e(title);
+    item.addEventListener('click',()=>turn(i));
+    menu.append(item);
+    select.add(new Option((i+1)+'　'+title,String(i)));
+    page.querySelector('h2').tabIndex=-1;
+  });
+  function show(i,focus=true){
+    if(root.hidden){
+      savedY=window.scrollY;
+      priorFocus=document.activeElement;
+      document.body.classList.add('guiding');
+      $('#app').hidden=true;
+      root.hidden=false;
+    }
+    position=i;
+    pages.forEach((page,n)=>{
+      page.hidden=n!==i;
+      if(n===i)menu.children[n].setAttribute('aria-current','page');
+      else menu.children[n].removeAttribute('aria-current');
+    });
+    select.value=String(i);
+    prev.disabled=i===0;
+    next.textContent=i+1===pages.length?'返回工作台':'下一页';
+    $('#guidePageNumber').textContent='第 '+(i+1)+' 页，共 '+pages.length+' 页';
+    $('#guideIndex').textContent='使用教程　/　'+String(i+1).padStart(2,'0');
+    const heading=pages[i].querySelector('h2');
+    document.title=heading.textContent+' · 使用教程 · 布米';
+    if(focus)heading.focus({preventScroll:true});
+    window.scrollTo(0,0);
+  }
+  function turn(i,focus=true){
+    if(i<0||i>=pages.length)return;
+    history.replaceState(history.state,'',path(i));
+    show(i,focus);
+  }
+  function close(){
+    if(root.hidden)return;
+    if(location.hash.startsWith('#guide/')){
+      const url=new URL(location.href);
+      url.hash=sourceHash;
+      history.replaceState(history.state,'',url);
+    }
+    root.hidden=true;
+    $('#app').hidden=false;
+    document.body.classList.remove('guiding');
+    document.title=originalTitle;
+    (priorFocus?.isConnected&&priorFocus!==document.body?priorFocus:link).focus({preventScroll:true});
+    window.scrollTo(0,savedY);
+  }
+  function route(){
+    const i=pages.findIndex((page,n)=>path(n)===location.hash);
+    if(i>=0)show(i);
+    else close();
+  }
+  link.addEventListener('click',()=>{
+    if(modal.open||waiting)return;
+    sourceHash=location.hash;
+    history.pushState(null,'',path(0));
+    show(0);
+  });
+  back.addEventListener('click',close);
+  prev.addEventListener('click',()=>turn(position-1));
+  next.addEventListener('click',()=>position===pages.length-1?close():turn(position+1));
+  select.addEventListener('change',()=>turn(Number(select.value),false));
+  document.addEventListener('keydown',event=>{
+    if(root.hidden||event.altKey||event.ctrlKey||event.metaKey||(event.target===select&&event.key!=='Escape'))return;
+    if(event.key==='Escape')close();
+    else if(event.key==='ArrowRight')turn(position+1);
+    else if(event.key==='ArrowLeft')turn(position-1);
+    else return;
+    event.preventDefault();
+  });
+  window.addEventListener('hashchange',route);
+  route();
+}
+installGuide();

@@ -79,19 +79,24 @@ def test_browser(out):
                 if out:
                     page.screenshot(path=str(out/(name+'.png')),full_page=True)
                 page.locator('#qaReason').fill('已确认只允许查询完整且唯一时修改，其他情况先澄清。')
+                page.locator('#guideLink').click()
+                page.locator('#guideNext').click()
+                page.locator('#guidePrev').click()
+                page.locator('#guideReturn').click()
+                assert page.locator('#qaReason').input_value()=='已确认只允许查询完整且唯一时修改，其他情况先澄清。'
             desk.locator('[data-id="isolate"]').click()
-            desk.get_by_text('已隔离',exact=True).wait_for()
+            desk.locator('.bxName').get_by_text('已隔离',exact=True).wait_for()
             mobile.locator('[data-id="supply"]').click()
             mobile.locator('#toast').filter(has_text='版本').wait_for(state='attached')
             assert st.get(k)['status']=='isolated'
             desk.locator('#qaReason').fill('工具约定本题成功查询返回完整列表。失败或缺失时不能据此修改。')
             desk.locator('[data-id="supply"]').click()
-            desk.get_by_text('待原生任务',exact=True).wait_for()
+            desk.get_by_text('等待运行',exact=True).wait_for()
             assert st.get(k)['status']=='pending'
             srv.shutdown();srv.server_close()
             srv=server()
             page=opened(1400)
-            page.get_by_text('待原生任务',exact=True).wait_for()
+            page.get_by_text('等待运行',exact=True).wait_for()
             state=Engine(Store(root,'demo'),p).run(k)
             assert state['status']=='passed'
             page.locator('[data-qa="refresh"]').click()

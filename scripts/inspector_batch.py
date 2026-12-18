@@ -23,6 +23,29 @@ def _linked(doc, eligible):
     return result
 
 
+def _ruling_links(state):
+    """Read-only navigation to human findings in the same dependency component."""
+    if (state.get('status') not in ('reviewed', 'waiting', 'preview', 'isolated')
+            or state.get('mode') == 'audit' or state.get('purpose') == 'holdout'):
+        return {}
+    issues = state.get('issues', [])
+    direct = {i['key'] for i in issues if i.get('decision') == 'human'}
+    if not direct:
+        return {}
+    pending = {i['key'] for i in issues if i.get('decision') == 'repair'} - direct
+    pending -= set(state.get('candidates', {})) | set(state.get('isolated', []))
+    if state['status'] == 'reviewed':
+        pending -= set(state.get('eligible', []))
+    if '' in direct:
+        return {key: [''] for key in sorted(pending) if key}
+    result = {}
+    for group in _linked(state.get('doc'), direct | pending):
+        related = [key for key in group if key in direct]
+        if related:
+            result.update({key: related for key in group if key in pending})
+    return result
+
+
 def batch_view(state):
     """Project completed groups without promoting a partial draft to a checked document."""
     doc = state.get('doc')
@@ -102,5 +125,6 @@ def batch_view(state):
                 savedGroups=len(parts) if doc else len(saved), partial=bool(preview),
                 partialRows=preview, partialNumbering=origins, partialError=partial_error, separateGroups=separate,
                 partialScope={k:PARENT.get(v.get('task'),'未定场景') for k,v in preview.items()},
-                revisions=revisions, revisionGroups=_linked(doc, state.get('eligible', []))
+                revisions=revisions, rulingLinks=_ruling_links(state),
+                revisionGroups=_linked(doc, state.get('eligible', []))
                 if state['status']=='reviewed' else [])

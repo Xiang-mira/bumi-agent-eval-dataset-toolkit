@@ -76,6 +76,35 @@ def test_views(out,channel):
                 page.goto(service.origin+'/?job='+audit)
                 page.locator('#qaQuery').wait_for()
                 assert page.locator('.qaEntry').count()==8
+                # Navigating the guide must not discard a filter or the active turn.
+                initial_text = page.locator('#qaDetail h2').inner_text()
+                page.get_by_role('button', name='下一题', exact=True).click()
+                assert page.locator('#qaDetail h2').inner_text()!=initial_text
+                page.get_by_role('button', name='上一题', exact=True).click()
+                assert page.locator('#qaDetail h2').inner_text()==initial_text
+                page.locator('#qaQuery').fill('借书证')
+                selected = page.locator('#qaDetail .qaOver').inner_text()
+                page.locator('#guideLink').click()
+                assert not page.locator('#app').is_visible()
+                assert page.locator('#guidePrev').is_disabled()
+                check('guide')
+                for i in range(8):
+                    assert page.locator('#guidePage article:visible').count()==1
+                    assert page.locator('#guidePage article').nth(i).is_visible()
+                    assert page.locator('#guideMenu [aria-current="page"]').count()==1
+                    assert page.url.endswith('#guide/'+page.locator('article:visible').get_attribute('id'))
+                    page.locator('#guideNext').click()
+                assert page.locator('#qaQuery').input_value()=='借书证'
+                assert page.locator('#qaDetail .qaOver').inner_text()==selected
+                page.locator('#guideLink').click()
+                page.locator('#guideMenu button').nth(4).click()
+                page.keyboard.press('ArrowLeft')
+                assert page.locator('#revise').is_visible()
+                page.keyboard.press('ArrowRight')
+                assert page.locator('#decide').is_visible()
+                page.keyboard.press('Escape')
+                assert page.locator('#app').is_visible()
+                page.locator('#qaQuery').fill('')
                 switch=page.locator('#toolbar [data-a="nav:issues"]')
                 assert switch.bounding_box()['x']>page.viewport_size['width']*.75
                 go('library')
@@ -107,6 +136,12 @@ def test_views(out,channel):
                 check('feel')
                 for width in (1060,800,765,390,340):
                     page.set_viewport_size({'width':width,'height':880})
+                    page.locator('#guideLink').click()
+                    if width<=800:
+                        page.locator('#guideSelect').select_option(value='6')
+                        assert page.locator('#export').is_visible()
+                    check()
+                    page.locator('#guideReturn').click()
                     for view in ('issues','library','history','export','analysis'):
                         go(view)
                         check()
@@ -158,6 +193,10 @@ def test_views(out,channel):
                 button('history-mode','rules').click()
                 assert '本项目经验' in page.locator('#quality').inner_text()
                 switch.click()
+                page.locator('#guideLink').click()
+                page.locator('#guideMenu button').last.click()
+                assert page.locator('#local').is_visible()
+                page.locator('#guideReturn').click()
                 page.locator('[data-a="load"]').first.click()
                 page.locator('#files').set_input_files(archive)
                 page.locator('[data-a="upload"]').click()

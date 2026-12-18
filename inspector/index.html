@@ -5,14 +5,104 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="bumi-key" content="__SESSION_KEY__">
 <link rel="icon" href="/logo.svg">
-<title>Bumi · 数据集检测器</title>
+<title>布米 · 评测集质检器</title>
 <link rel="stylesheet" href="/styles.css">
 <script src="/app.js" defer></script>
 <script src="/quality.js" defer></script>
 </head>
 <body>
-<header><div class="bar wrap"><div class="brand"><img src="/logo.svg" width="35" alt="">Bumi <span>数据集检测器</span></div><nav id="nav" aria-label="工具导航"></nav><div id="toolbar"></div></div></header>
+<header>
+  <div class="bar wrap">
+    <div class="brand"><img src="/logo.svg" width="32" alt="">Bumi <span>数据集检测器</span></div>
+    <nav id="nav" aria-label="工具导航"></nav>
+    <button type="button" id="guideLink" aria-controls="guidePage">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>
+      使用教程
+    </button>
+    <button type="button" id="guideReturn" class="line">返回工作台</button>
+    <div id="toolbar"></div>
+  </div>
+</header>
 <main id="app" class="wrap"><div class="loading">正在读取本地工作副本…</div></main>
+<section role="main" id="guidePage" class="wrap" hidden aria-label="使用教程">
+  <aside class="guideSide">
+    <h1>使用教程</h1>
+    <div id="guideMenu" role="navigation" aria-label="教程目录"></div>
+    <select id="guideSelect" aria-label="选择教程章节"></select>
+  </aside>
+  <section class="guidePaper">
+    <div class="guideIndex" id="guideIndex"></div>
+    <article id="start">
+      <h2>选择工作方式</h2>
+      <p>已有质检任务时，选择「批次质检」。手头只有表格或工作包时，选择「本地文件工具」。</p>
+      <dl>
+        <dt>批次质检</dt><dd>查看由 Skill 创建的任务。题稿、质检结论、修订记录和导出状态都属于当前批次。选择「切换批次」打开已有任务。如果当前窗口未连接项目，请从原项目打开批次。</dd>
+        <dt>本地文件工具</dt><dd>检查手头的 Excel、JSON 或 ZIP。导入后只处理本地副本，文件检查结果不会更新原批次，也不会发起模型质检。</dd>
+      </dl>
+      <h3>第一次使用</h3>
+      <ol><li>已有批次时，选择「问题核验」，确认批次名称、用途和轮数。</li><li>只有文件时，进入「本地文件工具」，选择「导入数据」。</li><li>想练习操作时，选择「导入数据 → 载入示例」。载入前请先下载需要保留的工作副本。</li></ol>
+      <p class="guideTip">从任意页面打开教程，选择「返回工作台」即可回到原来的位置。阅读教程不会提交修改或触发模型调用。</p>
+    </article>
+    <article id="queue">
+      <h2>读懂批次进度</h2>
+      <p>一轮对应一次用户输入。一个会话可以有多轮，一轮也可能有多个问题。顶部按轮次计数，右侧按问题逐项展示。</p>
+      <ol><li><strong>出题。</strong>已保存表示题稿通过程序校验。若出题被退回，可在「修订记录 → 运行记录」查看原因。部分原稿可以查看，尚不能整批交付。</li><li><strong>盲审。</strong>质检模型先看用户原话、可见历史和已授权信息，独立判断应该如何回应。</li><li><strong>开卷核验。</strong>全部盲审结论封存后，再逐轮对照参考回复、判据和证据。首审完成时仍可能有待办。</li></ol>
+      <h3>选择要核对的轮次</h3>
+      <p>点击状态统计即可筛选。批次允许裁决时，可在题目列表中筛选「需直接裁决」。还可以按场景、题号、原话或问题描述查找。选择「清除筛选」恢复完整列表。</p>
+      <p class="guideTip">开发验证和演示批次用于核对流程。即使所有轮次通过，也不能作为生产批次正式导出。</p>
+    </article>
+    <article id="review">
+      <h2>逐轮核对问题</h2>
+      <p>先看用户实际要求，再判断参考回复和评分判据是否合理。参考回复只是一种可接受的答法。</p>
+      <ol><li>在左侧选择题目，阅读「用户原话」与「参考回复」。多轮题可以展开「前文」或点选关联题号。</li><li>查看「质检发现」。每项都列出具体原因。展开「依据与建议」，核对反例、影响或修订建议。</li><li>展开「评分判据」，对照得分条件与失分条件。再查看出题依据、独立质检依据以及原始要求。</li></ol>
+      <div class="guideExample"><h3>示例 · 判断是否真的依赖前文</h3><p>前一轮用户说「最多开到三成」，本轮问「现在超了吗？」删除上一轮后就缺少判断标准。如果本轮已经重复了完整标准，则需要重看它是否真的考查上下文。</p></div>
+      <p class="guideTip">「抽检已通过」只改变当前查看的题目。退出抽检即可回到完整列表，抽检本身不改动题稿。</p>
+    </article>
+    <article id="revise">
+      <h2>申请与确认修订</h2>
+      <p>申请修订和应用修订是两个独立操作。只有当前版本允许编辑时才会显示相应按钮。</p>
+      <ol><li><strong>申请。</strong>筛选「可修订」，选中题目，点击「申请所选修订」。系统可能一并列出需要复核的关联题，确认前请核对范围。</li><li><strong>核对。</strong>预览生成后，筛选「待确认」，查看修改前后的内容和影响范围。预览不会直接替换题稿。</li><li><strong>应用。</strong>确认无误后应用所选预览。系统重新核对整批结构和受影响的内容。若显示「等待运行」或「待修订」，请核对任务后点「继续运行」。窗口不支持运行时，回原项目继续。</li></ol>
+      <p>如需自行修改，选择「手动编辑」，填写修改原因。保存后请以最新版本的复检结果为准。已生成的首审包保持不变。</p>
+      <p class="guideTip">申请修订和复检可能调用模型。若仅重建考点说明，独立复核通过后会直接更新说明，原题不变。</p>
+    </article>
+    <article id="decide">
+      <h2>处理人工裁决</h2>
+      <p>「待处理」包含需要本人判断的轮次、等待关联问题处理的轮次和隔离中的轮次。在支持裁决的批次中，先筛选「需直接裁决」。仅审校和独立验收批次不能在此修改。</p>
+      <dl><dt>需直接裁决</dt><dd>根据原话、业务规则和可验证的证据填写裁决依据。原判据有依据时可采纳出题意见并复核。有明确错误时可采纳质检意见，或指定修改方式。</dd>
+      <dt>等待关联裁决</dt><dd>本轮暂时不能单独申请修订。点击提示下方的关联题号，先核对需要人工判断的问题，再查看更新后的状态。</dd>
+      <dt>证据不足</dt><dd>有可靠资料时选择「补充依据并复检」。暂时无法判断时可隔离该题，保留记录。隔离期间整批不能正式导出。</dd></dl>
+      <p class="guideTip">裁决只针对当前版本。保存后仍需复检，请查看批次进度。只读窗口无法提交裁决，请从原项目进入运行窗口。</p>
+    </article>
+    <article id="analysis">
+      <h2>检查覆盖与修订记录</h2>
+      <p>先确认整批题目是否齐全，再看分布。尚未合并时，页面可能只统计已保存的原稿或所选分组。</p>
+      <dl><dt>题库浏览</dt><dd>按场景、任务、难度或状态筛选。点击题号可回到该轮核验页。还未合并的原稿只能查看临时编号与当前内容。</dd>
+      <dt>覆盖分析</dt><dd>场景和难度按轮次统计，会话长度按会话统计。一轮可考查多个维度，各维度占比之和可能超过 100%。点击可选的分布项可查看对应题目。</dd>
+      <dt>工具与记忆</dt><dd>查看题稿中规定的调用路径和记忆来源。正常路径的请求次数不包含可选调用或重试，也不代表真实设备已经执行操作。</dd>
+      <dt>修订记录</dt><dd>查看改动、裁决及运行时间。切换到「运行记录」可检查出题退回、模型请求和处理进度。</dd></dl>
+      <p class="guideTip">「表达检查」提示重复原话、过长回复等可读性问题。是否需要修改请结合语境判断，提示本身不影响导出。</p>
+    </article>
+    <article id="export">
+      <h2>选择下载内容</h2>
+      <p>进入「导出」查看可下载的文件和当前未满足的条件。先明确文件是用于核对原稿、交付题库，还是导入平台。</p>
+      <dl><dt>首审原稿与报告</dt><dd>默认新建流程完成首审后即可下载。即使仍有待办，也可查看首次题稿、逐轮判据、问题和建议。后续修订不会覆盖这个版本。</dd>
+      <dt>正式评测集</dt><dd>仅限符合条件的原生双模型生产批次。整批通过后，还须核对题稿、版本、规则和审核回执。</dd>
+      <dt>平台导入包</dt><dd>除满足正式交付条件外，还需匹配的平台环境和离线导入核验。只导入 <code>platform/</code> 目录下的 JSON 文件。</dd></dl>
+      <p class="guideTip">下载按钮不可用时，先查看该文件下方的原因和「正式交付检查」。有未决问题时，返回「问题核验」逐项处理。</p>
+    </article>
+    <article id="local">
+      <h2>检查本地文件</h2>
+      <p>适用于检查已有文件、定位表格问题或修改本地工作副本。操作前请保留原始文件。</p>
+      <ol><li>在「本地文件工具」点击「导入数据」。有配套底稿时，请一起导入主表和 <code>draft.json</code>。如果两者不一致，先核实版本。</li><li>选择「问题核验」，查看原文与检查依据。只导入主表时，部分工具参数、分支和来源无法核实。修改后选择「保存并复检」查看差异，核对无误再点「确认保存并复检」。</li><li>对可编辑的工作副本，选择「下载 → 工作包 ZIP」保存进度。仅导入主表时，能还原出可编辑的工作副本才可保存工作包。历史报告仅供查看。示例工作包重新导入后只能查看。</li></ol>
+      <p class="guideTip">首审包与待质检的工作稿只能核对。若需模型审校、申请修订或处理裁决，请使用原项目的批次质检流程。</p>
+    </article>
+    <div class="guidePager">
+      <button id="guidePrev" class="line">上一页</button>
+      <span id="guidePageNumber" aria-live="polite"></span>
+      <button id="guideNext" class="primary">下一页</button>
+    </div>
+  </section>
+</section>
 <dialog id="modal" aria-labelledby="dialogTitle"></dialog>
 <div id="toast" role="status"></div>
 <div id="busy" hidden><span class="spinner"></span><span id="busyMessage"></span></div>

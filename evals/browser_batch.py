@@ -93,7 +93,7 @@ def test_batch(out=None, repo=None, channel='msedge'):
             desk.locator('[data-qa="selected"]').click()
             assert desk.locator('#modal .qaProposal').count() == 1
             desk.locator('[data-qa="confirm-apply"]').click()
-            desk.get_by_text('待原生任务', exact=True).wait_for()
+            desk.get_by_text('等待运行', exact=True).wait_for()
             after = flatten(store.get(k)['doc'])
             assert after[first] == state['candidates'][first]['before']
             assert after[second] == state['candidates'][second]['after']
@@ -148,7 +148,7 @@ def test_batch(out=None, repo=None, channel='msedge'):
             reply.fill(revised)
             desk.locator('#qaWhy').fill('明确参考回复中的改期与复查动作，避免误解。')
             desk.locator('[data-qa="confirm-edit"]').click()
-            desk.get_by_text('待原生任务', exact=True).wait_for()
+            desk.get_by_text('等待运行', exact=True).wait_for()
             assert desk.locator('[data-qa="download"][data-id="work"]').is_disabled()
             assert revised in [t['reply'] for t in flatten(store.get(k)['doc']).values()]
             assert engine.run(k)['status'] == 'passed'
