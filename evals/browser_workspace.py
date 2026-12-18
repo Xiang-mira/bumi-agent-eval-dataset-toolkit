@@ -88,7 +88,7 @@ def test_views(out,channel):
                 assert not page.locator('#app').is_visible()
                 assert page.locator('#guidePrev').is_disabled()
                 check('guide')
-                for i in range(8):
+                for i in range(9):
                     assert page.locator('#guidePage article:visible').count()==1
                     assert page.locator('#guidePage article').nth(i).is_visible()
                     assert page.locator('#guideMenu [aria-current="page"]').count()==1
@@ -142,7 +142,7 @@ def test_views(out,channel):
                         assert page.locator('#export').is_visible()
                     check()
                     page.locator('#guideReturn').click()
-                    for view in ('issues','library','history','export','analysis'):
+                    for view in ('issues','library','history','export','sample','analysis'):
                         go(view)
                         check()
                     for mode in ('tools','coverage'):
@@ -225,7 +225,7 @@ def test_views(out,channel):
                 assert receipt.value.path().read_bytes()==archive.read_bytes()
                 check()
                 run.assert_not_called()
-                print('OK: five views, partial/rejected states, coverage drill-down, read-only import, revision diff, frozen ZIP, responsive layouts')
+                print('OK: six views, partial/rejected states, coverage drill-down, read-only import, revision diff, frozen ZIP, responsive layouts')
             finally:
                 browser.close()
                 service.shutdown()

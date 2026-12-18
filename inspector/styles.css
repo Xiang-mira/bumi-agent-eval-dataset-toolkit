@@ -1619,7 +1619,7 @@ td .mono {
 .qaSearch input{width:100%;padding-left:34px}
 .qaPick,.qaPair{grid-template-columns:repeat(2,minmax(0,1fr))}
 .qaPick{gap:8px}
-.qaSelectArea,.qaSampling{margin:9px 0;font-size:13px;color:var(--g)}
+.qaSelectArea{margin:9px 0;font-size:13px;color:var(--g)}
 .qaSelectArea label{display:flex;gap:6px;align-items:center;cursor:pointer}
 .qaKeys{position:relative;max-height:clamp(240px,calc(100dvh - 290px),780px);overflow-y:auto;margin-top:10px;scrollbar-width:thin}
 .qaEntry{display:flex;align-items:center;border:1px solid transparent;border-bottom-color:var(--line)}
@@ -2058,4 +2058,76 @@ body.guiding #guideReturn{display:inline-flex}
   .batch-mode .brand span{display:none}
   header nav button{font-size:12px}
   .qaItemHead{display:flex}
+}
+
+/* Sampling shares the same view in both inspector workspaces. */
+#spotPage{display:grid;gap:16px;min-width:0;margin-bottom:24px}
+.spSetup{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:16px}
+.spPanel{padding:24px;min-width:0}
+.spPanel h2{font-size:18px;line-height:32px;color:var(--forest);margin:0}
+.spFields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 16px;margin-top:16px}
+.spBorder,.spBottom{border-top:1px solid var(--line);padding-top:18px;margin-top:20px}
+#spotPage label{display:grid;min-width:0;gap:6px;color:#38554a;font-size:13px;font-weight:550}
+#spotPage :is(select,input,textarea){font-weight:400;font-size:14px;min-width:0;width:100%;max-width:100%;color:var(--ink)}
+#spotPage :is(select,input){height:38px;text-overflow:ellipsis}
+#spotPage .spHint,.spBottom p{font-size:13px;line-height:1.65;font-weight:400;color:var(--sub);margin:12px 0 0}
+.spPlan{display:flex;flex-direction:column}
+.spTotals,.spSummary{display:flex;align-items:center;gap:10px 20px;flex-wrap:wrap;background:#edf7f1;padding:12px 16px;margin:14px 0 18px;color:#355b4c;border-radius:9px}
+.spTotals b,.spSummary b{font-size:20px;font-variant-numeric:tabular-nums;color:#0a6147;margin:0 2px}
+#spBuckets{overflow:auto;max-height:326px;scrollbar-width:thin}
+.spLine{display:grid;grid-template-columns:minmax(0,1fr) 68px 82px;align-items:center;gap:10px;padding:8px 14px;min-height:42px;text-align:right;border-bottom:1px solid #ecf1ee;font-variant-numeric:tabular-nums}
+.spLine>span:first-child{text-align:left;overflow-wrap:anywhere}
+.spLine:nth-child(odd){background:#f6faf8}
+.spLine.spHeading{position:sticky;top:0;background:#13583f;color:white;font-size:13px;border-radius:7px 7px 0 0;min-height:38px}
+#spotPage .spLine input{height:32px;text-align:right;padding:4px 6px}
+.spBottom{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-top:auto}
+#spBuckets{margin-bottom:16px}
+.spBottom p{margin:0;flex:1 1 160px}
+.spBottom p.spWarn{color:#934706}
+.spSummary{padding:6px;gap:6px;margin-bottom:12px}
+.spSummary button{flex:1 1 auto;color:#355747;min-height:40px;padding-inline:10px}
+.spSummary button[aria-pressed=true]{background:white;box-shadow:0 1px 4px #16422a20;color:#0b5d41}
+.spSummary button[data-id=issue] b{color:#a24232}
+.spPanel summary{font-size:13px;cursor:pointer;color:var(--g)}
+.spPanel details .apart{font-size:13px;padding:7px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.spSignals{background:#fff7eb;border-radius:8px;padding:12px 16px;margin-top:14px;color:#824718}
+#spDetail .spSignals p{margin:4px 0;line-height:1.6}
+#spDetail label,.spActions{margin-top:16px}
+#spDetail .actions{flex-wrap:wrap}
+#spDetail .qaDialogue h2{font-size:17px;line-height:1.65;margin:0}
+#spDetail .qaReply{display:grid;grid-column:1/-1;grid-template-columns:60px minmax(0,1fr);gap:16px;background:#f1f6f3;border-radius:8px;padding:14px;line-height:1.7}
+#spDetail .qaReply b{padding:0}
+@media(max-width:620px){
+  #spDetail .qaDialogue,#spDetail .qaReply{display:block}
+  #spDetail .qaReply{margin-top:12px}
+  #spDetail .qaReply b,#spDetail .qaDialogue>span{display:block;margin-bottom:5px}
+}
+#spDetail p,#spDetail .qaReply{white-space:pre-wrap}
+#spDetail,#spotPage .qaSidebar{min-width:0;overflow-wrap:anywhere}
+#spotPage .qaEntry .spHint{font-size:12px;margin:0}
+#spotPage .qaEntry .qaExcerpt{white-space:nowrap;text-align:left}
+#spotPage .qaEntry.current{background:#eaf7f0;box-shadow:inset 3px 0 #16845d}
+#spotPage .qaEntry .apart{flex-wrap:wrap;gap:4px}
+#spotPage .qaEntry button{white-space:normal}
+#spotPage .qaGrid .qaKeys{max-height:min(60vh,640px)}
+#spotPage .qaGrid .qaSidebar{position:sticky;top:14px}
+#app>#spotPage{margin-top:16px}
+@media(max-width:1180px){header .bar nav{gap:10px}header .bar nav button svg{display:none}}
+@media(max-width:880px){
+  .spSetup,#spotPage .qaGrid{grid-template-columns:minmax(0,1fr)}
+  .spPanel{padding:18px}
+  #spotPage .qaGrid .qaSidebar{position:static;padding:12px}
+  #spotPage .qaGrid .qaKeys{max-height:164px}
+  .spSummary button{font-size:13px}
+}
+@media(max-width:540px){
+  .spPanel{padding:15px}
+  .spFields{gap:12px 10px}
+  .spLine{grid-template-columns:minmax(0,1fr) 38px 62px;padding-inline:9px}
+  .spTotals{font-size:13px;padding:9px;gap:8px}
+  .spTotals b,.spSummary b{font-size:16px}
+  #spotPage .apart{flex-wrap:wrap;gap:6px}
+  .spBottom .actions{width:100%;justify-content:flex-end}
+  .spSummary button{padding-inline:5px;gap:3px}
+  #spotPage :is(select,input){padding-inline:7px}
 }

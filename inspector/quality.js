@@ -2,7 +2,7 @@
 // All changes are bound to the server's job id and revision. The static editor
 // in app.js is a different document, even when the same table was imported.
 let qualityState, qualityKey, qualityFilter='', qualityScene='', qualityTimer;
-let qaQuery='', qaSample=null, qaChosen=new Set(), qaDialog=null, qaEpoch=0;
+let qaQuery='', qaChosen=new Set(), qaDialog=null, qaEpoch=0;
 const statusNames={author_rejected:'出题已退回',pending:'等待运行',repair:'待修订',waiting:'待人工裁决',isolated:'已隔离',
   passed:'已通过复检',reviewed:'首审完成',read_only:'只读报告',paused:'已暂停',active:'已启用',observing:'观察中',preview:'待确认修订',
   suspended:'已暂停',failed:'验证失败'};
@@ -29,14 +29,11 @@ function qaBadge(m,k){
   const color={passed:'mint',preview:'info',human:'review',manual:'review',audit:'review',isolated:'error'}[kind]||'ghost';
   return tag(label,color);
 }
-function qaNumber(k){
-  const m=/^Session-(\d+)\/T(\d+)$/.exec(k);
-  return m?'会话 '+Number(m[1])+' · 第 '+Number(m[2])+' 轮':k||'批次问题';
-}
 function qaRoute(id) {
   const url=new URL(location.href);
   if(id)url.searchParams.set('job',id);
   else url.searchParams.delete('job');
+  url.searchParams.delete('tab');
   history.replaceState(null,'',url);
 }
 function qaCanLeave(){
@@ -44,7 +41,6 @@ function qaCanLeave(){
 }
 function qaBrowseAll(){
   qualityFilter=qualityScene=qaQuery='';
-  qaSample=null;
   qaChosen.clear();
 }
 function qaSchedule(host,epoch) {
@@ -93,10 +89,12 @@ async function qualityLoad(values={}) {
     if(qaDialog&&modal.open)modal.close();
     qaDialog=null;
     const switched=answer.current?.id!==qualityState?.current?.id;
-    if(switched){qualityKey=undefined;qaBrowseAll();resetBatchView()}
+    if(switched){
+      qualityKey=undefined;qaBrowseAll();resetBatchView();
+      if(!qualityState&&new URLSearchParams(location.search).get('tab')==='sample')batchView='sample';
+    }
     if(switched||answer.current?.version!==qualityState?.current?.version){
       qaChosen.clear();
-      qaSample=null;
     }
     qualityState=answer;
     if(qualityKey!==undefined&&qualityKey!==''&&!answer.current?.rows?.[qualityKey])qualityKey=undefined;
@@ -224,7 +222,6 @@ function qaSidebar(m){
   const select=qualityFilter;
   return `<aside class="card qaBlock qaSidebar">
     <div class="apart"><h3>题目列表 <small id="qaCount" role="status"></small></h3>${qaBtn('clear-queue','清除筛选','link small')}</div>
-    ${qaSample?`<div class="qaSampling apart">抽检 ${qaSample.length} 轮${qaBtn('end-sample','退出抽检','link')}</div>`:''}
     <div class="qaSearch">${icon('search')}<input id="qaQuery" type="search" value="${e(qaQuery)}" placeholder="搜索题号、原话、回复或问题" aria-label="搜索轮次"></div>
     <div class="qaPick"><select id="qaFilter" aria-label="筛选轮次">${filters.map(([v,n])=>opt(v,select,n)).join('')}</select>
       <select id="qaScene" aria-label="筛选场景">${opt('',qualityScene,'全部场景')}${opts([...new Set(Object.values(j.scope))],qualityScene)}</select></div>
@@ -235,7 +232,7 @@ function qaSidebar(m){
 function qaList(m,keepScroll=false){
   const {j,all,grouped,candidates,state,writable}=m;
   const q=qaQuery.trim().toLowerCase();
-  const keys=(qaSample||all).filter(k=>{
+  const keys=all.filter(k=>{
     const risks=grouped.get(k)||[];
     if(qualityScene&&j.scope[k]!==qualityScene)return false;
     if(q&&![k,j.rows[k]?.text,j.rows[k]?.reply,j.rows[k]?.task,...risks.flatMap(i=>[i.code,i.reason,i.fix])].some(v=>String(v||'').toLowerCase().includes(q)))return false;
@@ -421,29 +418,6 @@ function qaConfirm(keys){
     'confirm-apply',{keys},qualityState.native&&j.provider!=='custom'?'确认应用并复检':'确认应用')
 }
 
-function qaSampleDialog(m){
-  const keys=m.rows.filter(k=>m.state(k)==='passed');
-  if(!keys.length)return;
-  qaModal('抽检已通过的轮次',
-    `<p>从已自动质检通过的轮次中随机抽取，可按场景缩小范围。保留原题号与关联内容，查看不会改变题稿或导出状态。</p>
-    <div class="qaPair qaInputs"><label>场景<select id="qaSampleScene">${opt('','','全部场景')}${opts([...new Set(keys.map(k=>m.j.scope[k]))],'')}</select></label>
-    <label>抽检轮数<input type="number" min="1" max="${keys.length}" id="qaSize" value="${Math.min(10,keys.length)}"></label></div>
-    <p class="muted" id="qaPool">可抽检 ${keys.length} 轮</p>`,'draw',{keys},'开始抽检')
-}
-function qaPool(){
-  const scene=$('#qaSampleScene').value;
-  return qaDialog.payload.keys.filter(k=>!scene||qualityState.current.scope[k]===scene)
-}
-function qaDraw(){
-  const pool=qaPool(), n=$('#qaSize').valueAsNumber;
-  if(!Number.isInteger(n)||n<1||n>pool.length)throw Error('请填写 1 至 '+pool.length+' 的整数');
-  for(let i=0;i<n;i++){
-    const idx=i+Math.floor(Math.random()*(pool.length-i));
-    [pool[i],pool[idx]]=[pool[idx],pool[i]]
-  }
-  batchView='issues';qaBrowseAll();qaSample=pool.slice(0,n);qualityKey=qaSample[0];modal.close();qualityRender()
-}
-
 function qaEdit(j,k){
   const t=j.rows[k],dim={reply:'回复质量',intent:'意图理解',tools:'工具决策',context_memory:'上下文与记忆'};
   const locked=column=>!!j.columns?.length&&!j.columns.includes(column);
@@ -490,7 +464,7 @@ function qaEdited(j,{key,more}){
 }
 function qaFlag(j,k){
   qaModal('反馈问题 · '+k,`<div class="qaInputs"><p>${e(j.rows[k].text)}</p>
-    ${hint('提交后暂停本批导出，反馈会交给出题角色处理。修订稿仍需确认，整批复检通过后才能导出。')}
+    ${hint('提交后暂停本批导出，反馈会交给出题角色处理。已有修订预览和本页抽检记录将失效，请先下载抽检报告。修订稿仍需确认。')}
     <label>问题与修订建议<textarea id="qaWhy" rows="5" maxlength="1500" placeholder="请写明原话、可能误判的情形和建议修法"></textarea></label></div>`,'confirm-flag',{key:k},'提交反馈')
 }
 
@@ -511,12 +485,6 @@ document.addEventListener('change',ev=>{
     if(t.id==='qaScene')qualityScene=t.value;
     else qualityFilter=t.value;
     qaChosen.clear();qualityRender()
-  }
-  if(t.id==='qaSampleScene'){
-    const count=qaPool().length;
-    $('#qaPool').textContent='可抽检 '+count+' 轮';
-    $('#qaSize').max=count;
-    $('#qaSize').value=Math.min(count,$('#qaSize').valueAsNumber||1)
   }
   if(t.id==='qaMarkAll'||t.hasAttribute('data-mark')){
     const marks=t.id==='qaMarkAll'?$$('#quality input[data-mark]'):[t];
@@ -540,7 +508,6 @@ async function qaAction(el) {
   if(el.closest('dialog')){
     const d=qaDialog;
     if(!d||d.action!==qa||d.job!==j.id||d.revision!==j.version)throw Error('当前版本已变化，请关闭窗口并刷新');
-    if(qa==='draw')return qaDraw();
     if(qa==='confirm-revise')return qualityLoad({...data,op:'revise',keys:d.payload.keys});
     if(qa==='confirm-apply')return qualityLoad({...data,op:'apply',keys:d.payload.keys});
     const reason=$('#qaWhy').value.trim();
@@ -563,8 +530,6 @@ async function qaAction(el) {
       return batchAction(qa,id,el);
     case 'count':
       qaBrowseAll();qualityFilter=id==='all'?'':id;qualityKey=undefined;qualityRender();return;
-    case 'end-sample':
-      qaBrowseAll();qualityRender();return;
     case 'related':
       batchView='issues';qaBrowseAll();qualityKey=id;qualityRender();return;
     case 'key':
@@ -575,7 +540,6 @@ async function qaAction(el) {
       }
       if(innerWidth<=800 || $('#qaDetail').getBoundingClientRect().top<0)$('#qaDetail').scrollIntoView({block:'start'});
       return;
-    case 'sample': return qaSampleDialog(qaModel());
     case 'selected': return j.status==='reviewed'?qaRevise([...qaChosen]):qaConfirm([...qaChosen]);
     case 'revise-all':return qaRevise([...qaModel().repairable]);
     case 'revise-one':return qaRevise([k]);
@@ -611,7 +575,7 @@ document.addEventListener('click',ev=>{
 // separate, editable local-file workspace when opening an inspector view.
 let batchView='issues', groupNumber=0, bookFilter={}, analysisMode='coverage', historyMode='changes';
 const batchTabs={
-  issues:['问题核验','scan'], library:['题库浏览','book'], analysis:['覆盖分析','chart'],
+  issues:['问题核验','scan'], library:['题库浏览','book'], sample:['抽检','search'], analysis:['覆盖分析','chart'],
   history:['修订记录','history'], export:['导出','down']
 };
 function resetBatchView(){
@@ -660,7 +624,7 @@ function qaMetrics(m){
   const {counts,j}=m;
   if(!counts.all)return '';
   return `<div class="qaMetrics card" role="group" aria-label="按质检状态筛选">${Object.entries(qaLabels(j)).map(([key,label])=>{
-    const current=qualityFilter===(key==='all'?'':key)&&!qaSample;
+    const current=qualityFilter===(key==='all'?'':key);
     const rate=key==='passed'?`<span class="qaRate">${Math.round(counts.passed/counts.all*100)}%</span>`:'';
     return `<button class="qaMetric qaMetric-${key}" data-qa="count" data-id="${key}" aria-pressed="${current}">
       <small>${label}</small><strong>${counts[key]}</strong>${rate}</button>`;
@@ -677,7 +641,6 @@ function qaHeader(m){
   const native=r.native&&j.provider!=='custom';
   const tools=[];
   if(reviewing&&counts.all){
-    tools.push(qaBtn('sample','抽检已通过','line','','search',!counts.passed));
     if(writable&&repairable.size)tools.push(qaBtn('revise-all','申请全部可修订项（'+repairable.size+'）','line','','edit'));
     if(writable&&available.length&&j.status==='preview')tools.push(qaBtn('all','应用全部预览（'+available.length+'）','primary','','circle'));
   }
@@ -1009,102 +972,14 @@ function qualityRender(){
   const m=qaModel(), j=m.j;
   $('#nav').innerHTML=batchNav();
   const issueView=()=>m.rows.length?qaMetrics(m)+`<div class="qaGrid">${qaSidebar(m)}<section id="qaDetail" class="card qaBlock"></section></div>`:groupProgress(j);
-  const page={issues:issueView,library:batchLibrary,analysis:analysisPage,history:historyPage,export:exportPage}[batchView];
+  const page={issues:issueView,library:batchLibrary,sample:sampling.page,analysis:analysisPage,history:historyPage,export:exportPage}[batchView];
   const split=j.separateGroups?.length&&['library','analysis'].includes(batchView);
   const switcher=split?`<div class="apart bxGroupSwitch">
     <div><strong>分组查看 · 仅限原稿</strong><p>各组无法合并，题号和统计仅限当前分组。全批共保存 ${e(j.savedTurns)} 轮。</p></div>
     <select id="savedGroup" aria-label="选择已保存分组">${j.separateGroups.map(g=>opt(g.group,batchRows(j).group,'第 '+g.group+' 组 · '+g.analytics.turns+' 轮')).join('')}</select>
     </div>`:'';
   $('#quality').innerHTML=qaHeader(m)+switcher+page(m);
+  if(batchView==='sample')sampling.render();
   if($('#qaDetail'))qaList(m);
   if($('#bookTable'))drawBook(m);
 }
-
-// The tutorial is a separate local page. Keep the working DOM, draft inputs,
-// filters and scroll position intact while reading it. Never run a job here.
-function installGuide() {
-  const root=$('#guidePage'), link=$('#guideLink'), back=$('#guideReturn');
-  const pages=[...root.querySelectorAll('article')];
-  const menu=$('#guideMenu'), select=$('#guideSelect');
-  const prev=$('#guidePrev'), next=$('#guideNext'), originalTitle=document.title;
-  let position=0, savedY=0, priorFocus, sourceHash='';
-  const path=i=>'#guide/'+pages[i].id;
-  pages.forEach((page,i)=>{
-    const title=page.querySelector('h2').textContent;
-    const item=document.createElement('button');
-    item.innerHTML='<span>'+String(i+1).padStart(2,'0')+'</span>'+e(title);
-    item.addEventListener('click',()=>turn(i));
-    menu.append(item);
-    select.add(new Option((i+1)+'　'+title,String(i)));
-    page.querySelector('h2').tabIndex=-1;
-  });
-  function show(i,focus=true){
-    if(root.hidden){
-      savedY=window.scrollY;
-      priorFocus=document.activeElement;
-      document.body.classList.add('guiding');
-      $('#app').hidden=true;
-      root.hidden=false;
-    }
-    position=i;
-    pages.forEach((page,n)=>{
-      page.hidden=n!==i;
-      if(n===i)menu.children[n].setAttribute('aria-current','page');
-      else menu.children[n].removeAttribute('aria-current');
-    });
-    select.value=String(i);
-    prev.disabled=i===0;
-    next.textContent=i+1===pages.length?'返回工作台':'下一页';
-    $('#guidePageNumber').textContent='第 '+(i+1)+' 页，共 '+pages.length+' 页';
-    $('#guideIndex').textContent='使用教程　/　'+String(i+1).padStart(2,'0');
-    const heading=pages[i].querySelector('h2');
-    document.title=heading.textContent+' · 使用教程 · 布米';
-    if(focus)heading.focus({preventScroll:true});
-    window.scrollTo(0,0);
-  }
-  function turn(i,focus=true){
-    if(i<0||i>=pages.length)return;
-    history.replaceState(history.state,'',path(i));
-    show(i,focus);
-  }
-  function close(){
-    if(root.hidden)return;
-    if(location.hash.startsWith('#guide/')){
-      const url=new URL(location.href);
-      url.hash=sourceHash;
-      history.replaceState(history.state,'',url);
-    }
-    root.hidden=true;
-    $('#app').hidden=false;
-    document.body.classList.remove('guiding');
-    document.title=originalTitle;
-    (priorFocus?.isConnected&&priorFocus!==document.body?priorFocus:link).focus({preventScroll:true});
-    window.scrollTo(0,savedY);
-  }
-  function route(){
-    const i=pages.findIndex((page,n)=>path(n)===location.hash);
-    if(i>=0)show(i);
-    else close();
-  }
-  link.addEventListener('click',()=>{
-    if(modal.open||waiting)return;
-    sourceHash=location.hash;
-    history.pushState(null,'',path(0));
-    show(0);
-  });
-  back.addEventListener('click',close);
-  prev.addEventListener('click',()=>turn(position-1));
-  next.addEventListener('click',()=>position===pages.length-1?close():turn(position+1));
-  select.addEventListener('change',()=>turn(Number(select.value),false));
-  document.addEventListener('keydown',event=>{
-    if(root.hidden||event.altKey||event.ctrlKey||event.metaKey||(event.target===select&&event.key!=='Escape'))return;
-    if(event.key==='Escape')close();
-    else if(event.key==='ArrowRight')turn(position+1);
-    else if(event.key==='ArrowLeft')turn(position-1);
-    else return;
-    event.preventDefault();
-  });
-  window.addEventListener('hashchange',route);
-  route();
-}
-installGuide();

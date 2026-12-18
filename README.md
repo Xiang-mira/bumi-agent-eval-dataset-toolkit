@@ -146,9 +146,15 @@ python -B -X utf8 scripts/launch.py create --turns 总轮数 --request "建集�
 
 [逐轮核验与裁决](docs/adjudication.png) · [覆盖分析](docs/coverage.png) · [出题退回](docs/rejected.png) · [本地文件检查](docs/inspector.png)
 
+### 抽检
+
+在「批次质检」或「本地文件工具」中打开「抽检」。按场景、二级任务、难度、评测维度和会话长度筛选，设置抽检轮数或比例。支持均匀分配、按原比例分配、完全随机和自定义各类数量。确认分布后开始抽检。
+
+结果页区分程序提示和人工发现的问题。逐题查看原话、前文、参考回复和判据，填写备注后可下载 JSON 报告。抽检本身不会修改原稿或启动模型。[查看抽检页面](docs/sampling.png) · [抽检操作指南](references/inspector.md#抽检)
+
 ### 使用教程
 
-点击页面顶部的「使用教程」，可按目录浏览八个章节，也可使用「上一页」「下一页」逐页阅读。点击「返回工作台」或按 Esc，可回到原来的题目，保留筛选条件和未提交的输入。详见[检测器操作指南](references/inspector.md#使用教程)。
+点击页面顶部的「使用教程」，可按目录浏览九个章节，也可使用「上一页」「下一页」逐页阅读。点击「返回工作台」或按 Esc，可回到原来的题目，保留筛选条件和未提交的输入。详见[检测器操作指南](references/inspector.md#使用教程)。
 
 <details>
 <summary>查看教程目录与操作界面</summary>

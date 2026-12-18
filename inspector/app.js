@@ -72,6 +72,7 @@ const allTabs = {
   quality: ['批次质检', 'user'],
   issues: ['问题核验', 'scan'],
   data: ['题库浏览', 'book'],
+  sample: ['抽检', 'search'],
   stats: ['覆盖分析', 'chart'],
   history: ['修订记录', 'history'],
   export: ['平台导出', 'box']
@@ -243,7 +244,7 @@ function nav() {
     .map(([a, [t, i]]) => btn('nav:' + a, t, i, active === a ? 'active' : '')).join('');
   $('#toolbar').innerHTML=(batch?
     btn('nav:issues','本地文件工具','folder','line switch-mode'):
-    btn('nav:quality','批次质检','layer','line switch-mode')+btn('load','导入数据','up','primary'));
+    (typeof qualityLoad==='function'?btn('nav:quality','批次质检','layer','line switch-mode'):'')+btn('load','导入数据','up','primary'));
 }
 
 function hero() {
@@ -275,15 +276,16 @@ function render() {
     qualityLoad({job:new URLSearchParams(location.search).get('job') || qualityState?.current?.id});
     return
   }
-  if(new URLSearchParams(location.search).has('job')) qaRoute(null);
+  if(typeof qaRoute==='function'&&new URLSearchParams(location.search).has('job')) qaRoute(null);
   const alert = S.qualityPending ? hint(S.doc?.quality_pending?.kind==='local_demo'?'演示样例仅供核对，不能作为正式评测集导出。':'该原稿仅供核对。需要修订或正式导出时，请返回原批次处理。') : S.mismatch ? `<div class="note">${icon('alert')}<div><strong>主表和建集稿不一致</strong>　核对差异后再继续修订。</div>${btn('sync','查看差异','arrow','line small push')}</div>` :
     S.gold ? hint('当前为金集的本地副本。修改不会覆盖原表。仅凭主表无法核实完整工具参数和记忆来源。') :
     S.kind === 'sheet' ? hint('仅导入了表格。可以定位主表问题，实际工具参数、合法分支和记忆来源需要配套建集稿。') :
     S.kind === 'report' ? hint('正在查看历史问题清单。结论可能已过期，导入当前建集稿后再修订或导出。') : '';
   const plain = S.kind === 'report' || S.kind === 'platform';
   $('#app').innerHTML = hero() + alert + (active === 'issues' && !plain ? stats() : '') + (
-    active === 'stats' ? coverageView() : active === 'history' ? historyView() : active === 'export' ? exportView() :
+    active === 'sample' ? sampling.page() : active === 'stats' ? coverageView() : active === 'history' ? historyView() : active === 'export' ? exportView() :
     S.platform ? platformView() : `<section class="layout"><aside class="card left" id="list"></aside><section class="card right" id="detail"></section></section>`);
+  if (active === 'sample') sampling.render();
   if ($('#list')) {
     listView();
     detailView()
@@ -1186,17 +1188,474 @@ document.addEventListener('change', ev => {
   }
 });
 window.addEventListener('beforeunload', event => {
-  if (dirty || $('#qaReason')?.value.trim() || (modal.open && qaDialog && $('#qaWhy')?.value.trim())) {
+  if (dirty || $('#qaReason')?.value.trim() || (modal.open && typeof qaDialog!=='undefined' && qaDialog && $('#qaWhy')?.value.trim())) {
     event.preventDefault();
     event.returnValue = ''
   }
 });
 window.addEventListener('DOMContentLoaded', () => {
+  installGuide();
   api('open').then(r => {
-    if(new URLSearchParams(location.search).get('job')) active='quality';
+    if(typeof qualityLoad==='function'&&new URLSearchParams(location.search).get('job')) active='quality';
+    else if(new URLSearchParams(location.search).get('tab')==='sample')active='sample';
     else if(r.gold) active='data';
     apply(r);
   }).catch(ex => {
     $('#app').innerHTML = noData('未能连接检测器', ex.message, 'fail')
   });
 });
+
+function qaNumber(k){
+  const m=/^Session-(\d+)\/T(\d+)$/.exec(k);
+  return m?'会话 '+Number(m[1])+' · 第 '+Number(m[2])+' 轮':k||'批次问题';
+}
+
+// The tutorial is a separate local page. Keep the working DOM, draft inputs,
+// filters and scroll position intact while reading it. Never run a job here.
+function installGuide() {
+  const root=$('#guidePage'), link=$('#guideLink'), back=$('#guideReturn');
+  const pages=[...root.querySelectorAll('article')];
+  const menu=$('#guideMenu'), select=$('#guideSelect');
+  const prev=$('#guidePrev'), next=$('#guideNext'), originalTitle=document.title;
+  let position=0, savedY=0, priorFocus, sourceHash='';
+  const path=i=>'#guide/'+pages[i].id;
+  pages.forEach((page,i)=>{
+    const title=page.querySelector('h2').textContent;
+    const item=document.createElement('button');
+    item.innerHTML='<span>'+String(i+1).padStart(2,'0')+'</span>'+e(title);
+    item.addEventListener('click',()=>turn(i));
+    menu.append(item);
+    select.add(new Option((i+1)+'　'+title,String(i)));
+    page.querySelector('h2').tabIndex=-1;
+  });
+  function show(i,focus=true){
+    if(root.hidden){
+      savedY=window.scrollY;
+      priorFocus=document.activeElement;
+      document.body.classList.add('guiding');
+      $('#app').hidden=true;
+      root.hidden=false;
+    }
+    position=i;
+    pages.forEach((page,n)=>{
+      page.hidden=n!==i;
+      if(n===i)menu.children[n].setAttribute('aria-current','page');
+      else menu.children[n].removeAttribute('aria-current');
+    });
+    select.value=String(i);
+    prev.disabled=i===0;
+    next.textContent=i+1===pages.length?'返回工作台':'下一页';
+    $('#guidePageNumber').textContent='第 '+(i+1)+' 页，共 '+pages.length+' 页';
+    $('#guideIndex').textContent='使用教程　/　'+String(i+1).padStart(2,'0');
+    const heading=pages[i].querySelector('h2');
+    document.title=heading.textContent+' · 使用教程 · 布米';
+    if(focus)heading.focus({preventScroll:true});
+    window.scrollTo(0,0);
+  }
+  function turn(i,focus=true){
+    if(i<0||i>=pages.length)return;
+    history.replaceState(history.state,'',path(i));
+    show(i,focus);
+  }
+  function close(){
+    if(root.hidden)return;
+    if(location.hash.startsWith('#guide/')){
+      const url=new URL(location.href);
+      url.hash=sourceHash;
+      history.replaceState(history.state,'',url);
+    }
+    root.hidden=true;
+    $('#app').hidden=false;
+    document.body.classList.remove('guiding');
+    document.title=originalTitle;
+    (priorFocus?.isConnected&&priorFocus!==document.body?priorFocus:link).focus({preventScroll:true});
+    window.scrollTo(0,savedY);
+  }
+  function route(){
+    const i=pages.findIndex((page,n)=>path(n)===location.hash);
+    if(i>=0)show(i);
+    else close();
+  }
+  link.addEventListener('click',()=>{
+    if(modal.open||waiting)return;
+    sourceHash=location.hash;
+    history.pushState(null,'',path(0));
+    show(0);
+  });
+  back.addEventListener('click',close);
+  prev.addEventListener('click',()=>turn(position-1));
+  next.addEventListener('click',()=>position===pages.length-1?close():turn(position+1));
+  select.addEventListener('change',()=>turn(Number(select.value),false));
+  document.addEventListener('keydown',event=>{
+    if(root.hidden||event.altKey||event.ctrlKey||event.metaKey||(event.target===select&&event.key!=='Escape'))return;
+    if(event.key==='Escape')close();
+    else if(event.key==='ArrowRight')turn(position+1);
+    else if(event.key==='ArrowLeft')turn(position-1);
+    else return;
+    event.preventDefault();
+  });
+  window.addEventListener('hashchange',route);
+  route();
+}
+
+// Keep both workspaces in the original script set so running inspectors can reload safely.
+// Sampling uses only the current inspector snapshot. No batch writes or model requests.
+const sampling=(()=>{
+  const axes={scene:'一级场景',task:'二级任务',tier:'难度',combo:'维度组合',length:'会话长度'};
+  const modes={balanced:'均匀分配',proportional:'按原比例',random:'完全随机',custom:'自定义数量'};
+  const labels={todo:'待核对',ok:'未发现问题',issue:'发现问题'};
+  function allocate(caps,n,mode){
+    const counts=caps.map(()=>0),total=caps.reduce((a,b)=>a+b,0);
+    if(!Number.isInteger(n)||n<0||n>total)throw Error('抽检数量超出可选范围');
+    if(!n)return counts;
+    if(mode==='proportional'){
+      const order=caps.map((cap,i)=>{
+        counts[i]=Math.floor(n*cap/total);
+        return {i,rem:n*cap%total};
+      }).sort((a,b)=>b.rem-a.rem);
+      const extra=n-counts.reduce((a,b)=>a+b,0);
+      for(let i=0;i<extra;i++)counts[order[i].i]++;
+    }else{
+      while(n>0)for(let i=0;i<caps.length&&n;i++){
+        if(counts[i]<caps[i]){counts[i]++;n--}
+      }
+    }
+    return counts;
+  }
+  function shuffle(items){
+    const a=items.slice();
+    for(let i=a.length-1;i>0;i--){
+      const j=Math.floor(Math.random()*(i+1));
+      [a[i],a[j]]=[a[j],a[i]];
+    }
+    return a;
+  }
+  function plan(rows,{filters,axis,mode,size,unit,quotas,priority}){
+    const pool=rows.filter(r=>Object.entries(filters).every(([key,v])=>!v||
+      (key==='dim'?r.dims.includes(v):r[key]===v)));
+    const buckets=new Map();
+    for(const r of pool){
+      if(!buckets.has(r[axis]))buckets.set(r[axis],[]);
+      buckets.get(r[axis]).push(r.id);
+    }
+    const groups=Array.from(buckets,([label,ids])=>({label,ids}));
+    const percent=unit==='percent';
+    let count=percent?Math.ceil(pool.length*size/100):Number(size),error='';
+    if(!pool.length)error='筛选范围内没有可抽检的轮次，请调整条件。';
+    else if(mode==='custom'){
+      count=0;
+      for(const g of groups){
+        const value=quotas.get(g.label)??0;
+        g.n=Number(value);
+        if(value===''||!Number.isInteger(g.n)||g.n<0||g.n>g.ids.length){
+          error='各类数量须为整数，不能超过对应的可选轮数。';break;
+        }
+        count+=g.n;
+      }
+      if(!error&&!count)error='请至少为一个类别分配 1 轮。';
+    }else if(!Number.isInteger(Number(size))||size<1||size>(percent?100:pool.length)){
+      error='请填写 1 至 '+(percent?100:pool.length)+' 的整数。';
+    }else if(mode!=='random'){
+      // Randomize equal remainders once per setup, never between preview and draw.
+      const order=priority?groups.slice().sort((a,b)=>priority.get(a.label)-priority.get(b.label)):groups;
+      const counts=allocate(order.map(g=>g.ids.length),count,mode);
+      order.forEach((g,i)=>g.n=counts[i]);
+    }
+    return {pool,groups,count,error,mode};
+  }
+  function draw(p){
+    if(p.error)throw Error(p.error);
+    return p.mode==='random'?shuffle(p.pool.map(r=>r.id)).slice(0,p.count):
+      shuffle(p.groups.flatMap(g=>shuffle(g.ids).slice(0,g.n)));
+  }
+
+  // Keep the original row number as the local ID even if a file has duplicate keys.
+  function buildRows(m){
+    const notes=new Map(),sessions=new Map(),seen=new Map();
+    function add(id,text){
+      if(text&&id!=null){
+        if(!notes.has(id))notes.set(id,new Set());
+        notes.get(id).add(text);
+      }
+    }
+    let rows;
+    if(m){
+      const {j}=m;
+      rows=m.rows.map(id=>{
+        const r=j.rows[id],dims=Object.keys(r.points||{}).filter(k=>r.points[k]?.length);
+        return {id,key:id,scene:j.scope[id],task:r.task,tier:r.difficulty,text:r.text,reply:r.reply,
+          dims:dims.map(k=>qaDims[k]||k),status:m.state(id),row:r};
+      });
+      for(const q of [...j.issues,...(j.advice||[])])add(q.key,[q.code,q.reason].filter(Boolean).join(' · '));
+    }else{
+      rows=S.rows.map(([num,r],i)=>({id:String(i),key:[r[0],r[4]].join('/'),num,scene:r[1],task:r[2],
+        tier:r[3],text:r[5],reply:r[6],dims:String(r[9]||'').split(/[,，、;；\n]/).map(v=>v.trim()).filter(Boolean),
+        positive:r[7],negative:r[8]}));
+      const lookup=new Map(rows.map(r=>[r.num,r.id])),keys=new Map(rows.map(r=>[r.key,r.id]));
+      for(const q of issues)if(q.level!=='info'&&!q.reviewed)
+        add(lookup.get(q.row)??keys.get(ikey(q)),[q.code,q.reason].filter(Boolean).join(' · '));
+    }
+    for(const r of rows){
+      r.session=r.key.split('/')[0];
+      if(!sessions.has(r.session))sessions.set(r.session,[]);
+      sessions.get(r.session).push(r);
+      for(const a of ['scene','task','tier'])r[a]=String(r[a]||'未标注');
+      r.combo=[...new Set(r.dims)].sort().join(' + ')||'未标注';
+      const text=String(r.text||'').replace(/\s+/g,'');
+      if(!text)add(r.id,'用户原话为空');
+      else{
+        if(!seen.has(text))seen.set(text,[]);
+        seen.get(text).push(r);
+      }
+      if(!String(r.reply||'').trim())add(r.id,'缺少参考回复');
+      if(Array.from(String(r.reply||'')).length>100)add(r.id,'参考回复超过 100 字，请核对口播长度');
+      if(!r.dims.length)add(r.id,'缺少评测维度');
+      if(!m&&(!r.positive||!r.negative))add(r.id,'正向或负向答分点缺失');
+      if((M.tools||[]).some(t=>String(r.reply||'').includes(t)))add(r.id,'参考回复直接提到了工具名');
+    }
+    for(const same of seen.values())if(same.length>1)for(const r of same)add(r.id,'原话在题库中重复出现，共 '+same.length+' 轮');
+    for(const r of rows){
+      r.history=sessions.get(r.session);
+      r.length=r.history.length+' 轮';
+      r.hints=[...notes.get(r.id)||[]];
+    }
+    return rows.filter(r=>r.status!=='unseen');
+  }
+  const memory={};
+  function priorities(rows,axis){
+    return new Map(shuffle([...new Set(rows.map(r=>r[axis]))]).map((name,i)=>[name,i]));
+  }
+  function defaults(rows,batch){
+    const passed=rows.filter(r=>r.status==='passed').length;
+    return {mode:'balanced',axis:'scene',unit:'count',size:Math.min(10,passed||rows.length),
+      filters:{status:batch&&passed?'passed':''},quotas:new Map(),priority:priorities(rows,'scene')};
+  }
+  function workspace(m){
+    const scope=m?'batch':'file';
+    const token=m?[m.j.id,m.j.version]:[sid,S.version,S.source];
+    const identity=JSON.stringify(token);
+    if(memory[scope]?.identity!==identity){
+      const rows=buildRows(m);
+      memory[scope]={identity,rows,index:new Map(rows.map(r=>[r.id,r])),batch:!!m,
+        config:defaults(rows,!!m),title:m?m.j.title:S.name,version:token[1],job:m?.j.id};
+    }
+    return memory[scope];
+  }
+  const button=(action,label,cls='line',id='',off=false)=>`<button type="button" data-spot="${action}" data-id="${e(id)}" class="${cls}" ${off?'disabled':''}>${e(label)}</button>`;
+  const choices=(values,chosen)=>Object.entries(values).map(([id,name])=>opt(id,chosen,name)).join('');
+  const slots=(rows,field)=>[...new Set(rows.flatMap(r=>field==='dim'?r.dims:r[field]))];
+  function setup(w){
+    const c=w.config;
+    const select=(key,title,values)=>`<label>${title}<select data-setting="${key}">${choices(values,c[key])}</select></label>`;
+    const filter=(key,title)=>`<label>${title}<select data-filter="${key}">${opt('',c.filters[key],'全部')}${opts(slots(w.rows,key),c.filters[key])}</select></label>`;
+    return `<div class="spSetup">
+      <section class="card spPanel">
+        <div class="apart"><h2>抽检设置</h2>${button('reset','重置','link')}</div>
+        <div class="spFields">
+        ${w.batch?`<label>质检状态<select data-filter="status">${choices({'':'全部已质检',passed:'已通过',manual:'待处理',preview:'可修订或待确认'},c.filters.status)}</select></label>`:''}
+        ${filter('scene','一级场景')}${filter('task','二级任务')}${filter('tier','难度')}${filter('dim','评测维度')}${filter('length','会话长度')}
+        </div>
+        <div class="spFields spBorder">
+          ${select('mode','分配方式',modes)}
+          ${select('axis',c.mode==='random'?'查看分布':'分配依据',axes)}
+          ${c.mode==='custom'?'':`${select('unit','抽检规模',{count:'按轮数',percent:'按比例'})}
+          <label>${c.unit==='percent'?'比例（%）':'抽检轮数'}<input id="spSize" type="number" min="1" step="1" value="${e(c.size)}"></label>`}
+        </div>
+        <p class="spHint">${{balanced:'各类尽量等量，数量不足时将名额分给其他类别。',proportional:'根据所选范围内各类占比分配，按小数余量补齐轮数。',random:'从所选范围直接随机抽取，不限定各类数量。',custom:'在分布表中填写各类轮数，填 0 即跳过该类。'}[c.mode]}${c.axis==='combo'?' 多维题按完整组合归类，每轮只计一次。':''}</p>
+      </section>
+      <section class="card spPanel spPlan">
+        <h2>抽检分布</h2>
+        <div class="spTotals" id="spTotals" aria-live="polite"></div>
+        <div id="spBuckets"></div>
+        <div class="spBottom"><p id="spMessage" role="status"></p><div class="actions">
+        ${w.sample?button('back','返回上次结果'):''}${button('draw','开始抽检','primary')}</div></div>
+      </section></div>`;
+  }
+  function preview(w,keep=false){
+    const c=w.config,p=plan(w.rows,c),manual=p.mode==='custom',random=p.mode==='random';
+    if($('#spSize'))$('#spSize').max=c.unit==='percent'?100:p.pool.length;
+    const count=p.error?'—':p.count;
+    $('#spTotals').innerHTML=`<span>可选 <b>${p.pool.length}</b> 轮</span><span>计划抽取 <b>${count}</b> 轮</span><span>覆盖 <b>${p.error||random?'—':p.groups.filter(g=>g.n).length}</b> 类</span>`;
+    const host=$('#spBuckets');
+    if(!keep)host.innerHTML=`<div class="spLine spHeading"><span>${axes[c.axis]}</span><span>可选</span><span>${random?'占比':'抽取'}</span></div>`+
+      p.groups.map((g,i)=>`<div class="spLine"><span>${e(g.label)}</span><span>${g.ids.length}</span>${manual?
+        `<input type="number" data-quota="${i}" min="0" step="1" max="${g.ids.length}" aria-label="${e(g.label)}抽取轮数" value="${e(c.quotas.get(g.label)??0)}">`:
+        `<b>${random?Math.round(g.ids.length/p.pool.length*1000)/10+'%':g.n??'—'}</b>`}</div>`).join('');
+    $('#spMessage').textContent=p.error||(c.unit==='percent'&&!manual?'按比例向上取整，每轮只抽一次。':'每轮只抽一次，抽检不会修改题稿。');
+    $('#spMessage').classList.toggle('spWarn',!!p.error);
+    $('[data-spot="draw"]').disabled=!!p.error;
+  }
+
+  function start(w){
+    const c=w.config,p=plan(w.rows,c);
+    if(p.error)return toast(p.error,true);
+    if(w.sample?.items.some(x=>x.mark!=='todo'||x.note)&&
+        !confirm('重新抽取将替换当前抽检记录。如需保留，请先下载报告。确定重新抽取吗？'))return;
+    const ids=draw(p),picked=new Set(ids);
+    const items=ids.map(id=>({r:w.index.get(id),mark:'todo',note:''}));
+    const distribution=p.groups.map(g=>({category:g.label,available:g.ids.length,selected:g.ids.filter(id=>picked.has(id)).length}));
+    w.sample={items,distribution,selected:items[0],filter:'all',config:{axis:c.axis,mode:c.mode,filters:{...c.filters},
+      available:p.pool.length,count:p.count,percent:c.mode!=='custom'&&c.unit==='percent'?Number(c.size):null}};
+    w.configuring=false;
+  }
+  function summary(sample){
+    const stats={all:sample.items.length,hints:0,todo:0,ok:0,issue:0};
+    for(const {r,mark} of sample.items){stats[mark]++;if(r.hints.length)stats.hints++}
+    return stats;
+  }
+  const visibleItems=s=>s.items.filter(x=>s.filter==='all'||s.filter===x.mark||(s.filter==='hints'&&x.r.hints.length));
+  function result(w){
+    const s=w.sample,stats=summary(s),list=visibleItems(s);
+    if(!list.includes(s.selected))s.selected=list[0];
+    const name={all:'已抽取',hints:'有提示',...labels};
+    const metric=Object.entries(stats).map(([id,n])=>`<button data-spot="filter" data-id="${id}" aria-pressed="${id===s.filter}">${name[id]} <b>${n}</b></button>`).join('');
+    return `<div class="card spPanel spResult">
+      <div class="apart"><h2>抽检结果</h2><div class="actions">${button('configure','调整设置')}${button('report','下载报告','primary')}</div></div>
+      <div class="spSummary">${metric}</div>
+      <details><summary>${modes[s.config.mode]} · 按${axes[s.config.axis]}查看实际分布</summary>
+        ${s.distribution.map(g=>`<div class="apart"><span>${e(g.category)}</span><b>${g.selected} / ${g.available} 轮</b></div>`).join('')}</details>
+      <p class="spHint">提示来自现有检查和本地规则，需人工判断。已核对 ${stats.all-stats.todo} / ${stats.all} 轮。${!stats.todo?(stats.issue?'请查看「发现问题」中的记录。':'已核对的样本均未发现问题。'):''}记录仅保留在当前页面，刷新或版本变化前请下载报告。</p>
+    </div>
+    ${list.length?`<div class="qaGrid">
+      <aside class="card qaSidebar"><div class="apart"><strong>${name[s.filter]} · ${list.length} 轮</strong>${button('next','下一待核对','link','',!stats.todo)}</div>
+        <div class="qaKeys">${list.map(x=>`<div class="qaEntry ${x===s.selected?'current':''}">
+        <button data-spot="pick" data-id="${e(x.r.id)}" aria-pressed="${x===s.selected}">
+          <span class="apart"><b>${e(qaNumber(x.r.key))}</b>${tag(labels[x.mark],x.mark==='ok'?'mint':x.mark==='issue'?'error':'ghost')}</span>
+          <span class="qaExcerpt">${e(x.r.text)}</span><span class="spHint">${e(x.r.task)}${x.r.hints.length?' · 有提示':''}</span>
+        </button></div>`).join('')}</div></aside>
+      ${detail(w,s.selected,list)}</div>`:noData('此分类暂无记录','选择其他分类继续检查。','circle',button('filter','全部样本','line','all'))}`;
+  }
+  function detail(w,x,list){
+    const {r,mark,note}=x,i=list.indexOf(x),prior=r.history.slice(0,r.history.indexOf(r));
+    const m=w.batch?qaModel():null;
+    const canFlag=m?.writable&&!m.j.protected?.some(k=>k===r.id||k===r.session)&&!m.j.isolated.includes(r.id);
+    const rubric=w.batch?rowRubric(r.row):`<details><summary>评分判据</summary><b>得分条件</b><p>${e(r.positive)}</p><b>失分条件</b><p>${e(r.negative)}</p></details>`;
+    return `<section class="card qaBlock" id="spDetail">
+      <div class="apart"><b>${e(r.key)}${r.num!=null?' · 第 '+e(r.num)+' 行':''}</b><div class="actions">
+      ${button('pick','上一题','line small',list[i-1]?.r.id,!i)}${button('pick','下一题','line small',list[i+1]?.r.id,i===list.length-1)}</div></div>
+      <p class="spHint">${m?qaBadge(m,r.id)+' ':''}${e([r.scene,r.task,r.tier+'难度',r.combo].join(' / '))}</p>
+      ${prior.length?`<details><summary>会话前文（${prior.length} 轮）</summary>${prior.map(v=>`<p>${e(v.key)}　${e(v.text)}</p>`).join('')}</details>`:''}
+      <div class="qaDialogue"><span>用户原话</span><h2>${e(r.text)}</h2><div class="qaReply"><b>参考回复</b><div>${e(r.reply||'未提供')}</div></div></div>
+      ${rubric}
+      ${r.hints.length?`<div class="spSignals"><strong>请重点核对</strong>${r.hints.map(text=>`<p>${e(text)}</p>`).join('')}</div>`:'<p class="spHint">本轮暂无检查提示，请核对题意与评分依据。</p>'}
+      <label>抽检备注<textarea id="spNote" rows="2" maxlength="1500" placeholder="发现了什么问题？请说明依据和建议改法。">${e(note)}</textarea></label>
+      <div class="spActions actions">${button('ok','未发现问题','primary')}${button('issue','记录问题','line')}
+        ${mark!=='todo'?button('todo','撤销标记','link'):''}${button('open',w.batch?'完整核验':'查看原题','link')}
+        ${canFlag&&mark==='issue'?button('flag','提交批次反馈','line'):''}</div>
+      <p class="spHint">标记和备注只写入抽检报告。${canFlag?'提交批次反馈需单独确认。':''}</p></section>`;
+  }
+  function download(w){
+    const s=w.sample;
+    const report={source:w.title,job:w.job,version:w.version,scope:'抽检记录，仅代表本次样本',settings:s.config,
+      distribution:s.distribution,summary:summary(s),rows:s.items.map(({r,mark,note})=>({
+        key:r.key,row:r.num,reviewStatus:r.status,scene:r.scene,task:r.task,difficulty:r.tier,dimensions:r.dims,length:r.length,
+        text:r.text,reply:r.reply,signals:r.hints,decision:labels[mark],note}))};
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
+    a.download='布米抽检报告-'+s.items.length+'轮.json';
+    a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  }
+  function page(m){
+    const w=workspace(m);
+    if(!w.rows.length)return noData('暂无可抽检的轮次',m?'请等待批次完成质检。':'请导入含逐轮题目的主表或建集稿。','search');
+    return '<div id="spotPage"></div>';
+  }
+  function render(w=workspace(active==='quality'?qaModel():null)){
+    const host=$('#spotPage');
+    if(!host)return;
+    const setting=!w.sample||w.configuring;
+    host.innerHTML=setting?setup(w):result(w);
+    if(setting)preview(w);
+    else{
+      const cur=host.querySelector('.qaEntry.current');
+      if(cur)cur.parentElement.scrollTop=cur.offsetTop-cur.parentElement.clientHeight/2;
+    }
+  }
+  function current(){
+    return workspace(active==='quality'?qaModel():null);
+  }
+  function action(el){
+    const {spot,id}=el.dataset,w=current(),s=w.sample,c=w.config;
+    const x=s?.selected;
+    switch(spot){
+      case 'reset':w.config=defaults(w.rows,w.batch);break;
+      case 'draw':start(w);break;
+      case 'report':return download(w);
+      case 'configure':w.configuring=true;c.priority=priorities(w.rows,c.axis);break;
+      case 'back':w.configuring=false;break;
+      case 'filter':s.filter=id;break;
+      case 'pick':s.selected=s.items.find(v=>v.r.id===id);break;
+      case 'open':
+        if(!w.batch)return focusItem(Number(x.r.id),'data');
+        return batchAction('open-row',x.r.id,el);
+      case 'flag':
+        if(!x.note.trim())return toast('请先填写问题说明',true);
+        qaFlag(qualityState.current,x.r.id);
+        $('#qaWhy').value=x.note;
+        return;
+      case 'issue':
+      case 'ok':
+      case 'todo':
+        if(spot==='issue'&&!x.note.trim()){
+          $('#spNote').focus();return toast('请在抽检备注中写明发现的问题',true);
+        }
+        x.mark=spot;break;
+      case 'next':{
+        const i=s.items.indexOf(x);
+        s.selected=s.items.slice(i+1).concat(s.items.slice(0,i+1)).find(v=>v.mark==='todo');
+        if(!visibleItems(s).includes(s.selected))s.filter='todo';
+        break;
+      }
+    }
+    render(w);
+    if(['draw','back','configure'].includes(spot))$('#spotPage').scrollIntoView({block:'start'});
+    if(['next','pick'].includes(spot)&&innerWidth<=800)$('#spDetail')?.scrollIntoView({block:'start'});
+  }
+  function listen(){
+    document.addEventListener('click',ev=>{
+      const el=ev.target.closest('#spotPage [data-spot]');
+      if(!el||el.disabled||waiting)return;
+      try{action(el)}catch(err){warning(err)}
+    });
+    document.addEventListener('input',ev=>{
+      const t=ev.target;
+      if(!t.closest('#spotPage'))return;
+      const w=current(),c=w.config;
+      if(t.id==='spNote'){
+        const x=w.sample.selected;
+        x.note=t.value;
+        if(x.mark==='issue'&&!x.note.trim()){
+          x.mark='todo';
+          w.sample.filter='all';
+          render(w);
+          $('#spNote').focus({preventScroll:true});
+        }
+      }
+      if(t.id==='spSize'){c.size=t.value;preview(w)}
+      if(t.hasAttribute('data-quota')){
+        const g=plan(w.rows,c).groups[Number(t.dataset.quota)];
+        c.quotas.set(g.label,t.value);
+        preview(w,true);
+      }
+    });
+    document.addEventListener('change',ev=>{
+      const t=ev.target;
+      if(!t.matches('#spotPage select'))return;
+      const w=current(),c=w.config,{filter,setting}=t.dataset;
+      if(filter)c.filters[filter]=t.value;
+      else c[setting]=t.value;
+      if(setting==='axis')c.priority=priorities(w.rows,c.axis);
+      const n=plan(w.rows,c).pool.length;
+      if(setting==='unit')c.size=t.value==='percent'?10:Math.min(10,n||1);
+      if(filter&&c.unit==='count'&&n&&c.size>n)c.size=n;
+      if(setting==='axis'||filter||setting==='mode'){
+        const p=plan(w.rows,{...c,mode:'balanced'});
+        c.quotas=new Map(p.groups.map(g=>[g.label,g.n??0]));
+      }
+      render(w);
+      $(filter?`[data-filter="${filter}"]`:`[data-setting="${setting}"]`)?.focus({preventScroll:true});
+    });
+  }
+  if(typeof document!=='undefined')listen();
+  return {page,render,allocate,plan,draw,summary};
+})();

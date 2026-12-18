@@ -75,16 +75,25 @@ def test_batch(out=None, repo=None, channel='msedge'):
                 page.locator('#modal').get_by_text('取消', exact=True).click()
                 page.locator('[data-qa="count"][data-id="passed"]').click()
                 assert page.locator('.qaEntry').count() == 2
-                page.locator('[data-qa="sample"]').click()
-                page.locator('#qaSampleScene').select_option(label='行动与办事')
-                page.locator('#qaSize').fill('1')
-                page.locator('[data-qa="draw"]').click()
+                page.locator('#nav [data-id="sample"]').click()
+                page.locator('[data-filter="scene"]').select_option(label='行动与办事')
+                page.locator('#spSize').fill('1')
+                page.locator('[data-spot="draw"]').click()
                 assert page.locator('.qaEntry').count() == 1
                 key = page.locator('.qaEntry button').get_attribute('data-id')
                 assert key in ('Session-003/T01', 'Session-004/T01')
+                assert flatten(state['doc'])[key]['text'] in page.locator('#spDetail h2').inner_text()
+                page.locator('#spNote').fill('需核对语义与工具限制')
+                page.locator('[data-spot="issue"]').click()
+                assert page.locator('[data-spot="filter"][data-id="issue"] b').inner_text()=='1'
+                with page.expect_download() as download:
+                    page.locator('[data-spot="report"]').click()
+                report = json.loads(download.value.path().read_text(encoding='utf8'))
+                assert report['summary']['issue']==1 and report['rows'][0]['key']==key
+                capture(page, name + '-sample')
+                page.locator('[data-spot="open"]').click()
                 page.get_by_text('可见上下文与会话目标', exact=True).click()
                 assert flatten(state['doc'])[key]['text'] in page.locator('#qaDetail h2').inner_text()
-                page.locator('[data-qa="end-sample"]').click()
                 assert page.locator('.qaEntry').count() == 4
             assert state['version'] == store.get(k)['version']
             mobile.locator('[data-qa="all"]').click()
@@ -154,12 +163,16 @@ def test_batch(out=None, repo=None, channel='msedge'):
             assert engine.run(k)['status'] == 'passed'
             desk.locator('[data-qa="refresh"]').click()
             desk.get_by_text('已通过复检', exact=True).wait_for()
-            desk.locator('[data-qa="sample"]').click()
-            desk.locator('#qaSize').fill('1')
-            desk.locator('[data-qa="draw"]').click()
+            desk.locator('#nav [data-id="sample"]').click()
+            desk.locator('#spSize').fill('1')
+            desk.locator('[data-spot="draw"]').click()
             key = desk.locator('.qaEntry button').get_attribute('data-id')
-            desk.locator('[data-qa="flag"]').click()
-            desk.locator('#qaWhy').fill('请补充提醒列表不完整时不能擅自改期的依据。')
+            reason='请补充提醒列表不完整时不能擅自改期的依据。'
+            desk.locator('#spNote').fill(reason)
+            desk.locator('[data-spot="issue"]').click()
+            assert not store.get(k).get('flags')
+            desk.locator('[data-spot="flag"]').click()
+            assert desk.locator('#qaWhy').input_value()==reason
             desk.locator('[data-qa="confirm-flag"]').click()
             desk.get_by_text('待修订', exact=True).wait_for()
             assert desk.locator('[data-qa="download"][data-id="work"]').is_disabled()
