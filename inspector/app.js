@@ -278,7 +278,7 @@ function render() {
   }
   if(typeof qaRoute==='function'&&new URLSearchParams(location.search).has('job')) qaRoute(null);
   const alert = S.qualityPending ? hint(S.doc?.quality_pending?.kind==='local_demo'?'演示样例仅供核对，不能作为正式评测集导出。':'该原稿仅供核对。需要修订或正式导出时，请返回原批次处理。') : S.mismatch ? `<div class="note">${icon('alert')}<div><strong>主表和建集稿不一致</strong>　核对差异后再继续修订。</div>${btn('sync','查看差异','arrow','line small push')}</div>` :
-    S.gold ? hint('当前为金集的本地副本。修改不会覆盖原表。仅凭主表无法核实完整工具参数和记忆来源。') :
+    S.gold ? hint('当前为金集的本地副本，修改不会覆盖原表。基准路径用于统计工具覆盖，完整参数和记忆来源仍需配套建集稿核实。') :
     S.kind === 'sheet' ? hint('仅导入了表格。可以定位主表问题，实际工具参数、合法分支和记忆来源需要配套建集稿。') :
     S.kind === 'report' ? hint('正在查看历史问题清单。结论可能已过期，导入当前建集稿后再修订或导出。') : '';
   const plain = S.kind === 'report' || S.kind === 'platform';
@@ -557,15 +557,36 @@ function bars(data) {
   return Object.entries(data).map(([key, v]) => `<div class="barline"><span>${e(key)}</span><div class="track"><div class="fill" style="width:${Number(v)/max*100}%"></div></div><b>${e(v)}</b></div>`).join('')
 }
 
+function goldToolCoverage(c) {
+  const names = {
+    get_robot_status:'设备状态', adjust_volume:'音量调节', set_tts_voice:'音色切换', sleep_conversation:'会话休眠',
+    capture_robot_camera:'拍摄画面', locate_target:'目标定位', identify_visible_people:'人员识别',
+    get_reminder_clock:'日期与时间', get_reminders:'查询提醒', create_reminder:'创建提醒',
+    modify_reminder:'修改提醒', cancel_reminder:'取消提醒', move_robot:'移动控制',
+    perform_robot_action:'单个动作', execute_robot_plan:'组合动作', stop_robot_motion:'停止运动',
+    resume_robot_motion:'恢复运动', web_search:'联网搜索', render_output:'输出编排'
+  };
+  const tools=Object.entries(c.tools);
+  const summary=[['覆盖工具',tools.length,'种'],['预期调用',c.normal_requests,'次'],
+    ['有调用的轮次',c.tool_turns,'轮'],['考查零调用',c.zero_tool_turns,'轮']];
+  const counts=Object.entries(c.normal_calls).map(([n,count])=>tag(`${n} 次调用 · ${count} 轮`,'mint'));
+  return `<div class="bxFacts">${summary.map(([title,n,unit])=>`<div>${title}<b>${e(n)} ${unit}</b></div>`).join('')}</div>
+    <div class="tags">${counts.join('')}${tag('联网与其他工具同轮 '+c.web_combo_turns+' 轮，其中 '+c.web_combo_ordered+' 轮有先后依赖')}</div>
+    <p class="sub" style="margin-top:12px">按金集原始基准路径统计。同一轮多次使用同一工具只计 1 轮，调用次数逐次计入。实际执行可能因条件分支而变化。</p>
+    ${table(['工具名称','涉及轮数','基准调用次数'],tools.map(([id,v])=>[
+      `${e(names[id]||id)} <code>${e(id)}</code>`,e(v?.turns),e(v?.requests)]),'goldTools')}`;
+}
+
 function coverageView() {
   const c = report.coverage;
   if (!c.turns) return noData('缺少逐轮覆盖数据', '请导入建集稿或包含主表的工作包。', 'chart', btn('load', '导入', 'up', 'primary'));
   const panel = (name, cnt) => `<div class="card widecard"><h2>${name}</h2>${bars(cnt)}</div>`;
   const mem = c.context || {};
-  const tools = c.tools ? table(['工具名称', '涉及轮数', '正常路径调用次数', '声明轮数'], Object.entries(c.tools).map(([k, v]) => [`<code>${e(k)}</code>`, e(v?.turns), e(v?.requests), e(v?.declared_turns)])) : '';
+  const gold = c.tool_source==='gold_baseline' && c.tools;
+  const tools = !gold && c.tools ? table(['工具名称', '涉及轮数', '正常路径调用次数', '声明轮数'], Object.entries(c.tools).map(([k, v]) => [`<code>${e(k)}</code>`, e(v?.turns), e(v?.requests), e(v?.declared_turns)])) : '';
   return `<div class="grid">${panel('场景分布（轮）',c.scenes)}${panel('难度分布（轮）',{...c.difficulty,'无效标签':c.invalid_difficulty})}${panel('评测维度（同一轮可计入多项）',c.dimensions)}${panel('记忆来源（轮）',mem)}</div>
  <div class="card widecard"><h2>任务分布与会话长度</h2>${table(['一级场景','轮数','二级任务与轮数'],Object.entries(M.scenes).map(([k,a])=>[e(k),e(c.scenes[k]),a.map(x=>tag(x+' '+(c.tasks[x]||0),'mint')).join(' ')]))}<div class="tags">${Object.entries(c.session_lengths||{}).map(([k,v])=>tag(k+' 轮会话 '+v+' 个')).join('')}</div></div>
- <div class="card widecard"><h2>工具覆盖</h2>${tools?`<div class="tags">${Object.entries(c.normal_calls||{}).map(([k,v])=>tag(k+' 次调用 · '+v+' 轮','mint')).join('')}${tag('联网与其他工具同轮使用 '+c.web_combo_turns+' 轮')}${tag('有调用顺序要求 '+c.web_combo_ordered+' 轮')}</div><p class="sub" style="margin-top:12px">按题稿的正常路径统计，共需调用工具 ${e(c.normal_requests)} 次。不计可跳过的调用、内部动作和重试。</p>${tools}`:hint('主表缺少完整的工具调用规则，无法统计调用次数。')}</div>`
+ <div class="card widecard" id="toolCoverage"><h2>工具覆盖</h2>${gold?goldToolCoverage(c):tools?`<div class="tags">${Object.entries(c.normal_calls||{}).map(([k,v])=>tag(k+' 次调用 · '+v+' 轮','mint')).join('')}${tag('联网与其他工具同轮使用 '+c.web_combo_turns+' 轮')}${tag('有调用顺序要求 '+c.web_combo_ordered+' 轮')}</div><p class="sub" style="margin-top:12px">按题稿的正常路径统计，共需调用工具 ${e(c.normal_requests)} 次。不计可跳过的调用、内部动作和重试。</p>${tools}`:hint(S.gold?'当前副本与金集基准记录不匹配。请先保存修改，再重新载入金集以查看原表统计。':'主表缺少完整的工具调用规则，无法统计调用次数。')}</div>`
 }
 const pathNames = {
   batch: '批次',
@@ -1198,8 +1219,10 @@ window.addEventListener('DOMContentLoaded', () => {
   api('open').then(r => {
     if(typeof qualityLoad==='function'&&new URLSearchParams(location.search).get('job')) active='quality';
     else if(new URLSearchParams(location.search).get('tab')==='sample')active='sample';
+    else if(new URLSearchParams(location.search).get('tab')==='stats')active='stats';
     else if(r.gold) active='data';
     apply(r);
+    if(active==='stats'&&location.hash==='#toolCoverage')$('#toolCoverage')?.scrollIntoView();
   }).catch(ex => {
     $('#app').innerHTML = noData('未能连接检测器', ex.message, 'fail')
   });

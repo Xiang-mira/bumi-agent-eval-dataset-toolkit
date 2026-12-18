@@ -1,5 +1,6 @@
 """Local inspection sessions. The authoritative input is immutable; edits create revisions."""
 from pathlib import Path
+from collections import Counter
 from copy import deepcopy
 from datetime import datetime
 from functools import lru_cache
@@ -14,7 +15,7 @@ import zipfile
 import io
 
 from dataset_io import (TOOLS, REV, SCENES, DIM, HEAD, read_grid_with_origin, read_json, make_grid, save,
-                        key, workbook, iter_turns, sha)
+                        key, labels, workbook, iter_turns, sha)
 from check_structure import finding
 from review_state import (reason_valid, digest, signature, location, blockers, mark_followups,
                           annotate, flatten, expire_reviews, FIELDS, category, MODULES)
@@ -62,6 +63,37 @@ def package_integrity(data, captured):
 
 
 GOLD_SHEET = ROOT / 'assets' / 'gold-500.xlsx'
+
+
+GOLD_PATHS = ROOT / 'assets' / 'gold-tool-paths.json'
+# Verified against both the per-turn baseline and the R6 evidence map, including
+# the independently counted tool totals. This contains no permissions or answers.
+GOLD_PATHS_DIGEST = 'dedf14715a55bc9ebfd642f8453e10091fb860fa3355c5de9940c125e3a0dc96'
+
+
+def gold_coverage(rows):
+    """Use the preset's original benchmark paths only for its exact verified grid."""
+    try:
+        data = read_json(GOLD_PATHS)
+        if digest(data) != GOLD_PATHS_DIGEST or digest(rows) != data['grid_sha256']:
+            return None
+    except (OSError, ValueError):
+        return None
+    paths = data['paths']
+    requests, involved, calls = Counter(), Counter(), Counter()
+    combined = zero_controls = 0
+    for _, row in rows:
+        seq = paths[key(row)]
+        requests.update(seq)
+        involved.update(set(seq))
+        calls[str(len(seq))] += 1
+        combined += int('web_search' in seq and len(set(seq)) > 1)
+        zero_controls += int(not seq and DIM['tools'] in labels(row[9]))
+    return dict(tool_source='gold_baseline', normal_calls=dict(sorted(calls.items())),
+                normal_requests=sum(requests.values()), tool_turns=len(rows)-calls['0'],
+                zero_tool_turns=zero_controls, web_combo_turns=combined,
+                web_combo_ordered=len(data['web_ordered']),
+                tools={name:dict(turns=involved[name], requests=requests[name]) for name in TOOLS})
 
 
 @lru_cache(maxsize=1)
@@ -344,11 +376,17 @@ class Work:
             finding(issues, 'PLATFORM-01', where, '按错误信息检查平台契约，修正后重新预检', 'error',
                     *(match or (None, None)), field='平台导入')
             annotate(doc, rows, issues)
+        # A preview of an edit may have different semantics even when its grid is unchanged.
+        preset = None
+        if (data is getattr(self, 'imported', None) and self.gold and not conflict
+                and doc == self.original and not self._supplemented(doc)):
+            preset = gold_coverage(rows)
+        rules = doc if self._supplemented(doc) else None
         if folder is None:
             with tempfile.TemporaryDirectory() as td:
-                result = write_report(td, rows, issues, doc if self._supplemented(doc) else None)
+                result = write_report(td, rows, issues, rules, preset_tools=preset)
         else:
-            result = write_report(folder, rows, issues, doc if self._supplemented(doc) else None)
+            result = write_report(folder, rows, issues, rules, preset_tools=preset)
         return rows, result
 
     @staticmethod

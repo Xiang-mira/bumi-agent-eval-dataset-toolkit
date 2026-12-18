@@ -30,6 +30,15 @@ def run():
             page.goto(server.origin+'/?tab=sample')
             totals = page.locator('#spTotals b')
             assert totals.first.inner_text() == '500'
+            page.locator('[data-a="nav:stats"]').click()
+            coverage = page.locator('#toolCoverage')
+            assert coverage.locator('tbody tr').count() == 19
+            assert '444 次' in coverage.inner_text() and '266 轮' in coverage.inner_text()
+            assert 'undefined' not in coverage.inner_text()
+            assert coverage.locator('tr').filter(has_text='web_search').locator('td').all_inner_texts()[1:] == ['21','24']
+            page.set_viewport_size({'width':390, 'height':840})
+            check_layout()
+            page.locator('[data-a="nav:sample"]').click()
             initial = len(requests)
             select('unit','percent')
             page.locator('#spSize').fill('12')

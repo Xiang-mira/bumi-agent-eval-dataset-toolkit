@@ -58,6 +58,33 @@ class InspectorWork(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.work.change({'action':'demo-fix','ci':0,'ti':0})
 
+    def test_gold_baseline_is_bound_to_the_unmodified_preset(self):
+        from unittest.mock import patch
+        from inspector_work import gold_grid
+        snap = self.work.snapshot()
+        stats = snap['report']['coverage']
+        self.assertEqual(stats['tool_source'], 'gold_baseline')
+        self.assertEqual(stats['normal_calls'], {'0':234,'1':130,'2':94,'3':42})
+        self.assertEqual((stats['tool_turns'],stats['zero_tool_turns']), (266,4))
+        self.assertEqual((stats['web_combo_turns'],stats['web_combo_ordered']), (18,8))
+        self.assertEqual(len(stats['tools']),19)
+        self.assertEqual(sum(v['requests'] for v in stats['tools'].values()),444)
+        self.assertEqual(stats['normal_requests'],444)
+        self.assertEqual(stats['tools']['get_reminders'],dict(turns=23,requests=24))
+        self.assertEqual(stats['tools']['web_search'],dict(turns=21,requests=24))
+        self.assertEqual(stats['tools']['cancel_reminder'],dict(turns=18,requests=23))
+        self.assertEqual((snap['blocked'],snap['report']['affected_turns']), (4,3))
+        self.assertTrue(issues(snap,'SCOPE-03'))
+        self.assertEqual(json.loads(self.work.attachment({'action':'report'})[1])['coverage'],stats)
+        self.assertIn('444 次预期请求',self.work.attachment({'action':'markdown'})[1].decode())
+        with patch('inspector_work.read_json',return_value={'paths':{}}):
+            self.assertIsNone(self.work.snapshot()['report']['coverage']['tools'])
+        self.apply(self.turn(reply='这是一条本地修改后的回复。'))
+        self.assertIsNone(self.work.snapshot()['report']['coverage']['tools'])
+        self.assertEqual(self.work.change({'action':'undo'})['report']['coverage'],stats)
+        self.work.load({'another.json':gold_grid()})
+        self.assertIsNone(self.work.snapshot()['report']['coverage']['tools'])
+
     def test_gold_original_and_reload_do_not_inherit_working_edits(self):
         original = self.work.snapshot()
         self.apply(self.turn(reply='仅用于本地工作副本的验证回复。'))

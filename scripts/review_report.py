@@ -141,7 +141,14 @@ def _markdown(report):
     _table(out, ("一级场景", "轮数", "二级任务及轮数"),
            ((s, c["scenes"][s], _counts({k: c["tasks"][k] for k in tasks})) for s, tasks in SCENES.items()))
     out.append("## 工具覆盖")
-    if c["tools"] is None:
+    if c.get("tool_source") == "gold_baseline":
+        out.extend(["", f"预置金集基准路径涉及 {len(c['tools'])} 种工具，{c['tool_turns']} 轮共 {c['normal_requests']} 次预期请求。"
+                    f"另有 {c['zero_tool_turns']} 轮考查不调用工具。统计不代表实际执行结果。",
+                    "", "、".join(f"{k} 次调用 {v} 轮" for k, v in c["normal_calls"].items()) + "。",
+                    "", f"联网与其他工具同轮 {c['web_combo_turns']} 轮，其中 {c['web_combo_ordered']} 轮有先后依赖。"])
+        _table(out, ("工具", "涉及轮数", "基准调用次数"),
+               ((tool, stats["turns"], stats["requests"]) for tool, stats in c["tools"].items()))
+    elif c["tools"] is None:
         detail = ("仅有主表，工具决策覆盖轮数取自评测维度列。基准调用次数和合法分支需配套规则确认。"
                   if c["turns"] else "缺少有效主表，暂不统计逐轮覆盖。")
         out.extend(["", detail, ""])
@@ -225,7 +232,7 @@ def with_facts(doc,issues):
     return results
 
 
-def write_report(folder, rows, issues, doc=None, changes=None):
+def write_report(folder, rows, issues, doc=None, changes=None, *, preset_tools=None):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     rows, issues = list(rows), with_facts(doc,list(issues))
@@ -242,6 +249,8 @@ def write_report(folder, rows, issues, doc=None, changes=None):
         if not any(i["code"] in ("INPUT-01", "EXPORT-01") for i in issues):
             raise
         stats = coverage(rows)
+    if preset_tools is not None and doc is None:
+        stats.update(preset_tools)
     report = {
         "counts": _ordered((i["level"] for i in issues), STATUS),
         "issue_counts": {code: len(group) for code, group in sorted(by_code.items())},

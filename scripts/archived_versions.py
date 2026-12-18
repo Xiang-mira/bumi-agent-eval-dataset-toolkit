@@ -7,6 +7,8 @@ from review_state import digest
 # Map each supported historical job fingerprint to an independently checked
 # snapshot including the launcher and UI. Early protocols covered only a subset.
 ARCHIVES = {
+    'd12eefad3486259088b53d0638f43a5789d74a2d26825e641b9f8362eb2b2163':
+        'd12eefad3486259088b53d0638f43a5789d74a2d26825e641b9f8362eb2b2163',
     'd142e11f02a002139102dc997219a8cc3563dbf304cd3228c01552656cedbccf':
         'd142e11f02a002139102dc997219a8cc3563dbf304cd3228c01552656cedbccf',
     '42f5977880a8c62df27d0df7cb7aed80e3f4799f47e3f9ece296404163ad0e12':
@@ -79,9 +81,12 @@ def runtime_digest(root):
     hashes = {k:hashlib.sha256((root/k).read_bytes().replace(b'\r\n', b'\n')).hexdigest()
               for k in resources}
     # Older snapshots predate the local preset. Hash the workbook as binary.
-    preset = 'assets/gold-500.xlsx'
-    if (root/preset).is_file():
-        hashes[preset] = hashlib.sha256((root/preset).read_bytes()).hexdigest()
+    for preset in ('assets/gold-500.xlsx', 'assets/gold-tool-paths.json'):
+        if (root/preset).is_file():
+            content = (root/preset).read_bytes()
+            if preset.endswith('.json'):
+                content = content.replace(b'\r\n', b'\n')
+            hashes[preset] = hashlib.sha256(content).hexdigest()
     return digest(hashes)
 
 

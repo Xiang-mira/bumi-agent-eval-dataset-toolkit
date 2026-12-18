@@ -2131,3 +2131,14 @@ body.guiding #guideReturn{display:inline-flex}
   .spSummary button{padding-inline:5px;gap:3px}
   #spotPage :is(select,input){padding-inline:7px}
 }
+
+/* Keep long tool identifiers readable without squeezing the counts. */
+#toolCoverage .goldTools code{display:inline-block;color:var(--sub);margin-left:8px}
+#toolCoverage .goldTools :is(th,td):not(:first-child){text-align:right;white-space:nowrap;width:20%;font-variant-numeric:tabular-nums}
+#toolCoverage .goldTools tbody tr:nth-child(even){background:#f5faf7}
+@media(max-width:620px){
+  #toolCoverage .bxFacts{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #toolCoverage .bxFacts>div{padding:10px}
+  #toolCoverage .goldTools code{display:block;margin:3px 0 0;font-size:11px}
+  #toolCoverage .goldTools :is(th,td){padding:9px 5px;font-size:12px}
+}
