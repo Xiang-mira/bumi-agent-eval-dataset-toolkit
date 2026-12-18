@@ -201,7 +201,7 @@ function apply(response, reset = false, stay = false) {
   };
   issues = [...report.issues].sort((a, b) => order[a.level] - order[b.level]);
   if (reset) {
-    active = 'issues';
+    active = S.gold ? 'data' : 'issues';
     level = group = q = dataQ = sc = tier = '';
     ix = sel = 0;
     showAll = false;
@@ -209,7 +209,7 @@ function apply(response, reset = false, stay = false) {
   }
   if (!stay) {
     ix = Math.max(0, issues.findIndex(i => i.level !== 'info'));
-    page = autoPage(issues[ix])
+    page = active === 'data' ? 'basic' : autoPage(issues[ix])
   }
   if (sel >= S.rows.length) sel = 0;
   render()
@@ -251,7 +251,7 @@ function hero() {
     name = S.name,
     count = S.platform?.cases?.length ?? cv.sessions,
     turns = S.platform ? S.platform.cases.reduce((s, c) => s + c.turns.length, 0) : cv.turns;
-  return `<section class="hero apart"><div style="min-width:0"><div class="heads"><h1>${e(name)}</h1>${tag(S.qualityPending?(S.doc?.quality_pending?.kind==='local_demo'?'演示样例 · 只读':'首审原稿 · 只读'):S.demo?'练习样例':typeLabels[S.kind],'mint')}${S.doc?.batch.schema?tag(S.doc.batch.schema,'ghost'):''}</div><div class="meta"><span>${e(count)} 个会话</span><i></i><span>${e(turns)} 轮对话</span><i></i><span>${S.mismatch?'待核对版本':S.canEdit?'工作副本 · 已修改 '+S.history.length+' 次':S.kind==='report'?'历史记录 · 只读':'本地检查 · 只读'}</span>${S.notes.length?btn('notes','导入说明','info','link small'):''}</div></div><div class="actions">${btn('downloads','下载','down')}${btn('recheck','重新检查','refresh', 'line',S.kind==='report')}${(active==='export'?btn('nav:issues','返回核验','scan','primary'):btn('nav:export','平台导出','share','primary',false,'查看平台导出条件'))}</div></section>`
+  return `<section class="hero apart"><div style="min-width:0"><div class="heads"><h1>${e(name)}</h1>${tag(S.qualityPending?(S.doc?.quality_pending?.kind==='local_demo'?'演示样例 · 只读':S.doc?.quality_pending?.kind==='initial_report'?'首审原稿 · 只读':'工作副本 · 只读'):S.gold?'预置金集':S.demo?'练习样例':typeLabels[S.kind],'mint')}${S.doc?.batch.schema?tag(S.doc.batch.schema,'ghost'):''}</div><div class="meta"><span>${e(count)} 个会话</span><i></i><span>${e(turns)} 轮对话</span><i></i><span>${S.mismatch?'待核对版本':S.canEdit?'工作副本 · 已修改 '+S.history.length+' 次':S.kind==='report'?'历史记录 · 只读':'本地检查 · 只读'}</span>${S.notes.length?btn('notes','导入说明','info','link small'):''}</div></div><div class="actions">${btn('downloads','下载','down')}${btn('recheck','重新检查','refresh', 'line',S.kind==='report')}${(active==='export'?btn('nav:issues','返回核验','scan','primary'):btn('nav:export','平台导出','share','primary',false,'查看平台导出条件'))}</div></section>`
 }
 
 function stats() {
@@ -277,6 +277,7 @@ function render() {
   }
   if(new URLSearchParams(location.search).has('job')) qaRoute(null);
   const alert = S.qualityPending ? hint(S.doc?.quality_pending?.kind==='local_demo'?'演示样例仅供核对，不能作为正式评测集导出。':'该原稿仅供核对。需要修订或正式导出时，请返回原批次处理。') : S.mismatch ? `<div class="note">${icon('alert')}<div><strong>主表和建集稿不一致</strong>　核对差异后再继续修订。</div>${btn('sync','查看差异','arrow','line small push')}</div>` :
+    S.gold ? hint('当前为金集的本地副本。修改不会覆盖原表。仅凭主表无法核实完整工具参数和记忆来源。') :
     S.kind === 'sheet' ? hint('仅导入了表格。可以定位主表问题，实际工具参数、合法分支和记忆来源需要配套建集稿。') :
     S.kind === 'report' ? hint('正在查看历史问题清单。结论可能已过期，导入当前建集稿后再修订或导出。') : '';
   const plain = S.kind === 'report' || S.kind === 'platform';
@@ -390,7 +391,7 @@ function detailView() {
   const related = left ? '' : issues.map((it, n) => ikey(it) === current.k && it.level !== 'info' ? btn('issueOut:' + n, it.code, 'alert', 'pale small') : '').join('');
   const items = visible(),
     j = items.findIndex(([_, n]) => n === (left ? ix : sel));
-  node.innerHTML = `<div class="head apart"><div class="heads"><h2 class="h">${e(row[0])} <span class="crumb">/</span> ${e(row[4])}</h2>${tag(row[1],'mint')}${tag(row[2])}${related||''}</div><div class="h">${btn('case','会话规则','cog','link small')}${btn('prev','','left','square line small',j<1,'上一项')}${btn('next','','right','square line small',j+1>=items.length,'下一项')}</div></div><div class="tabs" id="tabs"></div><div class="scroll content" id="pane"></div><div class="foot">${btn('undo','','undo','square line',!S.undo,'撤销上次修订')}${btn('redo','','redo','square line',!S.redo,'重做上次修订')}<span class="small muted keyinfo" id="saveState">${more?'本轮 '+more+' 项待处理':'仅修改本地副本'}</span><div class="push"></div>${S.demo&&more?btn('demo-fix','示例修正','circle','pale',false,'查看此轮示例修正'):''}${btn('rawTurn','高级编辑','','line')}${btn('save','保存并复检','save','primary')}</div>`;
+  node.innerHTML = `<div class="head apart"><div class="heads"><h2 class="h">${e(row[0])} <span class="crumb">/</span> ${e(row[4])}</h2>${tag(row[1],'mint')}${tag(row[2])}${related||''}</div><div class="h">${btn('case','会话规则','cog','link small')}${btn('prev','','left','square line small',j<1,'上一项')}${btn('next','','right','square line small',j+1>=items.length,'下一项')}</div></div><div class="tabs" id="tabs"></div><div class="scroll content" id="pane"></div><div class="foot">${btn('undo','','undo','square line',!S.undo,'撤销上次修订')}${btn('redo','','redo','square line',!S.redo,'重做上次修订')}<span class="small muted keyinfo" id="saveState">${more?'本轮 '+more+' 项待处理':'仅修改本地副本'}</span><div class="push"></div>${btn('rawTurn','高级编辑','','line')}${btn('save','保存并复检','save','primary')}</div>`;
   pane()
 }
 
@@ -638,7 +639,7 @@ function editor(title, obj, fn, advice) {
 function importer(merge = false) {
   files = [];
   const txt = merge ? '请选择 Skill 返回的修订包或建集稿。请保留原会话、题号、配额和保护范围。确认差异后才会合并。' : '建议同时导入 draft.json 和 dataset.xlsx，也可直接导入工作包 ZIP。单独导入主表时只能检查表内信息。平台文件和历史报告仅供查看。';
-  showDialog(merge ? '合并修订稿' : '导入数据', `<p class="sub">${txt}</p><div class="drop" id="drop"><div class="iconbox">${icon('up')}</div><strong>拖入文件或点击下方按钮选择</strong><span class="muted small">XLSX、XLSM、JSON 或 ZIP，总计不超过 64 MiB</span><input type="file" multiple id="files" accept=".json,.xlsx,.xlsm,.zip"><div class="filelist small"></div></div><label class="field"><div class="fieldhead">工作表名称 <small>多张表使用相同表头时填写</small></div><input id="sheet" placeholder="留空自动识别"></label>${!merge&&S.history.length?hint('导入将替换当前副本。如需保留修改，请先下载工作包。'):''}<div class="actions">${!merge?btn('demo','载入示例','layer','link'):''}${S.doc&&S.canEdit?btn('download:work','下载当前工作包','save','link'):''}</div>`, btn(merge ? 'merge' : 'upload', merge ? '预览合并' : '导入并检测', 'scan', 'primary'));
+  showDialog(merge ? '合并修订稿' : '导入数据', `<p class="sub">${txt}</p><div class="drop" id="drop"><div class="iconbox">${icon('up')}</div><strong>拖入文件或点击下方按钮选择</strong><span class="muted small">XLSX、XLSM、JSON 或 ZIP，总计不超过 64 MiB</span><input type="file" multiple id="files" accept=".json,.xlsx,.xlsm,.zip"><div class="filelist small"></div></div><label class="field"><div class="fieldhead">工作表名称 <small>多张表使用相同表头时填写</small></div><input id="sheet" placeholder="留空自动识别"></label>${!merge&&S.history.length?hint('导入将替换当前副本。如需保留修改，请先下载工作包。'):''}<div class="actions">${!merge?btn('demo','载入金集（500 轮）','layer','link'):''}${S.doc&&S.canEdit?btn('download:work','下载当前工作包','save','link'):''}</div>`, btn(merge ? 'merge' : 'upload', merge ? '预览合并' : '导入并检测', 'scan', 'primary'));
   const pick = list => {
     files = [...list];
     $('.filelist').textContent = files.map(x => x.name + '（' + bytes(x.size) + '）').join('、')
@@ -680,7 +681,7 @@ async function upload(merge) {
 }
 
 function downloads() {
-  showDialog('下载副本与报告', `<div class="block"><h3>工作副本</h3><p class="sub">${S.qualityPending?'只读文件不能另存为可编辑工作包。':S.demo?'样例可用于练习。下载的示例副本仅供查看。':S.canEdit?'下载工作包可保留当前题库与修订记录，下次导入后可继续编辑。':'当前文件无法保存为工作包。'}</p><div class="actions" style="margin-top:12px">${btn('download:work','工作包 ZIP','box','line',!S.canEdit)}${btn('download:draft','建集稿 JSON','file','line',!S.doc)}</div></div><div class="block"><h3>本地检查记录</h3><div class="actions">${btn('download:report','问题清单 JSON','down')}${btn('download:markdown','检查报告 MD','file','line',S.kind==='report')}${btn('download:history','修订记录','history','line',!S.history.length)}</div></div><div class="actions">${btn('handoff','准备修订单','share','line',!S.blocked||S.qualityPending)}${btn('return','合并修订稿','up','line',!S.doc||S.qualityPending)}${btn('nav:export','查看导出条件','arrow','primary push')}</div>`)
+  showDialog('下载副本与报告', `<div class="block"><h3>工作副本</h3><p class="sub">${S.qualityPending?'只读文件不能另存为可编辑工作包。':S.gold?'金集原表保留最初的 500 轮。工作包包含本次修改，重新导入后只读。':S.demo?'样例可用于练习。下载的示例副本仅供查看。':S.canEdit?'下载工作包可保留当前题库与修订记录，下次导入后可继续编辑。':'当前文件无法保存为工作包。'}</p><div class="actions" style="margin-top:12px">${S.gold?btn('download:gold','金集原表 XLSX','down','line'):''}${btn('download:work','工作包 ZIP','box','line',!S.canEdit)}${btn('download:draft','建集稿 JSON','file','line',!S.doc)}</div></div><div class="block"><h3>本地检查记录</h3><div class="actions">${btn('download:report','问题清单 JSON','down')}${btn('download:markdown','检查报告 MD','file','line',S.kind==='report')}${btn('download:history','修订记录','history','line',!S.history.length)}</div></div><div class="actions">${btn('handoff','准备修订单','share','line',!S.blocked||S.qualityPending)}${btn('return','合并修订稿','up','line',!S.doc||S.qualityPending)}${btn('nav:export','查看导出条件','arrow','primary push')}</div>`)
 }
 
 function handoff() {
@@ -903,10 +904,10 @@ async function act(name) {
           qaRoute(null);
         }
       }
-      active = b;
+      active = active==='quality' && b==='issues' && S.gold ? 'data' : b;
       group = sc = q = level = tier = dataQ = '';
       offset = ix = sel = 0;
-      page = b === 'issues' ? autoPage(issues[0]) : 'basic';
+      page = active === 'issues' ? autoPage(issues[0]) : 'basic';
       render();
       return;
     case 'load':
@@ -919,7 +920,7 @@ async function act(name) {
       await upload(a === 'merge');
       return;
     case 'demo': {
-      if (S.history.length && !confirm('载入示例会替换当前副本。确认已保存所需内容并继续吗？')) return;
+      if ((!S.gold || S.history.length) && !confirm('载入金集将替换当前本地副本。已保存需要保留的内容，继续载入吗？')) return;
       const resp = await api('demo');
       modal.close();
       offset = 0;
@@ -1109,12 +1110,6 @@ async function act(name) {
       return;
     case 'applyJson':
       return opener(parse($('#jsonEdit').value));
-    case 'demo-fix':
-      if (dirty) throw Error('请先保存当前编辑或切换题目');
-      return preview('demo-fix', {
-        ci: current.ci,
-        ti: current.ti
-      });
     case 'invalidate':
     case 'retain':
       return preview('turn', {
@@ -1199,6 +1194,7 @@ window.addEventListener('beforeunload', event => {
 window.addEventListener('DOMContentLoaded', () => {
   api('open').then(r => {
     if(new URLSearchParams(location.search).get('job')) active='quality';
+    else if(r.gold) active='data';
     apply(r);
   }).catch(ex => {
     $('#app').innerHTML = noData('未能连接检测器', ex.message, 'fail')

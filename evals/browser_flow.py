@@ -13,7 +13,7 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from inspector import Server
-from inspector_work import REPO
+from inspector_work import REPO, example
 from dataset_io import HEAD, make_grid, read_json, save
 from copy import deepcopy
 
@@ -83,10 +83,34 @@ def main(args):
             return page.evaluate(s)
 
         wait()
-        assert inspect('S.blocked') >= 5
-        assert page.locator('.pick.on').inner_text().find('DIFF-03') >= 0
+        assert inspect("active==='data' && S.gold && S.rows.length===500 && S.report.coverage.sessions===104")
+        assert inspect("S.rows[0][1][0]==='Session-001' && S.rows[499][1][0]==='Session-104'")
+        assert page.locator('[data-a="demo-fix"]').count()==0
         if args.screenshot:
             page.screenshot(path=str(args.screenshot))
+        click('downloads')
+        original = download('download:gold')
+        assert original.read_bytes() == (ROOT / 'assets' / 'gold-500.xlsx').read_bytes()
+        for _ in range(8):
+            click('nextPage')
+        click('row:499')
+        assert inspect("sel===499 && current.t.text===S.rows[499][1][5]")
+        click('nav:stats')
+        assert '会话长度' in page.locator('main').inner_text()
+        click('nav:export')
+        assert page.locator('[data-a="download:formal"]').is_disabled()
+        upload(ROOT / 'assets' / 'example.json')
+        assert not inspect('S.gold')
+        click('load')
+        click('demo')
+        assert inspect("active==='data' && S.gold && S.rows.length===500 && sel===0 && offset===0")
+        print('OK: gold preset, 104 sessions, 500 turns, original download, pagination and reload')
+        # Exercise the issue editor on an isolated faulty fixture, never on the gold source.
+        fixture = scratch / 'editor-fixture.json'
+        save(fixture, example())
+        upload(fixture)
+        assert inspect('S.blocked') >= 5
+        assert page.locator('.pick.on').inner_text().find('DIFF-03') >= 0
         click('nav:export')
         assert page.locator('[data-a="download:formal"]').is_disabled()
         click('nav:issues')

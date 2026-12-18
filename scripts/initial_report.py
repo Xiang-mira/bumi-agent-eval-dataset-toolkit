@@ -18,11 +18,11 @@ import review_report
 import evidence
 import review_reuse
 import qa_contract as qa
-from dataset_io import DIM, HEAD, key, labels, make_grid, main_table, read_grid, save, workbook
+from dataset_io import READ_ONLY_IDS, DIM, HEAD, key, labels, make_grid, main_table, read_grid, save, workbook
 from review_state import digest, flatten, signature
 
 FILES = ('draft.json', 'dataset.json', 'dataset.xlsx', 'report.md', 'report.json')
-WORKBOOK_ID = 'bumi-initial-report-v1'
+WORKBOOK_ID = READ_ONLY_IDS['initial_report']
 
 
 def _check_receipts(store, state):

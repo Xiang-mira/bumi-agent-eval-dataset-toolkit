@@ -44,6 +44,42 @@ class InspectorWork(unittest.TestCase):
         self.work = Work()
         self.good = example(False)
 
+    def test_default_gold_matches_the_full_source_grid(self):
+        from review_state import digest
+        snap = self.work.snapshot()
+        self.assertTrue(snap['gold'] and snap['demo'] and snap['canEdit'])
+        self.assertFalse(snap['ready'] or snap['canPreflight'] or snap['lessonCandidates'])
+        self.assertEqual(len(snap['rows']), 500)
+        self.assertEqual(snap['report']['coverage']['sessions'], 104)
+        self.assertEqual(digest(snap['rows']), 'd96ad6bdff5b422fc3a2d2cab63942504555675475179628454b0a8662f69a63')
+        self.assertEqual(snap['rows'], make_grid(snap['doc']))
+        with self.assertRaisesRegex(ValueError, '演示'):
+            self.work.attachment({'action':'formal'})
+        with self.assertRaises(ValueError):
+            self.work.change({'action':'demo-fix','ci':0,'ti':0})
+
+    def test_gold_original_and_reload_do_not_inherit_working_edits(self):
+        original = self.work.snapshot()
+        self.apply(self.turn(reply='仅用于本地工作副本的验证回复。'))
+        self.assertNotEqual(self.work.snapshot()['rows'], original['rows'])
+        name, raw = self.work.attachment({'action':'gold'})
+        self.assertEqual(raw, (ROOT/'assets'/name).read_bytes())
+        restored = Work()
+        self.assertEqual(restored.snapshot()['rows'], original['rows'])
+        restored.load({name:raw})
+        self.assertTrue(restored.quality_pending)
+        self.assertFalse(restored.snapshot()['canEdit'])
+        self.assertFalse(self.work.snapshot()['lessonCandidates'])
+        self.work.load_demo()
+        again = self.work.snapshot()
+        self.assertEqual(again['rows'], original['rows'])
+        self.assertFalse(again['history'] or again['undo'] or again['redo'])
+        self.assertGreater(again['version'], original['version'])
+        self.load()
+        self.assertFalse(self.work.snapshot()['gold'])
+        with self.assertRaises(ValueError):
+            self.work.attachment({'action':'gold'})
+
     def test_demo_never_publishes_even_after_valid_local_preflight(self):
         self.work.load({'demo.json':encode(self.good)},demo=True)
         self.work.receipt = dict(checked=signature(self.work.doc))
@@ -56,6 +92,19 @@ class InspectorWork(unittest.TestCase):
             restored.load({file:content})
             self.assertTrue(restored.quality_pending)
             self.assertFalse(restored.snapshot()['ready'])
+
+    def test_detached_demo_sheet_is_still_read_only(self):
+        self.work.load({'demo.json':encode(self.good)},demo=True)
+        name, raw=self.work.attachment({'action':'work'})
+        sheet=unpack(raw)['dataset.xlsx']
+        restored=Work()
+        for files in ({'copied.xlsx':sheet}, {'draft.json':encode(self.good),'copied.xlsx':sheet}):
+            restored.load(files)
+            snap=restored.snapshot()
+            self.assertEqual(snap['doc']['quality_pending']['kind'],'local_demo')
+            self.assertFalse(snap['canEdit'] or snap['canPreflight'] or snap['ready'])
+            with self.assertRaisesRegex(ValueError,'只读'):
+                restored.change(dict(action='preflight'))
 
     def test_demo_order_cannot_be_opened_as_a_production_draft(self):
         name, raw = self.work.attachment({'action':'handoff'})
@@ -203,6 +252,8 @@ class InspectorWork(unittest.TestCase):
         self.assertEqual(self.work.original, self.good)
 
     def test_blocking_errors_and_pending_evidence_cannot_be_waived(self):
+        # This check needs known faults, not the current user-facing preset.
+        self.work.load({'demo.json': encode(example())}, demo=True)
         snap = self.work.snapshot()
         self.assertTrue({'error', 'pending', 'review'} <= {i['level'] for i in blockers(snap['report']['issues'])})
         self.assertFalse(snap['canPreflight'])

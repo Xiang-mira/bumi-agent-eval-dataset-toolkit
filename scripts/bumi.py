@@ -3,7 +3,7 @@ import argparse
 from collections import Counter
 from pathlib import Path
 import sys
-from dataset_io import (read_json, save, sha, make_grid, workbook, read_grid, labels, key,
+from dataset_io import (read_json, save, sha, make_grid, workbook, read_grid, read_grid_with_origin, labels, key,
                         DIM, HEAD, iter_turns, PARENT, CTX, SCENES, TOOLS, LEVELS, point)
 from check_structure import structure, parse_groups, finding, REF
 from check_dependencies import dependencies, policy, normal
@@ -211,6 +211,7 @@ def run(args):
     changes = []
     rows = []
     doc = None
+    origin = None
 
     def report():
         write_report(out, rows, issues, doc, changes)
@@ -269,7 +270,9 @@ def run(args):
                 else:
                     rows = read_grid(inp)
             else:
-                rows = read_grid(inp, args.sheet)
+                rows, origin = read_grid_with_origin(inp, args.sheet)
+                if origin and action == 'export':
+                    raise ValueError('只读工作簿不能正式导出，请回到原批次处理')
             if getattr(args, 'spec', None):
                 doc = read_json(args.spec)
         check(doc, rows, issues)
@@ -284,10 +287,14 @@ def run(args):
             if any(x['level'] == 'error' and x['code'].startswith(('ID-', 'POINT-', 'DIM-', 'ROW-00')) for x in issues):
                 finding(issues, 'MAP-04', '现有表格不能无损提取', '修正结构后再提取')
             else:
-                save(out / 'draft.json', extract(rows))
+                extracted = extract(rows)
+                if origin:
+                    extracted['quality_pending'] = {'kind': origin}
+                save(out / 'draft.json', extracted)
         if action in ('build', 'sample') and not any(i['code'] == 'PROTECT-01' for i in issues):
             save(out / 'draft.json', doc)
-            workbook(out / 'dataset.xlsx', rows, template=getattr(args, 'template', None))
+            workbook(out / 'dataset.xlsx', rows, template=getattr(args, 'template', None),
+                     pending=(doc['quality_pending'] or {}) if 'quality_pending' in doc else None)
             from dataset_io import main_table
             main_table(out,rows)
         if action == 'export' and not blockers(issues):

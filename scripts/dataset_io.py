@@ -87,7 +87,51 @@ def grid_rows(data, *, excel=False, max_rows=100000):
     return rows
 
 
+# The 16-column grid has no provenance column. Carry read-only origin in XLSX
+# metadata so detached workbooks and their extracted drafts retain the restriction.
+READ_ONLY_IDS = {'initial_report': 'bumi-initial-report-v1',
+                 'local_demo': 'bumi-local-demo-v1', 'pending': 'bumi-pending-v1'}
+
+
+def legacy_initial_layout(stream):
+    """Recognize pre-marker initial reports without buffering an entire worksheet."""
+    tail = b''
+    frozen = protected = False
+    while chunk := stream.read(65536):
+        xml = tail + chunk.replace(b'\x00', b'')
+        pane = xml.partition(b'<pane ')[2].partition(b'>')[0]
+        protection = xml.partition(b'<sheetProtection ')[2].partition(b'>')[0]
+        frozen |= b'topLeftCell="C2"' in pane and b'state="frozen"' in pane
+        protected |= b'sheet="1"' in protection and b'autoFilter="0"' in protection
+        if frozen and protected:
+            return True
+        # Both tags written by the legacy exporter are shorter than 1 KiB.
+        tail = xml[-1024:]
+    return False
+
+
+def workbook_origin(book, tab, *, legacy=None, path=None):
+    for kind, identifier in READ_ONLY_IDS.items():
+        if book.properties.identifier == identifier:
+            return kind
+    if len(book.worksheets) == 1 and tab.title in ('首审原稿', '首审原稿·待处理'):
+        if legacy is None and path is not None:
+            from zipfile import ZipFile
+            with ZipFile(path) as archive:
+                name = 'xl/worksheets/sheet1.xml'
+                if name in archive.namelist():
+                    with archive.open(name) as stream:
+                        legacy = legacy_initial_layout(stream)
+        if legacy:
+            return 'initial_report'
+    return None
+
+
 def read_grid(path, sheet=None):
+    return read_grid_with_origin(path, sheet)[0]
+
+
+def read_grid_with_origin(path, sheet=None):
     p = Path(path)
     if p.suffix.lower() in ('.xlsx', '.xlsm'):
         book = load_workbook(p, read_only=True, data_only=False, keep_links=False)
@@ -98,13 +142,13 @@ def read_grid(path, sheet=None):
                 raise ValueError('请用 --sheet 指定唯一题库分页')
             tab = options[0]
             tab.reset_dimensions()
-            return grid_rows(tab.iter_rows(values_only=True), excel=True)
+            return grid_rows(tab.iter_rows(values_only=True), excel=True), workbook_origin(book, tab, path=p)
         finally:
             book.close()
     data = read_json(p)
     if not isinstance(data, list):
         raise ValueError('需要首行有题头的二维 JSON')
-    return grid_rows(data)
+    return grid_rows(data), None
 
 
 def point(item):
@@ -156,7 +200,7 @@ def main_table(folder,rows):
     return path
 
 
-def workbook(path, rows, template=None, sheet=None):
+def workbook(path, rows, template=None, sheet=None, *, pending=None):
     if template:
         book = load_workbook(template)
         tab = book[sheet] if sheet else book.active
@@ -223,7 +267,17 @@ def workbook(path, rows, template=None, sheet=None):
             cell.fill = PatternFill('solid', fgColor='164D3D' if header else 'E8F5EC' if j == 2 else 'FFFFFF')
     from openpyxl.worksheet.filters import AutoFilter
     tab.auto_filter = AutoFilter(ref=f'A1:P{max((n for n,_ in rows),default=2)}')
+    if pending is not None:
+        kind = pending.get('kind') if isinstance(pending, dict) else None
+        if kind not in ('initial_report', 'local_demo'):
+            kind = 'pending'
+        book.properties.identifier = READ_ONLY_IDS[kind]
+        tab.protection.sheet = True
+        tab.protection.autoFilter = False
     book.save(path)
     book.close()
-    if read_grid(path, tab.title) != rows:
+    saved_rows, origin = read_grid_with_origin(path, tab.title)
+    if pending is not None and origin != kind:
+        raise ValueError('保存后工作簿缺少只读标识，停止交付')
+    if saved_rows != rows:
         raise ValueError('保存后回读与原题库不一致，停止交付')

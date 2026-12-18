@@ -2,6 +2,7 @@
 from pathlib import Path
 from copy import deepcopy
 from datetime import datetime
+from functools import lru_cache
 import base64
 import json
 import re
@@ -12,7 +13,7 @@ import secrets
 import zipfile
 import io
 
-from dataset_io import (TOOLS, REV, SCENES, DIM, HEAD, read_json, make_grid, save,
+from dataset_io import (TOOLS, REV, SCENES, DIM, HEAD, read_grid_with_origin, read_json, make_grid, save,
                         key, workbook, iter_turns, sha)
 from check_structure import finding
 from review_state import (reason_valid, digest, signature, location, blockers, mark_followups,
@@ -60,7 +61,21 @@ def package_integrity(data, captured):
     return problems
 
 
+GOLD_SHEET = ROOT / 'assets' / 'gold-500.xlsx'
+
+
+@lru_cache(maxsize=1)
+def gold_grid():
+    """Only the packaged workbook opens as a private, editable practice copy."""
+    rows, origin = read_grid_with_origin(GOLD_SHEET)
+    if (origin != 'local_demo' or len(rows) != 500 or len({row[0] for _,row in rows}) != 104):
+        raise ValueError('预置金集文件不完整，请核对安装包。')
+    # Cache only immutable bytes. Work.load parses an independent copy for each tab.
+    return json.dumps([HEAD, *[row for _,row in rows]], ensure_ascii=False).encode('utf8')
+
+
 def example(dirty=True):
+    """Small synthetic fixture for regression tests, never the inspector preset."""
     doc = read_json(ROOT / 'assets/example.json')
     rem = read_json(ROOT / 'assets/reminder-draft.json')['cases'][0]
     c = doc['cases']
@@ -247,8 +262,10 @@ class Work:
         self.lock = threading.RLock()
         self.imported = None
         self.version = 0
-        self.demo = True
-        self.load({'demo.json': json.dumps(example()).encode()}, demo=True)
+        self.load_demo()
+
+    def load_demo(self):
+        self.load({'gold-500.json': gold_grid()}, demo=True)
 
     def load(self, files, sheet=None, demo=False):
         captured = {}
@@ -278,7 +295,8 @@ class Work:
         self.assess(data, state)  # Reject invalid payloads before replacing an open revision.
         self.imported = data
         self.source_hash = digest({n: digest_bytes(v) for n, v in files.items()})
-        self.name = '布米 Agent 综合评测集' if demo else str((doc or {}).get(
+        self.gold = demo and data['kind'] == 'sheet'
+        self.name = ('布米 Agent 评测金集' if self.gold else '布米 Agent 综合评测集') if demo else str((doc or {}).get(
             'batch', {}).get('purpose') or Path(next(iter(files))).stem)[:80]
         self.original = deepcopy(doc)
         self.learned = set()
@@ -348,7 +366,7 @@ class Work:
         if (self.history and not self.demo and self.doc and not active and not self.state[1] and not self.quality_pending
                 and data['kind'] in ('draft', 'paired') and signature(self.doc) not in self.learned):
             tips = lessons.candidates(self.original, self.doc)
-        return {'lessonCandidates': tips, 'version': self.version, 'name': self.name, 'demo': self.demo, 'history': self.history,
+        return {'lessonCandidates': tips, 'version': self.version, 'name': self.name, 'demo': self.demo, 'gold': self.gold, 'history': self.history,
                 'undo': bool(self.undo), 'redo': bool(self.redo), 'kind': data['kind'], 'doc': self.doc, 'rows': rows,
                 'platform': data['platform'], 'notes': data['notes'], 'mismatch': self.state[1],
                 'canonical': make_grid(self.doc) if self.state[1] else [],
@@ -409,7 +427,7 @@ class Work:
         action = p['action']
         if self.state[1] and action not in ('use-sheet', 'use-draft', 'return'):
             raise ValueError('主表与建集稿存在差异，请先选择修订依据')
-        if action in ('turn', 'case', 'demo-fix'):
+        if action in ('turn', 'case'):
             ci, ti = p.get('ci'), p.get('ti')
             if type(ci) is not int or not 0 <= ci < len(self.doc['cases']):
                 raise ValueError('请选择有效的会话编号')
@@ -469,8 +487,6 @@ class Work:
             edit['cases'][ci] = {**val, 'turns': c['turns']}
         elif action == 'batch':
             edit['batch'] = p['value']
-        elif action == 'demo-fix' and self.demo:
-            edit['cases'][ci]['turns'][ti] = example(False)['cases'][ci]['turns'][ti]
         else:
             raise ValueError('不支持该操作')
         impact_guard(self.doc, edit)
@@ -532,7 +548,7 @@ class Work:
             edit, changed, linked = self.candidate(p)
             title = {'turn': '修订题目', 'batch': '补全批次配置', 'case': '修改会话与完成条件',
                      'use-draft': '按建集稿重建主表', 'use-sheet': '同步主表到副本',
-                     'return': '合并 Skill 修订稿', 'demo-fix': '恢复示例参考题'}[action]
+                     'return': '合并 Skill 修订稿'}[action]
             if not p.get('commit'):
                 return dict(preview=True, diff=delta(self.doc, edit, 250), changed=sorted(changed),
                             linked=sorted(linked), stamp=digest([self.version, self.source_hash, edit]), title=title,
@@ -544,6 +560,10 @@ class Work:
 
     def attachment(self, p):
         mode = p['action']
+        if mode == 'gold':
+            if not self.gold:
+                raise ValueError('请先载入预置金集')
+            return GOLD_SHEET.name, GOLD_SHEET.read_bytes()
         if self.demo and mode == 'formal':
             raise ValueError('演示样例不能作为正式评测集导出')
         output_doc = (dict(self.doc,quality_pending={'kind':'local_demo'}) if self.demo and self.doc
@@ -629,7 +649,7 @@ class Work:
                 if blockers(report['issues']) or not self.receipt or self.receipt.get('checked') != signature(self.doc):
                     raise ValueError('本批尚未通过全部核验，或修改后未重新预检')
             save(folder / 'draft.json', output_doc)
-            workbook(folder / 'dataset.xlsx', rows)
+            workbook(folder / 'dataset.xlsx', rows, pending=output_doc.get('quality_pending'))
             from dataset_io import main_table
             main_table(folder,rows)
             save(folder / 'history.json', self.history)

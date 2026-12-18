@@ -14,7 +14,7 @@ import bumi
 from dataset_io import grid_rows, HEAD, read_grid, read_json, save, workbook, make_grid
 from feedback import run
 from inspector_io import load_inputs
-from inspector_work import Work, archived_report
+from inspector_work import Work, archived_report, example
 from review_state import blockers
 from sample_cases import align_append, sample
 
@@ -123,6 +123,7 @@ class Integrity(unittest.TestCase):
 
     def test_order_scope(self):
         w = Work()
+        w.load({'demo.json': json.dumps(example()).encode()}, demo=True)
         name, raw = w.attachment(dict(action='handoff', code='DIFF-03'))
         order = self.folder/name
         order.write_bytes(raw)

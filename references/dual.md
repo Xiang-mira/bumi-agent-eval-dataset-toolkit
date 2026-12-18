@@ -389,7 +389,7 @@ python -B -X utf8 @common deliver 任务编号 --out ../output/工作稿
 python -B -X utf8 @common deliver 任务编号 --out ../output/交付 --repo ../platform
 ~~~
 
-分步命令每次指定新输出目录。`history/quality.json` 含证据映射、问题、决策、版本、差异和模型回执，仅供本地使用。未通过或测试用途的 `draft.json` 带 `quality_pending` 标记，不能用普通导出绕开审核。
+分步命令每次指定新输出目录。`history/quality.json` 含证据映射、问题、决策、版本、差异和模型回执，仅供本地使用。未通过质检或仅供测试的工作稿中，`draft.json` 带 `quality_pending` 标记，`dataset.xlsx` 带只读标识。单独的二维 JSON 不记录审核状态。请保留完整工作包，正式交付须从原批次核验后导出。
 
 在批次的「导出」页，根据用途选择文件。
 

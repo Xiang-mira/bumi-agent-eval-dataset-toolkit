@@ -36,6 +36,7 @@ class Safety(unittest.TestCase):
 
     def test_stale_and_valid_skill_return(self):
         w = self.w
+        w.load({'demo.json': json.dumps(example()).encode()}, demo=True)
         _, order = w.attachment({'action': 'handoff', 'code': 'DIFF-03'})
         z = self.dir / 'order.zip'
         z.write_bytes(order)

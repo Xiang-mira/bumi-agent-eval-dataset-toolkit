@@ -17,7 +17,7 @@ from inspector_work import META, ROOT, REPO, Work, unpack
 PUBLIC = ROOT / 'inspector'
 ASSETS = {'/quality.js': ('quality.js','text/javascript'),'/': ('index.html', 'text/html'), '/styles.css': ('styles.css', 'text/css'),
           '/app.js': ('app.js', 'text/javascript'), '/logo.svg': ('logo.svg', 'image/svg+xml')}
-DOWNLOADS = ('report', 'markdown', 'work', 'draft', 'formal', 'history', 'handoff')
+DOWNLOADS = ('gold', 'report', 'markdown', 'work', 'draft', 'formal', 'history', 'handoff')
 
 
 class Server(ThreadingHTTPServer):
@@ -237,8 +237,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(200,result)
                 if action in ('load', 'demo'):
                     if action == 'demo':
-                        from inspector_work import example
-                        work.load({'demo.json': json.dumps(example()).encode()}, demo=True)
+                        work.load_demo()
                     else:
                         work.load(unpack(data['files']), data.get('sheet') or None)
                     result = work.snapshot()

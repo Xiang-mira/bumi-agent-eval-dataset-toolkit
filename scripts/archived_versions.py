@@ -7,6 +7,10 @@ from review_state import digest
 # Map each supported historical job fingerprint to an independently checked
 # snapshot including the launcher and UI. Early protocols covered only a subset.
 ARCHIVES = {
+    '2642fa7578dc31eca66bad813e3126a7a8b134f0043c2000c71e9932900dc013':
+        '2642fa7578dc31eca66bad813e3126a7a8b134f0043c2000c71e9932900dc013',
+    '493e4b914bd49eaf900ae0cb49163d9d41ed573b85b1db00914a9d5e52c6bd99':
+        '493e4b914bd49eaf900ae0cb49163d9d41ed573b85b1db00914a9d5e52c6bd99',
     'ec561fea8c65728277edf42fc7987c829d1ba6b40896a0290fd5ad2a509ddf7d':
         'ec561fea8c65728277edf42fc7987c829d1ba6b40896a0290fd5ad2a509ddf7d',
     'c7221a40e0b7f16c35396a6d132b7f5059eff30c08090429ec2904ae4096d517':
@@ -68,8 +72,13 @@ def runtime_digest(root):
     for folder, extensions in (('scripts', {'.py','.mjs'}), ('inspector', {'.js','.html','.css','.svg'})):
         resources.extend(p.relative_to(root).as_posix() for p in (root/folder).glob('*')
                          if p.is_file() and p.suffix in extensions)
-    return digest({k:hashlib.sha256((root/k).read_bytes().replace(b'\r\n', b'\n')).hexdigest()
-                   for k in resources})
+    hashes = {k:hashlib.sha256((root/k).read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+              for k in resources}
+    # Older snapshots predate the local preset. Hash the workbook as binary.
+    preset = 'assets/gold-500.xlsx'
+    if (root/preset).is_file():
+        hashes[preset] = hashlib.sha256((root/preset).read_bytes()).hexdigest()
+    return digest(hashes)
 
 
 def launcher(versions, protocol):

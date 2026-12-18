@@ -16,7 +16,7 @@ python -B -X utf8 scripts/bumi.py sample assets/example.json --turns 4 --out out
 python -B -X utf8 scripts/bumi.py export out/new/dataset.xlsx --spec out/new/draft.json --repo 平台源码目录 --out out/checked
 ```
 
-以下命令只在本地处理文件，不启动原生模型。双模型批次的首审包用于核对，带 `quality_pending` 标记的稿件须回原批次处理。请勿删除标记或将首审底稿当作正式交付稿。
+以下命令只在本地处理文件，不启动原生模型。双模型批次的首审包用于核对，带 `quality_pending` 标记的稿件须回原批次处理。从带只读标识的工作簿执行 `extract` 会保留该状态。重新生成主表和抽样也会保留只读限制。请勿删除标记或将首审底稿当作正式交付稿。
 
 - audit 读取未合并的 XLSX、带表头的二维 JSON 或本地建集稿。XLSX 可加 --spec 比对底稿。扫描全部行，不依赖当前筛选。只有平台 JSON 时不逐题报缺档。
 - extract 只提取可还原的本地字段。保留原表，有运行记录时另存原始证据后再处理空白评分模板。提取稿还需补齐业务目标、定档依据、分支和完成条件。

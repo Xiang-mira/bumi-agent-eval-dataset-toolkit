@@ -1139,10 +1139,11 @@ def deliver(store,k,out,repo=None,*,verified=False):
             and s['frozen']['provider']=='native' and s.get('checkedVersion')==contracts.version(s)
             and receipts_complete(store,s)
             and s['frozen']['rules']==store.rules() and not s['issues'] and not blockers(issues)):
-        save(out/'draft.json',d)
+        output_doc = d
     else:
-        save(out/'draft.json',dict(d,quality_pending=dict(status=s['status'],purpose=s['purpose'],version=s['version'])))
-    workbook(out/'dataset.xlsx',rows)
+        output_doc = dict(d,quality_pending=dict(status=s['status'],purpose=s['purpose'],version=s['version']))
+    save(out/'draft.json',output_doc)
+    workbook(out/'dataset.xlsx',rows,pending=output_doc.get('quality_pending'))
     from dataset_io import main_table
     main_table(out,rows)
     write_report(out,rows,issues,d,[])

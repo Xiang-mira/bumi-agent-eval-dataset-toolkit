@@ -13,6 +13,9 @@ from sample_cases import sample
 from review_queue import download
 from openpyxl import load_workbook
 import export_platform
+import bumi
+from inspector_work import Work
+from dataset_io import read_grid_with_origin
 import dual
 
 
@@ -87,6 +90,78 @@ class AuditRegressions(unittest.TestCase):
             job(self.st,'test',self.p,copy)
         with self.assertRaisesRegex(ValueError,'工作副本'):
             export_platform.release(copy,self.folder,ROOT)
+
+    def test_pending_workbook_stays_read_only_after_detaching_and_renaming(self):
+        key=job(self.st,'test',self.p,self.doc,purpose='development')['id']
+        dest=self.folder/'delivery'
+        deliver(self.st,key,dest)
+        file=dest/'dataset.xlsx'
+        rows,origin=read_grid_with_origin(file)
+        self.assertEqual(rows,make_grid(self.doc))
+        self.assertEqual(origin,'pending')
+        local=Work()
+        local.load({'renamed.xlsx':file.read_bytes()})
+        self.assertTrue(local.quality_pending)
+        self.assertFalse(local.snapshot()['canEdit'] or local.snapshot()['canPreflight'])
+        with self.assertRaisesRegex(ValueError,'只读'):
+            local.attachment(dict(action='work'))
+
+    def test_cli_preserves_readonly_on_extract_rebuild_and_sample(self):
+        for kind in ('initial_report','pending','local_demo'):
+            with self.subTest(kind=kind):
+                file=self.folder/(kind+'.xlsx')
+                workbook(file,make_grid(self.doc),pending={'kind':kind})
+                book=load_workbook(file)
+                try:
+                    self.assertTrue(book.active.protection.sheet)
+                finally:
+                    book.close()
+                dest=self.folder/kind
+                args=bumi.parser().parse_args(['extract',str(file),'--out',str(dest)])
+                bumi.run(args)
+                self.assertEqual(read_json(dest/'draft.json')['quality_pending']['kind'],kind)
+                source=self.folder/(kind+'.json')
+                bumi.save(source,dict(self.doc,quality_pending={'kind':kind}))
+                for op,options in [('build',[]),('sample',['--turns','1'])]:
+                    folder=dest/op
+                    args=bumi.parser().parse_args([op,str(source),'--out',str(folder),*options])
+                    self.assertEqual(bumi.run(args),2)
+                    self.assertEqual(read_grid_with_origin(folder/'dataset.xlsx')[1],kind)
+
+    def test_readonly_workbook_cannot_be_published_with_a_separate_spec(self):
+        original=ROOT/'assets/reminder-draft.json'
+        file=self.folder/'input.xlsx'
+        dest=self.folder/'published'
+        workbook(file,make_grid(self.doc),pending={'kind':'initial_report'})
+        args=bumi.parser().parse_args(['export',str(file),'--spec',str(original),'--out',str(dest)])
+        with patch.object(bumi,'release') as publish:
+            self.assertEqual(bumi.run(args),2)
+            publish.assert_not_called()
+        self.assertIn('只读工作簿',read_json(dest/'report.json')['issues'][0]['reason'])
+        self.assertFalse((dest/'draft.json').exists())
+
+    def test_legacy_initial_requires_both_layout_and_title_in_cli(self):
+        file=self.folder/'old.xlsx'
+        workbook(file,make_grid(self.doc))
+        book=load_workbook(file)
+        try:
+            book.active.title='首审原稿'
+            book.save(file)
+            self.assertIsNone(read_grid_with_origin(file)[1])
+            book.active.protection.sheet=True
+            book.active.protection.autoFilter=False
+            book.save(file)
+            self.assertEqual(read_grid_with_origin(file)[1],'initial_report')
+        finally:
+            book.close()
+
+    def test_regular_workbook_remains_editable(self):
+        file=self.folder/'regular.xlsx'
+        workbook(file,make_grid(self.doc))
+        local=Work()
+        local.load({'regular.xlsx':file.read_bytes()})
+        self.assertTrue(local.snapshot()['canEdit'])
+        self.assertIsNone(read_grid_with_origin(file)[1])
 
     def test_filter_includes_all_physical_rows(self):
         out=self.folder/'rows.xlsx'
