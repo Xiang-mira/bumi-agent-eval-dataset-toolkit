@@ -87,9 +87,41 @@ def _validated_components(engine, state, edited, keys, invalid):
     return merged, rejected
 
 
-def prepare(engine, state, edited, keys, *, shared_basis=None, invalid=None):
+def _separate_tool_errors(state, edited, keys, invalid, errors):
+    """Split only scoring edits with unchanged context and shared conditions."""
+    from evidence import related_sessions
+    original, proposed = _cases(state['doc']), _cases(edited)
+    old, new = flatten(state['doc']), flatten(edited)
+    rejected = {}
+    for sessions in related_sessions(state['doc']):
+        part = [k for k in keys if k.split('/')[0] in sessions]
+        bad = [k for k in part if k in errors]
+        if not bad:
+            continue
+        safe = (state.get('revision_requested') and len(sessions) == 1
+                and all(_meta(original[sid]) == _meta(proposed[sid]) for sid in sessions)
+                and all(old[k] == new[k] for k in bad)
+                and all(not any(old[k].get(f) != new[k].get(f)
+                                for f in (old[k].keys() | new[k].keys()) - {'points','review'})
+                        for k in part))
+        for k in bad:
+            reason = f'{k} TOOL-01 {errors[k]}'
+            if safe:
+                rejected[k] = reason
+            else:
+                invalid[k] = reason
+    return rejected
+
+
+def prepare(engine, state, edited, keys, *, shared_basis=None, invalid=None, tool_errors=None):
     """Validate but never replace the actual draft before confirmation."""
-    edited, rejected = _validated_components(engine, state, edited, keys, invalid or {})
+    invalid = dict(invalid or {})
+    isolated = _separate_tool_errors(state, edited, keys, invalid, tool_errors) if tool_errors else {}
+    remaining = [k for k in keys if k not in isolated]
+    if not remaining:
+        raise ValueError(next(iter(isolated.values())))
+    edited, rejected = _validated_components(engine, state, edited, remaining, invalid)
+    rejected.update(isolated)
     before = state['doc']
     old, new = flatten(before), flatten(edited)
     original, revised = _cases(before), _cases(edited)

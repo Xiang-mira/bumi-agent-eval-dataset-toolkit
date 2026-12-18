@@ -17,6 +17,18 @@ def policy(t):
     return p if isinstance(p, dict) else {'mode': None, 'calls': []}
 
 
+def tool_mismatch(p, points):
+    """One contract for proposal preflight and the full dataset validator."""
+    mode = p.get('mode')
+    if mode not in MODES:
+        return '工具模式不合法'
+    if bool(p.get('calls')) != (mode in ('required', 'optional')):
+        return mode + (' 必须列出可调用工具' if mode in ('required', 'optional') else ' 的 calls 必须为空')
+    if bool(points.get('tools')) != (mode != 'not_applicable'):
+        return mode + (' 不可设置 points.tools' if mode == 'not_applicable' else ' 缺少 points.tools 正负判据')
+    return ''
+
+
 def automatic_checks(t, n, cfg):
     """Match the platform's policy and static-argument checks, once per turn."""
     p = policy(t)
@@ -582,7 +594,7 @@ def dependencies(doc, rows, issues):
             continue
         names = [c['name'] for c in calls]
         history[n] = names
-        if mode not in MODES or bool(calls) != (mode in ['required', 'optional']) or bool(pts.get('tools')) != (mode != 'not_applicable'):
+        if tool_mismatch(p, pts):
             err('TOOL-01', '工具模式、调用清单和考点不对应', '区分必调、可选、禁调和不适用', 'J')
         invalid = set(names) - set(TOOLS)
         if invalid:

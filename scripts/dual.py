@@ -768,11 +768,14 @@ class Engine:
         shared_basis={}
         invalid={}
         self.progress(s,'出题角色准备修订稿',completed,len(keys))
-        def request_edits(group):
+        tool_errors={}
+        def request_edits(group,correction=None):
             data=[dict(key=k,turn=idx[k],completion=cases[k.split('/')[0]].get('completion'),
                        risks=[i for i in s['issues'] if i['key']==k],ruling=s['decisions'].get(k)) for k in group]
             for item in data:
                 k=item['key']
+                if correction:
+                    item['tool_correction']=correction[k]
                 item['brief']=s.get('briefs',{}).get(k) or s['request']
                 item['evidence_plan']=s['plans'].get(k)
                 item['contract']=qa.contract(d['batch'],cases[k.split('/')[0]],idx[k],s['frozen'].get('tool_contract'))
@@ -795,13 +798,36 @@ class Engine:
                 prompt+=' 新建题若需大改，可在原意、授权和考点不变时重写题面。请直接给出可预览应用的完整改动，不只给建议。'
             if any(x['ruling'] and x['ruling']['action']=='regenerate' for x in data):
                 prompt+=' 对指定重出的题可更改原话。按原考点、难度、需求和覆盖补题，保留题号并重新核验。'
-            return self.invoke(s,'repair',prompt,data,validate)
+            if correction:
+                prompt+=(' 仅纠正 tool_correction 指出的冲突。相对原题重交该轮完整改动及必要的会话完成条件，'
+                         '保留其他有效修订。不能通过删去用户限制、改变题意或增加工具权限通过校验。')
+            # Never mutate a signed result. Retry only ambiguous tool edits once,
+            # binding the correction to the original row and the failed proposal.
+            edits=deepcopy(self.invoke(s,'repair',prompt,data,validate))
+            errors={}
+            for edit in edits:
+                reason=repair_policy.tool_edit(idx[edit['key']],edit)
+                if reason:
+                    errors[edit['key']]=reason
+            if errors and not correction:
+                prior={e['key']:e for e in edits}
+                retry={k:dict(reason=v,changes=prior[k]['changes'],
+                              case_changes=prior[k].get('case_changes',{})) for k,v in errors.items()}
+                corrected,failed=request_edits(list(retry),retry)
+                answers={e['key']:e for e in corrected}
+                edits=[answers.get(e['key'],e) for e in edits]
+                errors={k:failed.get(k,reason) for k,reason in errors.items()
+                        if k in failed or k not in answers}
+            return edits,errors
 
-        for group,edits in run_groups(groups,request_edits,width):
+        for group,(edits,errors) in run_groups(groups,request_edits,width):
+            tool_errors.update(errors)
             missing=set(group)-{edit['key'] for edit in edits}
             edits=edits+[dict(key=k,changes={}) for k in sorted(missing) if not s['decisions'].get(k)]
             for e in edits:
                 k=e['key']
+                if k in errors:
+                    continue
                 original=idx[k]
                 proposal=dict(original,**e['changes'])
                 narrowed=repair_policy.bounded_change(original,proposal,[i for i in s['issues'] if i['key']==k])
@@ -827,7 +853,12 @@ class Engine:
             completed+=len(group)
             self.progress(s,'出题角色准备修订稿',completed,len(keys))
         try:
-            review_queue.prepare(self,s,change,keys,shared_basis=shared_basis,invalid=invalid)
+            for before in d['cases']:
+                sid=before['sample_id']
+                if 'completion' not in meta_edits.get(sid,{}):
+                    repair_policy.align_completion(before,cases[sid],d['batch'])
+            review_queue.prepare(self,s,change,keys,shared_basis=shared_basis,invalid=invalid,
+                                 tool_errors=tool_errors)
         except (ValueError,KeyError,TypeError,IndexError,AttributeError) as exc:
             if self.store.get(s['id'])['version']!=s['version']:
                 raise
