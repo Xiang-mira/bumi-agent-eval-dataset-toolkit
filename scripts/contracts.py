@@ -91,6 +91,26 @@ def numeric_only(text):
     return bool(re.search(r'只(?:需|要)?(?:说|答|回答|报|给|回|输出|告诉我|给出)(?:一个|出|我)?(?:数字|数值|结果|答案|数量|[^\n，。！？]{0,10}几[本册个张])',text))
 
 
+def unsupported_terms(turn, facts):
+    """Flag imposed names or exact phrasing absent from the user's facts."""
+    pts=turn.get('points',{})
+    items=pts.get('reply',[]) if isinstance(pts,dict) else []
+    if not isinstance(items,list):
+        return
+    for number,raw in enumerate(items,1):
+        try:
+            text=point(raw)['yes']
+        except (KeyError,ValueError,TypeError):
+            continue
+        if not isinstance(text,str) or re.search('例如|比如|可用|不必|无需|不要求|不限定|不得|禁止|不能',text):
+            continue
+        name=re.search(r'(?:称呼|叫)(?:用户|对方|本人)(?:为|作)?[“「"]?([^”」"，。！？、；\s]{1,16})',text)
+        fixed=re.search(r'(?:必须|务必|只能|固定|仅接受).{0,10}?(?:开头|结尾|逐字|原样|原文|称呼)(?:使用|写成|是|为|说)?[“「"]([^”」"]+)[”」"]',text)
+        term=name or fixed
+        if term and term[1] not in facts and term[1] not in ('本人','对方','用户','姓名','名字','昵称','称呼'):
+            yield number,term[1]
+
+
 def point_risks(turn):
     """A hidden calculation is not observable from a numeric-only reply."""
     if not isinstance(turn.get('text'),str) or not isinstance(turn.get('points'),dict):
@@ -138,7 +158,7 @@ def issues(k,t,review,brief,plan):
                    '按建集要求逐字核对指定内容。','human')
     hidden=set()
     for key,note in review.get('observations',{}).items():
-        if not note['observable']:
+        if not note['observable'] or note.get('missing'):
             hidden.add(key)
         if note['duplicate_of']:
             yield item('OBS-02',key,'同一次失败可能被重复归责',note['duplicate_of'],
@@ -215,6 +235,6 @@ def validate_design(rows, answer, brief, quotas):
 
 
 def version(s):
-    return digest([s['doc'],s['frozen'],s['seals'],s['review'],s['request'],s.get('parts'),s.get('receipt_hashes'),
+    return digest([s['doc'],s['frozen'],s['seals'],s['review'],s.get('decisions'),s['request'],s.get('parts'),s.get('receipt_hashes'),
                    s.get('quotas'),s.get('briefs'),s.get('blueprints'),s.get('plans'),
                    s.get('numbering'),s.get('design_history'),s.get('visible'),s.get('qa_proofs')])

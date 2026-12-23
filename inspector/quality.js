@@ -432,7 +432,8 @@ function qaEdit(j,k){
     ${hint('修改的是当前工作版本。保存后需重新核验，已生成的首审包保持不变。请保留考点、引用关系和授权范围。')}
     ${j.columns?.length?hint('本批按历史 16 列位置限制，允许修改 '+e([...j.columns].join('、'))+' 列。其余列及配套规则只读。'):''}
     ${j.candidates?.[k]?'<details><summary>查看本题修订建议</summary>'+qaProposal(j.candidates[k])+'</details>':''}
-    <label>说话人<select id="qaSpeaker" ${j.columns?.length?'disabled':''}>${opts(['A','B','C'],t.speaker??'A')}</select></label>
+    <label>说话人（只读）<select id="qaSpeaker" disabled>${opts(['A','B','C'],t.speaker??'A')}</select></label>
+    ${hint('修订保留原说话人。更换身份会影响授权和记忆来源，需要重新建题核验。')}
     ${textarea('特殊判定规则','qaSpecial',t.special_rules||'',2,!!j.columns?.length)}
     ${textarea('用户原话'+(j.mode!=='create'?'（已有题面只读）':''),'qaText',t.text,3,j.mode!=='create'||locked('F'))}
     ${textarea('参考回复','qaReply',t.reply,2,locked('G'))}
@@ -446,8 +447,6 @@ function qaEdit(j,k){
 function qaEdited(j,{key,more}){
   const row=j.rows[key], t=structuredClone(row);
   const take=(id,orig)=>{const area=document.getElementById(id);return area.value===area.defaultValue?orig:area.value};
-  const speaker=$('#qaSpeaker').value;
-  if(speaker!==(row.speaker??'A'))t.speaker=speaker;
   const special=take('qaSpecial',row.special_rules);
   if(special!==undefined)t.special_rules=special;
   t.text=take('qaText',row.text);

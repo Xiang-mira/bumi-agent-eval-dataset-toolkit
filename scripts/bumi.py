@@ -211,6 +211,16 @@ def check(doc, rows, issues):
         structure(expected,full,True)
         issues.extend(x for x in full if x not in issues)
     dependencies(doc, expected, issues)
+    from contracts import unsupported_terms
+    history={}
+    for (case,_,turn),(num,row) in zip(iter_turns(doc),expected,strict=True):
+        prior=history.setdefault(case['sample_id'],[])
+        prior.append(str(turn.get('text','')))
+        facts='\n'.join(prior+[str(case.get('preconditions',{})),str(doc['batch'].get('environment',''))])
+        for number,term in unsupported_terms(turn,facts):
+            finding(issues,'REQ-05',f'回复第 {number} 项限定了未见依据的称呼或措辞',
+                    '核对用户要求、历史授权及独立业务依据。没有依据时接受等价表达。',
+                    'review',num,row,'回复质量',term)
     from identity_memory import validate
     validate(doc,issues)
     from dataset_insights import validate_design,check_targets as feature_targets
@@ -331,7 +341,7 @@ def run(args):
         supplied=getattr(args,'tool_contract',None)
         custom=profile(read_json(supplied)) if supplied else {}
         if doc and (custom or action=='export'):
-            extra_checks(doc,custom,issues)
+            extra_checks(doc,custom,issues,publishing=action=='export')
         unchanged()
         if action == 'extract':
             if any(x['level']=='error' and (x['code'].startswith(('ID-','ROW-00')) or x['code'] in ('POINT-01','POINT-02','DIM-01')) for x in issues):

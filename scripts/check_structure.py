@@ -15,6 +15,14 @@ def finding(report, code, reason, fix, level='error', num=None, row=None, field=
     if row and actual == '' and re.fullmatch(r'[A-P](?::[A-P])?', field):
         cells = row[ord(field[0]) - 65:ord(field[-1]) - 64]
         actual = cells[0] if len(cells) == 1 else cells
+    # Internally the legacy grid is used by review/repair. Locate *sheet*
+    # diagnostics in the source layout without changing permission codes.
+    fmt = getattr(row, 'source_format', '')
+    if fmt in ('current', 'gold'):
+        first, last = ('G','H') if fmt=='current' else ('F','G')
+        field = {'F':first, 'G':last, 'H':'I:K', 'I':'配套负向判据',
+                 'F:I':first+':K', 'H:I':'I:K', 'H:J':'I:K', 'J':'I:K',
+                 'K':'I', 'A:P':'A:L'}.get(field, field)
     report.append(dict(code=code, level=level, row=num, session=row[0] if row else '',
                        turn=row[4] if row and len(row) >= 5 else '', field=field,
                        actual=actual, reason=reason, fix=fix))
@@ -109,11 +117,11 @@ def structure(rows, issues, structured=False):
         if compact:
             for column,v in zip(('上下文与记忆','工具调用','回复质量'),r.source_cells[8:11]):
                 marks=''.join(c for c in v if c in CIRC)
-                if not v or marks!=CIRC[:len(marks)] or (marks and not v.startswith('①')):
+                if v!='N/A' and (not marks or marks!=CIRC[:len(marks)] or not v.startswith('①')):
                     add('POINT-06','考点列为空或编号不连续','不适用填 N/A，其余从①连续排列',column)
             if not r.special_rules:
                 add('ROW-04','缺少特殊判定规则','没有特殊规则时填 N/A','特殊判定规则')
-        if re.search(r'(?:给|判|计|得|扣|为|记)\s*[1一]\s*分(?!钟)',pos+' '+neg+' '+getattr(r,'special_rules','')):
+        if re.search(r'(?:给|判|计|得|扣|为|记|按|打|计作|判为|给予)\s*(?:[1一]|半|0?\.5|1\.5)\s*分(?!钟|之|贝|米)|(?:允许|给予|可以|应当)部分给分',pos+' '+neg+' '+getattr(r,'special_rules','')):
             add('POINT-11','单项出现部分计分','二元考点仅判 0 或 2，拆开可独立出错的行为','特殊判定规则')
         if old and (scene=='个性化记忆' or (fmt=='gold' and r.source_cells[7] not in ('','N/A')) or
                     (fmt=='legacy' and '意图理解' in r.source_cells[9])):
@@ -132,7 +140,7 @@ def structure(rows, issues, structured=False):
         if tier not in LEVELS:
             add('DIFF-01', '难度缺失或无效', '核对真实考点后选择低、中、高', 'D')
         if not text or len(text) > 4000 or not reply or not pos or (not compact and not neg):
-            add('ROW-01', '对话、回复、正负判据缺失或原话超过 4000 字', '补全 F 到 I 并核对长度', 'F:I')
+            add('ROW-01', '对话、回复、正负判据缺失或原话超过 4000 字', '补全用户指令、参考回答和适用判据，并核对长度', 'F:I')
         # A speaker change can be confused with a new instruction. Retain quoted and dictated material.
         embedded=quoted_material(text)
         unquoted=re.sub(r'“[^”]*”|「[^」]*」|《[^》]*》','',text)

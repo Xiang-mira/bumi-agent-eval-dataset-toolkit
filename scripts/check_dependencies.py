@@ -2,6 +2,7 @@
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from review_state import reason_valid
+from reminder_guards import UNIQUE
 from design_checks import completion_checks, memory_risks, turn_checks, context_risks
 from dataset_io import REVISIONS
 from dataset_io import DIM, CTX, LEVELS, TOOLS, clean, iter_turns, key, point, REV
@@ -186,7 +187,7 @@ def _language_checks(row, names, calls, mode, ordered, branches, last_device, er
         elif ordered and not implied:
             err('ORDER-01', '同轮检索与普通工具要求先后执行', '确认存在上游数据依赖或明确用户顺序要求', 'F', 'review')
     if 'get_reminders' in names:
-        if re.search('只有一条|唯一一条|仅有一条|只有一个|仅当.*唯一', text) and set(required) & {'modify_reminder', 'cancel_reminder'}:
+        if UNIQUE.search(text) and set(required) & {'modify_reminder', 'cancel_reminder'}:
             unique = any(b['id'] == 'unique' or re.search(r'唯一|只有一条', clean(b.get('requirement')))
                          for b in branches)
             ask = re.search(r'(?:多条|好几条|两条|不止一条|不唯一|多个).{0,10}(?:问我|追问|澄清|先问|先确认)', text)
@@ -558,8 +559,13 @@ def dependencies(doc, rows, issues):
                 pair = point(item)
                 if set(pair) - ({'yes', 'no'} if d == 'tools' else {'yes', 'no', 'id', 'critical', 'condition', 'prefixOnly', 'contextScope', 'evidence','category','core_reason'}) or not all(isinstance(pair.get(k), str) and pair[k].strip() for k in ('yes', 'no')):
                     err('POINT-04', '正负判据空缺或条款字段未映射', '填写明确的 yes 和 no，工具条件放在策略里', 'H:I')
-                if 'contextScope' in pair and (d != 'context_memory' or pair['contextScope'] not in (['memory','session','both'] if t.get('memory') else ['session'] if row[10] == CTX[0] else ['memory', 'both'])):
-                    err('MEM-03', '平台记忆范围与 K 列不一致', '按证据范围填写 contextScope', 'K')
+                if 'contextScope' in pair:
+                    # Event-backed scope is checked against the concrete source and
+                    # role by identity_memory. Legacy rows only have session refs.
+                    allowed = ('session',) if row[10] == CTX[0] else (
+                        ('memory','both','session') if t.get('memory') else ('memory','both'))
+                    if d != 'context_memory' or pair['contextScope'] not in allowed:
+                        err('MEM-03', '平台记忆范围与上下文不一致', '按证据范围填写 contextScope', 'points.context_memory')
         primary=t.get('primary')
         if 'primary' in t and (not isinstance(primary,str) or primary not in DIM or not pts.get(primary)):
             err('DIFF-07','主考点没有适用判据','选择实际存在的主考维度','primary')

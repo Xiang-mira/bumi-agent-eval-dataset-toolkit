@@ -64,6 +64,8 @@ class ReviewHardening(unittest.TestCase):
 
     def test_rebuilt_claim_updates_only_approved_row_proofs(self):
         for accepted in (True,False):
+            # Both decisions use the same claim and must start with no prior duplicate.
+            self.store = Store(self.root, 'claim-'+str(accepted))
             provider = Conflict()
             provider.deny = not accepted
             state = self.create(1,provider)

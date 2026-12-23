@@ -149,6 +149,11 @@ def shared_context(parts, request, tool_scope):
         if scope is not None and frozen != scope:
             raise ValueError('整批 batch.tools 与冻结工具清单不一致')
         scope = frozen
+    unavailable = next((part['unavailable'] for part in parts if part.get('unavailable')),[])
+    if unavailable:
+        if not context.get('coverage_targets',{}).get('full'):
+            raise ValueError('仅按已确认部署声明收窄全量覆盖')
+        context['coverage_targets']['unavailable']=sorted(unavailable)
     if scope is not None:
         context['tools'] = scope
     elif context.get('coverage_targets',{}).get('full'):
@@ -156,7 +161,7 @@ def shared_context(parts, request, tool_scope):
         # evaluation scope by omitting capabilities from their batch.tools.
         from dataset_insights import full_features
         goals = context['coverage_targets']
-        goals['features'] = sorted(set(goals.get('features',[])).union(full_features(TOOLS)))
+        goals['features'] = sorted(set(goals.get('features',[])).union(full_features(TOOLS,unavailable)))
     assigned = [k for part in parts for k in part.get('features',[]) if isinstance(k,str)]
     if assigned:
         goals=context.setdefault('coverage_targets',{})
@@ -168,16 +173,33 @@ def shared_context(parts, request, tool_scope):
     return context
 
 
-def include_actions(parts,request,contract):
-    """Freeze explicitly available actions before generation, including per-group routing."""
-    if not contract:
-        return parts
+def include_actions(parts,request,contract,*,explicit_parts=None):
+    """Intersect inferred targets with deployed enums. Explicit tasks cannot silently disappear."""
+    from dataset_insights import unavailable_features,declared_actions
     env=shared_context(parts,request,None)
     target=env.get('coverage_targets',{})
+    scope=env.get('tools',TOOLS)
+    unavailable=unavailable_features(scope,contract)
+    if target.get('unavailable') and set(target['unavailable'])!=unavailable:
+        raise ValueError('分组计划中的不可用项与本次部署声明不一致')
+    explicit={name for p in (explicit_parts or []) for name in p.get('features',[])}
+    for text in [request]+[p.get('request','') for p in parts]:
+        for match in _assignments(text,_METADATA):
+            if match[1]=='coverage_targets':
+                explicit.update(_declared_value(text,match,'整批').get('features',[]))
+    if not target.get('full'):
+        explicit.update(target.get('features',[]))
+    conflict=explicit & unavailable
+    if conflict:
+        raise ValueError('指定功能与部署声明冲突 '+'、'.join(sorted(conflict)))
     if not target.get('full'):
         return parts
-    from dataset_insights import declared_actions
-    actions=declared_actions(env.get('tools',TOOLS),contract)
+    if unavailable:
+        parts[0]['unavailable']=target['unavailable']=sorted(unavailable)
+        for item in [target,*parts]:
+            if 'features' in item:
+                item['features']=[v for v in item['features'] if v not in unavailable]
+    actions=declared_actions(scope,contract)
     if actions:
         target['features']=list(dict.fromkeys(target.get('features',[])+actions))
         _features(parts,env)
@@ -394,7 +416,7 @@ def _features(parts, environment):
     scope = environment.get('tools')
     if targets.get('full'):
         from dataset_insights import full_features
-        requested.extend(sorted(set(full_features(scope if scope is not None else TOOLS))-set(requested)))
+        requested.extend(sorted(set(full_features(scope if scope is not None else TOOLS,targets.get('unavailable',())))-set(requested)))
     assigned = {name for p in parts for name in p.get('features',[])}
     for name in sorted(assigned) + [k for k in requested if k not in assigned]:
         if name not in catalog:
@@ -446,7 +468,7 @@ def plan(total, maximum, parts, *, workers=1, quotas=None, offset=0, request='')
             # No complete scene inventory. Preserve specialist and flexible briefs.
             parts = _auto_parts(total, maximum, workers, quotas, environment)
     if (not isinstance(parts,list) or not parts or
-        any(not isinstance(p,dict) or set(p)-{'request','turns','quotas','tools','session_lengths','coverage','quality','mix','outline','features','challenge_hint'} or
+        any(not isinstance(p,dict) or set(p)-{'request','turns','quotas','tools','session_lengths','coverage','quality','mix','outline','features','challenge_hint','unavailable'} or
             type(p.get('turns'))!=int or not 1<=p['turns']<=32 or
             not isinstance(p.get('request',''),str) for p in parts)
         or sum(p['turns'] for p in parts)!=total):

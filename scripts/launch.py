@@ -367,7 +367,7 @@ def run(args):
         if args.config.is_file():
             settings=read_json(args.config)
             if isinstance(settings,dict) and settings.get('format')==FORMAT and settings.get('tool_contract'):
-                batch_plan.include_actions(plan,args.request,profile(read_json(settings['tool_contract'])))
+                batch_plan.include_actions(plan,args.request,profile(read_json(settings['tool_contract'])),explicit_parts=parts)
         check_plan(plan, args.turns, quotas, request=args.request, limit=args.limit, workers=width)
         return dict(valid=True, turns=args.turns, author_workers=width, plan=plan,quotas=quotas,
                     coverage=coverage_plan.preview(plan,quotas,environment=batch_plan.shared_context(plan,args.request,None)), model_requests_sent=0,

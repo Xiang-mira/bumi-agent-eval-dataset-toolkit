@@ -19,7 +19,8 @@ from dataset_io import read_json,save
 from dual import Engine, job, Store, Native
 from review_state import digest,flatten,location,blockers
 from assurance import severity
-import evidence,lessons,contracts,qa_contract as qa
+import evidence,lessons,contracts,qa_contract as qa,production
+from dataset_io import revision_matches
 
 
 def freeze():
@@ -75,7 +76,12 @@ class Acceptance:
         self.provider=Native(args.author,args.reviewer,timeout=360)
         self.fingerprint=freeze()
         self.record={'implementation':self.fingerprint,'author':args.author,'reviewer':args.reviewer}
+        declaration=getattr(args,'tool_contract',None)
+        self.contract=qa.profile(read_json(declaration)) if declaration else {}
+        self.record['tool_contract']=digest(self.contract)
         self.docs={p.stem:read_json(p) for p in sorted(args.items.glob('*.json'))}
+        if self.contract and any(not revision_matches(d['batch'].get('revision'),self.contract['revision']) for d in self.docs.values()):
+            raise ValueError('工具声明与验收题稿版本不一致')
         if not self.docs:raise ValueError('没有题稿')
         self.prior={}
         previous=getattr(args,'previous',None)
@@ -92,6 +98,7 @@ class Acceptance:
                     raise ValueError('复检材料与上次授权修订不一致')
                 self.prior[i]=old['revisions'][-1]
             self.record['prior_digest']=digest(self.prior)
+        excluded=[]
         split=getattr(args,'split',None)
         if split is not None:
             split=read_json(split)
@@ -99,14 +106,20 @@ class Acceptance:
             removed=set(split['excluded_ids'])
             if ids&removed or set(self.docs)!=ids|removed or not ids:
                 raise ValueError('独立分组清单不完整或存在交叉')
+            if len(ids)!=len(split['eligible_ids']) or len(removed)!=len(split['excluded_ids']):
+                raise ValueError('分组清单中有重复编号')
+            excluded=[(k,d) for k,d in self.docs.items() if k in removed]
             self.docs={k:d for k,d in self.docs.items() if k in ids}
             self.record['split']=digest(split)
         dev=getattr(args,'development',None)
+        existing=[]
         if dev:
             existing=[(p.stem,read_json(p)) for p in dev.glob('*.json')]
             if not existing:
                 raise ValueError('未提供历史回归资料')
-            self.record['division']=verify_split({'development':existing,'independent':list(self.docs.items())})
+        self.record['division']=verify_split({'development':existing+excluded,'independent':list(self.docs.items())})
+        self.record['development_checked']=bool(existing)
+        self.record['excluded_checked']=len(excluded)
         self.record['cases']={i:digest(d) for i,d in self.docs.items()}
         manifest=self.out/'frozen.json'
         if manifest.exists() and read_json(manifest)!=self.record:
@@ -180,6 +193,7 @@ class Acceptance:
         static={}
         for i,d in self.docs.items():
             static[i]=lessons.diagnose(d)
+            production.extra_checks(d,self.contract,static[i])
             for depth,group in enumerate(evidence.blind_groups(d)):
                 for key,view in group:
                     maps[i,key]=digest(view)
@@ -199,7 +213,7 @@ class Acceptance:
         atomic(self.out/'seals.json',{k:digest([unique[k],v]) for k,v in blind.items()})
         from assurance import probes,contrast
         for i,d in self.docs.items():
-            index=evidence.bundles(d)
+            index=evidence.bundles(d,self.contract)
             position={k:n for n,k in enumerate(index)}
             for k,t in index.items():
                 view=maps[i,k]
@@ -214,7 +228,7 @@ class Acceptance:
         store=Store(self.out/'isolated','holdout')
         engine=Engine(store,self.provider)
         for i,d in self.docs.items():
-            s=job(store,digest(i),self.provider,d,mode='revise',purpose='holdout')
+            s=job(store,digest(i),self.provider,d,mode='revise',purpose='holdout',tool_contract=self.contract or None)
             s['review']={k:checks[i,k] for k in flatten(d)}
             s['seals']={k:blind[maps[i,k]] for k in flatten(d)}
             s['probes']={k:records[i,k]['probes'] for k in flatten(d)}
@@ -236,6 +250,7 @@ if __name__=='__main__':
     p.add_argument('--reviewer',required=True)
     p.add_argument('--workers',type=int,choices=[1,2,3,4],default=2)
     p.add_argument('--static',action='store_true')
+    p.add_argument('--tool-contract',type=Path,help='与正式质检相同版本的部署工具声明')
     p.add_argument('--split',type=Path,help='独立分组清单，只有 eligible_ids 和 excluded_ids')
     p.add_argument('--development',type=Path,help='开发对照目录，拒绝相同或数字变体跨组')
     args=p.parse_args()

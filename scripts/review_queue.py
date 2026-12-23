@@ -170,10 +170,12 @@ def prepare(engine, state, edited, keys, *, shared_basis=None, invalid=None, too
                       dict(keys=list(candidates), proposal=digest(candidates)))
 
 
-def hold_unresolved(state, updated):
-    """Carry every unmodified row's findings, including manual and coverage risks."""
+def hold_unresolved(state, updated, *, ruled=()):
+    """A changed answer never settles an outstanding human decision by itself."""
     updated = set(updated)
-    state['unresolved'] = [deepcopy(i) for i in state['issues'] if i['key'] not in updated]
+    ruled = set(ruled)
+    state['unresolved'] = [deepcopy(i) for i in state['issues'] if i['key'] not in updated or
+                           (i.get('decision') == 'human' and i['id'] not in ruled)]
 
 
 def reconcile(issues, outstanding, reviews):
@@ -308,8 +310,8 @@ def download(store, k, revision, kind, repo):
                 raise ValueError('平台包未完成离线导入和对账，无法下载')
             content = as_zip(release)
         else:
-            from delivery_bundle import companion
-            companion(folder,state['doc'],[],[],review=state['review'],
+            from delivery_bundle import companion, published_reviews
+            companion(folder,state['doc'],[],[],review=published_reviews(state),
                       revisions=[{key:r.get(key) for key in ('changes','reasons','linked')}
                                  for r in state.get('revisions',[])],plan=state['frozen'].get('plan'))
             data = BytesIO()

@@ -219,6 +219,8 @@ class DualTests(unittest.TestCase):
         with self.assertRaises(ValueError):observe(self.st,'BR-08',entries)
         second=deepcopy(entries)
         for x in second:x['turn']['text']=x['turn']['text'].replace('只有一条','仅有一条')
+        with self.assertRaises(ValueError):observe(self.st,'BR-08',second)
+        second=json.loads(json.dumps(second,ensure_ascii=False).replace('去西门取件','去南门接人'))
         v=observe(self.st,'BR-08',second)
         self.assertEqual(v['state'],'active')
         self.assertEqual(self.st.rules()[0]['id'],'BR-08')

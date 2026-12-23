@@ -180,7 +180,7 @@ class Workflow(unittest.TestCase):
             c['turns'][0]['text'] = str(i)+c['turns'][0]['text']
             d['cases'].append(c)
         t = d['cases'][-1]['turns'][0]
-        t['points'] = {'reply': [['回应喜悦。', '忽略喜悦。']]}
+        t['points'] = {'reply': [dict(yes='回应喜悦。',no='忽略喜悦。',category='任务满足度')]}
         del t['basis']
         save(self.tmp/'draft.json', d)
         save(self.tmp/'grid.json', [bumi.HEAD]+[r for _, r in make_grid(d)])

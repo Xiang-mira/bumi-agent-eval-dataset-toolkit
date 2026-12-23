@@ -89,12 +89,13 @@ const inspection = (() => {
     const turns=Object.entries(payload.turns||{}).map(([key,t])=>({...t,key}));
     const problems=job?job.j.issues:issues.filter(i=>!i.reviewed&&i.level!=='info');
     const options={
-      features:()=>head('功能覆盖','按有效考点统计。已设计与已执行分开记录，未确认能力须核对当轮工具声明。')+
+      features:()=>head('功能覆盖','已设计含未开启项。有效正向仅统计本批开放范围内的考点，仍需通过独立质检和部署参数校验。')+
+        (list(cover.unavailable).length?card('部署未开放，不计入全量目标',block('参数限制',cover.unavailable)):'')+
         (list(cover.gaps).length?card('覆盖缺口 · '+cover.gaps.length,block('需补充',cover.gaps)):'')+
-        grid(list(cover.features),rows=>table(['功能与标识','状态','正向','边界','异常','权限'],rows.map(r=>[
+        grid(list(cover.features),rows=>table(['功能与标识','状态','已设计','有效正向','边界','异常','权限'],rows.map(r=>[
           print(r.name)+'<small>'+e(r.id)+'</small>'+(r.required?tag('本批要求','mint'):'')+
           (r.examples?.length?card('关联题目',links([...new Set(r.examples.map(pair=>pair[0]))])):''),
-          print(r.status),count(r.positive),
+          print(r.status),count(r.draft_positive??r.positive),count(r.positive),
           count(r.boundary),count(r.exception),count(r.permission)]),'insCoverage'))+
         Object.entries(cover.axes||{}).map(([axis,items])=>card(axis,
           Object.entries(items||{}).map(([k,v])=>block(k,v)).join(''))).join(''),
@@ -111,7 +112,7 @@ const inspection = (() => {
         grid(list(memory.trace).map(t=>({...t,label:labels[t.kind]||t.kind})),rows=>
           table(['题号与说话人','归属与事实','考察类型','最近提及','间隔 / 要求','版本与详情'],rows.map(t=>[
             link(t.turn)+tag(t.speaker),print(t.owner)+' · '+print(t.fact),print(t.label),print(t.last_mention||t.source),
-            tag((t.gap??'—')+' / '+(t.required??'—'),Number.isFinite(t.gap)&&Number.isFinite(t.required)?(t.gap<t.required?'error':'mint'):'ghost'),
+            tag((t.gap??'—')+' / '+(t.required??'—'),Number.isFinite(t.gap)&&Number.isFinite(t.required)?((t.kind==='short_read'?t.gap>t.required:t.gap<t.required)?'error':'mint'):'ghost'),
             print(t.version)+qaInfo('查看轨迹',t)]))),
       security:()=>head('安全与权限','区分发言者、信息归属者和授权对象。核查是否允许读取、操作或披露，重点留意转述、撤回和换人。')+
         issueBlock(problems.filter(i=>i.code?.startsWith('AUTH-')||/授权|身份|权限|隐私|说话人|泄露/.test(i.reason)))+

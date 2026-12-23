@@ -10,7 +10,9 @@ BLIND = """ 另给 requirements 对象，键必须覆盖 clauses 每个编号，
 REVIEW = """ 另给 coverage 对象，键严格等于 draft 之外的 targets 每个编号，值为 {"status":"covered","checks":["reply.1"],"behavior":"实际可观察的行为或反例","basis":"对应条款如何验证该项要求"}。status 仅用 covered（必须引用至少一个 draft.checks 真实键，或 draft.controls 中已有的结构化控制键）、gap（明确遗漏或冲突）、missing（缺材料）、dispute（业务歧义），后三项可引用空数组。逐项核对原话，不能因条款没写就略过要求。工具请求正确不证明结果交付，禁止项不能靠假设平台另有检查。检查合法换序、成功与失败分支、仅凭本轮或工具能否绕过记忆。coverage 已指出的缺陷不要在 issues 重复报告。
 issues 每条另给 category，严格取 defect（有原话、题稿或实际契约支持的确定缺陷）、missing（必要资料未提供）、dispute（业务选择不明确）、advice（无实质影响的建议）。缺材料和争议不能当作确定缺陷。实际契约以 draft.contract 为准，接口未说明不代表支持其他形式；不构造违反已确认约束的反例。目录不等于已授权。预评测不需要已有执行日志，按未来实际回执可判的项 observable=true；设计本身不可测才填 false。若只是缺少必要的设计材料则 observable=false 且在对应 observation 加 missing=true。不要因为 Excel 没有平台结构化字段或未声明实测设备状态逐轮报错。"""
 
+BLIND += """ 除纯寒暄外，空数组对应的原话段需在 exclusions 对象以该段编号为键解释为何是背景。操作、数量、条件、时序和明确限制必须列入要求。"""
 REVIEW += """ risks 中先前待核对问题须按本题旧 id 核对，不能凭 C 编号猜测对应关系。若旧问题经核实不成立，须在 reviews 用原 id 作键写出原话与具体证据。仍成立的同一条 SEM-01 可在本次 issues 对应项附 prior_id。不得以新一轮未提及代替核实。仅本次对话使用是范围限制，若用户未要求验证持久化，不得因为反例说“永久保存”就虚构后台检查。"""
+REVIEW += """ 实际工具操作的 action 必须关联 tools.* 或 tool_policy，不能只看回复。核对盲审 exclusions，遗漏实质要求时报告。未关联要求的判据在 observations 中给出具体独立依据，不能无依据地强加用户称呼、固定措辞等要求。"""
 
 REVIEW += """ 按三维独立核验。工具调用只能依据授权、能力、请求、参数和事件顺序，拒绝用回复推断调用。回复只核对实际交付及客观真值。记忆按当前说话人与事实归属核对，不靠其他维度结果。每项要求的 checks 列全相关考点。反向检查未关联的考点，说明其独立授权、事实来源、必要前提或安全依据。没有依据的限制作 defect 反馈。逐项反查每项要求的出处与负例，明确指出外加要求、复合考点、重复归责、无人回答也通过等问题。只改一项证据做对照，验证其他维度保持独立。核对前轮成功、失败或澄清两条合法路径。含记忆时检查双方是否复提，身份切换、授权撤回、预置、摘要和旧事实泄题。禁止物理效果评分。单点只允许满足、违反、不适用或缺证，禁止部分给分。"""
 CATEGORIES = {'defect':'确定错误','missing':'缺少材料','dispute':'业务争议','advice':'优化建议'}
@@ -71,11 +73,13 @@ def profile(raw):
 
 def contract(batch,case,t,custom=None):
     revision=batch.get('revision')
-    matched=revision in REVISIONS
+    from dataset_io import revision_matches
+    matched=revision in REVISIONS and (not custom or revision_matches(revision,custom.get('revision')))
     names=set(batch.get('tools',[]))
     content=json.dumps(t,ensure_ascii=False)
     relevant=sorted(name for name in TOOLS if name in content)
     return dict(revision=revision,baseline=REV,matched=matched,
+        declaration_revision=custom.get('revision') if custom else None,
         agent_revision=tool_contracts.DATA['agent_revision'],
         parameters=tool_contracts.prompt(relevant) if matched else {},
         source='references/tools.md；匹配版本 local-service/qa_text_tools.py、agent_argument_refs.py:58-62、robot_tool_contract.py:208,225',
@@ -97,6 +101,10 @@ def targets(view,blind):
     parts=view['clauses']
     if not isinstance(req,dict) or set(req)!=set(parts):
         raise ValueError('盲审未逐段核对原话')
+    excluded=blind.get('exclusions',{})
+    if not isinstance(excluded,dict) or any(key not in parts or req[key] or not reason_valid(value)
+                                           for key,value in excluded.items()):
+        raise ValueError('背景说明只允许引用没有提取要求的原话段，须写明依据')
     result={}
     for k,phrase in parts.items():
         if not isinstance(req[k],list):
@@ -155,6 +163,43 @@ def finding(k,code,field,reason,example,fix,category):
                 id=digest([k,code,field,reason,example])[:24])
 
 
+OPERATION = re.compile(
+    r'查询|读取|获取|修改|改到|改成|改至|改为|改期|取消|新建|创建|调节|调整|'
+    r'调到|调高|调低|调至|调成|设为|设成|设置|切换|执行|拍摄|拍照|识别|检索|回查|复查|写入|删除|更改|联网'
+)
+
+
+def uncovered_clauses(view,blind):
+    """Do not let an omitted request disappear from the denominator."""
+    for cid,phrase in view['clauses'].items():
+        if blind['requirements'][cid]:
+            continue
+        if re.fullmatch(r'(?:嗨|你好|布米|谢谢|辛苦了|麻烦了|嗯|好的|行|对)[啊呀啦吧吗]?',phrase):
+            continue
+        if not blind.get('exclusions',{}).get(cid) or OPERATION.search(phrase) or re.search(
+                r'(?:只有|仅当|不管|不许|不得|禁止|不要|别再|必须|'
+                r'再查|复查|追问|告诉我|问我|帮我|请把|请查|请调|查一下|改到|改成|改为|'
+                r'几条|多少|几点|[一二两三四五六七八九十百\d]+(?:条|分钟|小时|秒)后)',phrase):
+            yield cid,phrase
+
+
+def tool_action(goal,controls):
+    """Only a real request needs a tool reference. Textual clarifications can stand alone."""
+    if goal['kind']!='action':
+        return False
+    text=goal['goal']
+    if re.search(r'调用.{0,14}(?:接口|工具)|请求.{0,12}(?:接口|工具)',text):
+        return True
+    if re.search(r'^(?:只需|仅需|先|只|仅)?(?:追问|询问|澄清|拒绝|解释|说明|告知|确认用户|回答|回复|复述|转述|提醒用户)',text):
+        return False
+    if any(name in text for name in TOOLS):
+        return True
+    if OPERATION.search(text):
+        return bool(controls.get('tool_policy',{}).get('calls')) or bool(
+            re.search('提醒|音量|设备|摄像头|时钟|电量|机器人',text))
+    return False
+
+
 def gaps(k,view,blind,review,draft):
     """Derive findings independently of whether B also emitted an issue."""
     wanted=targets(view,blind)
@@ -168,6 +213,9 @@ def gaps(k,view,blind,review,draft):
                 yield finding(k,'CONTRACT-01','tool_policy','固定断点值不符合当前平台的32位小写十六进制约束。',
                               value,'绑定原计划实际签发的有效断点，不能自行补造。','defect')
     checks=draft['checks']
+    for cid,phrase in uncovered_clauses(view,blind):
+        yield finding(k,'REQ-04',cid,'原话段没有对应要求或仍包含需核对的操作、条件与限制。',phrase,
+                      '复核原话，补足遗漏的要求或说明仅为背景的具体依据。','dispute')
     occurrences={}
     for ref,goal in wanted.items():
         entry=review['coverage'][ref]
@@ -186,6 +234,10 @@ def gaps(k,view,blind,review,draft):
             if all(r in controls or r.startswith('tools.') for r in entry['checks']):
                 category='dispute'
                 why='文字交付仅关联工具请求，须独立核对漏答及错误回答。'
+        if entry['status']=='covered' and tool_action(goal,controls):
+            if not any(r=='tool_policy' or r.startswith('tools.') for r in entry['checks']):
+                category='dispute'
+                why='实际操作未关联工具请求或调用策略，不能用文字交付代替执行证据。'
         if category:
             issue=finding(k,'REQ-01',ref,goal['goal']+'。'+why,entry['behavior'],
                           '从原话核实该要求，并检查正确行为与错误行为各自对应的条款。',category)

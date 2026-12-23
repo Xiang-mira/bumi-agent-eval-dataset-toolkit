@@ -158,6 +158,7 @@ def test_batch(out=None, repo=None, channel='msedge'):
                         assert json.loads(archive.read('draft.json')) == store.get(k)['doc']
             desk.locator('[data-qa="edit"]').click()
             assert desk.locator('#qaText').is_editable() is False
+            assert desk.locator('#qaSpeaker').is_disabled()
             reply = desk.locator('#qaReply')
             revised = reply.input_value().replace('我改好又查了一遍', '我已修改并复查')
             reply.fill(revised)
@@ -189,6 +190,7 @@ def test_batch(out=None, repo=None, channel='msedge'):
             desk.goto(f'{service.origin}/?job={restricted}')
             desk.locator('[data-qa="edit"]').click()
             assert desk.locator('#qaReply').is_editable()
+            assert desk.locator('#qaSpeaker').is_disabled()
             assert desk.locator('#qaDifficulty').is_disabled()
             assert desk.locator('#yes-reply0').is_editable() is False
             assert desk.locator('#advanced-branches').is_editable() is False

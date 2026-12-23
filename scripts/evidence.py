@@ -159,9 +159,28 @@ def case_outline(c,cfg):
     return result
 
 
+def historical_intents(doc):
+    """Only open-book migration may see the retired dimension."""
+    result={}
+    for source in (doc.get('quality_pending') or {}).get('source_rows',[]):
+        cells=source.get('values',[])
+        fmt=source.get('format')
+        if fmt=='gold' and len(cells)==12:
+            text=cells[7]
+        elif fmt=='legacy' and len(cells)==16:
+            text='\n'.join(line for body in cells[7:9] for line in body.splitlines()
+                           if re.match(r'^\s*\d+[.．、]\s*意图理解\s*[｜|]',line))
+        else:
+            continue
+        if text and text!='N/A':
+            result[cells[0]+'/'+cells[4]]=text
+    return result
+
+
 def bundles(doc,custom=None):
     """Open-book evidence index. Source IDs and semantics only appear after sealing."""
     result={}
+    legacy=historical_intents(doc)
     outlines={c['sample_id']:case_outline(c,doc['batch']) for c in doc['cases']}
     for c,n,t in iter_turns(doc):
         key=f"{c['sample_id']}/T{n:02}"
@@ -192,6 +211,8 @@ def bundles(doc,custom=None):
                          expected_behavior=c.get('expected_behavior'),preconditions=c.get('preconditions'),
                          completion_review=c.get('completion_review'),checks=refs,completion=c.get('completion',{}),
                          tools=[dict(index=i,name=call['name']) for i,call in enumerate(calls)])
+        if key in legacy:
+            result[key]['legacy_intent']=legacy[key]
     return result
 
 

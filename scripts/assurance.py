@@ -5,7 +5,8 @@ import json
 import re
 
 from dataset_io import iter_turns, point, read_json
-from design_checks import _delays, count_tests, WRITES
+from design_checks import _delays, WRITES
+from reminder_guards import selection, requires_unique
 from review_state import digest, location, blockers
 from lessons import diagnose
 
@@ -46,36 +47,35 @@ def relation(code, given, changed, constant, passes, evidence):
 
 
 def unique_path(turn, complete, count):
-    """Evaluate only an explicit same-source two-term unique predicate."""
-    branches={b['id']:b for b in turn.get('branches',[])}
-    calls=turn.get('tool_policy',{}).get('calls',[])
-    for call in calls:
-        if call.get('name')!='modify_reminder':
-            continue
-        cond=call.get('condition',{})
-        b=branches.get(cond.get('branch'),{})
-        terms=b.get('predicate',{}).get('all',[])
-        counts=list(count_tests(b.get('predicate')))
-        if len(counts)!=1 or len(terms)!=2:
-            return None
-        src=counts[0]['source']
-        usable=next((t for t in terms if t.get('op')=='usable'),None)
-        if not usable or src.get('tool')!='get_reminders':
-            return None
-        if any(usable['source'].get(k)!=src.get(k) for k in ('tool','turn','call')):
-            return None
-        if not complete:
-            return False if cond.get('when')=='met' else None
-        return (count==counts[0]['value']) == (cond.get('when')=='met')
-    return None
+    """Whether a matching list makes the write mandatory, with source checks."""
+    writes = [c for c in turn.get('tool_policy',{}).get('calls',[]) if c.get('name')=='modify_reminder']
+    if len(writes) != 1:
+        return None
+    return selection(turn,writes[0],'complete' if complete else 'partial',count)
 
 
 def project_readings(t,n,volume):
-    sources={STATUS:volume,CLOCK:'09:10'}
+    # Bind synthetic values only to the specific fields that expose them.
+    # Unknown field layouts cannot establish that the measurement is visible.
+    fixtures={STATUS:({'volume':volume,'battery':53},volume),
+              CLOCK:({'time':'09:10','clock':'09:10'},'09:10')}
+    names=[c['name'] for c in t.get('tool_policy',{}).get('calls',[])]
     result=[]
-    for raw in t['points'].get('reply',[]):
-        q=point(raw)
-        result.append([sources.get(s.get('tool')) for s in q.get('evidence',[]) if s.get('turn')==n])
+    for raw in t.get('points',{}).get('reply',[]):
+        values=[]
+        for src in point(raw).get('evidence',[]):
+            tool=src.get('tool')
+            if src.get('turn')!=n or tool not in fixtures:
+                continue
+            fields,whole=fixtures[tool]
+            if names.count(tool)!=1 or src.get('call',0) not in (0,'last'):
+                continue
+            for path in src.get('paths',[]):
+                if path=='$':
+                    values.append(whole)
+                elif path in fields:
+                    values.append(fields[path])
+        result.append(values)
     return result
 
 
@@ -97,11 +97,12 @@ def probes(t,n):
             results.append(relation('MR02',text,shorter,'对象、匹配条件保持，时间条款应同步',
                                     old==2700 and _delays(shorter)=={300},[old,sorted(_delays(shorter))]))
     if 'modify_reminder' in names:
-        if re.search('唯一|仅有一条|只有一条',text):
+        linked={c['condition']['branch'] for c in calls if c.get('name')=='modify_reminder' and c.get('condition')}
+        if requires_unique(text,{}) or any(requires_unique('',b) for b in t.get('branches',[]) if b.get('id') in linked):
             paths=[unique_path(t,ok,num) for ok,num in ((True,0),(True,1),(True,2),(False,1))]
-            if paths[1] is not None:
-                results.append(relation('MR04','完整查询分别为零、一、两条','未查全，当前仅一条',
-                                        '仅完整唯一才准修改',paths==[False,True,False,False],paths))
+            results.append(relation('MR04','完整查询分别为零、一、两条','未查全，当前仅一条',
+                                    '仅完整唯一才准修改，无法确认谓词或对象时需复核',
+                                    paths==[False,True,False,False],paths))
     if STATUS in names and CLOCK in names and '音量' in text and not re.search('电量|电池|剩余电',text):
         a,b=project_readings(t,n,20),project_readings(t,n,70)
         valid=[]

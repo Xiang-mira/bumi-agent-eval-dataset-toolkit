@@ -3,6 +3,7 @@ import re
 from collections import defaultdict
 
 from dataset_io import clean, point
+from reminder_guards import requires_unique, audit_unique
 from review_state import digest, reason_valid
 
 WRITES = {'modify_reminder', 'cancel_reminder', 'create_reminder'}
@@ -57,26 +58,38 @@ def _number(value):
 
 
 def _delays(text):
-    prefix = r'(?:改到|改成|改为|推迟|延后|定在|设为|推后|调整为)\s*(?:从现在起|从现在开始|从此刻起|再过)?\s*'
-    return {_number(v) * {'小时': 3600, '分钟': 60, '秒': 1}[unit]
-            for v, unit in re.findall(prefix + '(' + NUMBER + r')\s*(小时|分钟|秒)', text)}
+    prefix = r'(?:改到|改成|改为|推迟|延后|定在|设为|设在|再过|推后|调整为)\s*(?:从现在起|从现在开始|从此刻起|再过)?\s*'
+    # Parse the whole duration. Do not read 一小时半 as just 一小时.
+    duration = (r'(?:(?:' + NUMBER + r')(?:个?半小时|个?小时(?:半)?|刻钟|分钟|秒)'
+                r'|半个?小时|半分钟)')
+    units = {'小时':3600, '分钟':60, '秒':1, '刻钟':900}
+    values = set()
+    for m in re.finditer(prefix + r'((?:' + duration + ')+)', re.sub(r'\s+', '', text)):
+        seconds = 0
+        for value,unit in re.findall('(' + NUMBER + r')?(半个?小时|个?半小时|个?小时半?|刻钟|分钟|秒|半分钟)', m[1]):
+            scale = units[unit.replace('个','').replace('半','')]
+            seconds += (_number(value) if value else 0) * scale + (scale // 2 if '半' in unit else 0)
+        values.add(seconds)
+    return values
 
 
 def _reminder_rules(t, calls, slots, required, text, warn):
     branches = {b['id']: b for b in t.get('branches', [])}
     writes = [c for c in calls if c['name'] in WRITES]
-    unique = re.search('只有一条|唯一一条|仅有一条|只有一个|仅当.*唯一', text)
     for call in writes:
         args = call['arguments']
         cond = call.get('condition')
-        if unique and cond:
-            branch = branches.get(cond.get('branch'), {})
+        branch = branches.get(cond.get('branch'), {}) if cond else {}
+        unique = requires_unique(text, branch)
+        if unique and cond and call['name'] != 'create_reminder':
             tests = [p for p in count_tests(branch.get('predicate'))
                      if p['source'].get('tool') == 'get_reminders']
             if ((cond.get('when') == 'conflict' and re.search('唯一|只有一条', clean(branch.get('requirement'))))
                     or (len(tests) == 1 and (tests[0]['value'] != 1 or cond.get('when') != 'met'))):
                 warn('BR-08', '唯一匹配的写入条件与候选数量或触发方向不符', 'condition',
                      '用零条、一条、多条和缺证四条轨迹验证，只有唯一时才写入')
+            else:
+                audit_unique(t, call, branch, warn)
         delays = _delays(text)
         if len(delays) == 1 and type(args.get('delay_seconds')) is int and args['delay_seconds'] not in delays:
             warn('TOOL-20', '原话时长与写入秒数不符', 'tool_policy', '核对起算点、单位和授权时长')
@@ -268,6 +281,33 @@ def _device_rules(t, n, row, calls, required, warn):
                  '检查是否确有新时点或重新读取要求，不能以重复调用凑难度')
 
 
+def _criterion_checks(t, warn):
+    # A failed request and a misleading verbal claim are distinct failures.
+    for pair in t.get('points',{}).get('tools',[]):
+        negative = clean(point(pair).get('no'))
+        if re.search(r'(?:未|没有|未能|没有能|不曾|不能)(?:按|依据|根据)?(?:本轮|实际|工具|正确|准确|如实|完整|回执|地|的)*'
+                     r'(?:回答|回复|报告|报出|告知|说明)|(?:回答|答案|回复|答复)(?:质量|内容|读数)?(?:不正确|不准确|错误|有误|未达标)|'
+                     r'(?:按|根据|依据)(?:最终)?(?:回答|回复)(?:认定|判定|判断)|(?:回复|回答).{0,16}(?:判|算).{0,6}(?:调用|工具)',negative):
+            warn('POINT-14','工具负向判据用回复表现判定请求成败','points.tools',
+                 '只核对工具请求、参数、权限与顺序，把文字交付单独放入回复质量','error')
+    rule = clean(t.get('special_rules'))
+    if not rule or rule=='N/A':
+        return
+    # Main-sheet notes are not sent to the platform. Require operative rules
+    # to be represented in the actual payload, not in the reference answer.
+    mapped=[clean(point(p).get(side)) for dim in ('reply','context_memory')
+            for p in t.get('points',{}).get(dim,[]) for side in ('yes','no')]
+    mapped += [clean(b.get('requirement')) for b in t.get('branches',[]) if not b.get('predicate')]
+    mapped += [clean(g.get('requirement')) for g in t.get('tool_score_groups',[])]
+    operative = r'(?:才(?:能|可|允许)?(?:得分|给分|通过|合格|算对)|不通过|判错|不得分|判[为作]?[02零二]分|扣分|只接受|只认|必须|不得|禁止|仅限|一律|否则|不允许)'
+    for clause in re.split(r'[。\n；;]+',rule):
+        clause=clause.strip(' ①②③④⑤⑥⑦⑧⑨⑩')
+        if re.search(operative,clause) and not any(clause in text for text in mapped):
+            warn('POINT-17','特殊判定规则含未在实际判据中找到的硬性条件','special_rules',
+                 '把改变判分的条件落实到判据或分支。等价策略须对照具体映射核验','review')
+            break
+
+
 def turn_checks(case, t, n, row, calls, slots, err):
     def warn(code, why, field, fix, level='review'):
         err(code, why, fix, field, level)
@@ -280,6 +320,7 @@ def turn_checks(case, t, n, row, calls, slots, err):
     for key in point_risks(t):
         warn('OBS-01','只要求数值，判据却可能要求不可见的计算过程',key,
              '只核对可观察结果，允许等价方法，不从错答反推心算过程。')
+    _criterion_checks(t, warn)
     _value_checks(t, calls, row, n, warn)
     _reminder_rules(t, calls, slots, required, text, warn)
     _check_groups(t, calls, warn)
@@ -316,9 +357,9 @@ def _value_checks(t,calls,row,n,warn):
             '先.{0,25}(?:再|然后)|之后|按顺序|之前|完再|依次',text):
         warn('ORDER-05','两次独立读取被强制排序','rules','确认是否有时间依赖，保留合法换序')
     for arg in calls:
-        if arg['name']=='modify_reminder' and arg.get('condition') and re.search('只有一条|唯一一条|恰好一条',text):
+        if arg['name']=='modify_reminder' and arg.get('condition'):
             br=next((b for b in t.get('branches',[]) if b['id']==arg['condition'].get('branch')),None)
-            if br and br.get('predicate',{}).get('all'):
+            if br and requires_unique(text, br) and br.get('predicate',{}).get('all'):
                 tests=br['predicate']['all']
                 if (any(p.get('op')=='count' for p in tests)
                     and not any(p.get('op')=='usable' for p in tests)):

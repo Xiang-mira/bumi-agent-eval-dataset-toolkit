@@ -1,5 +1,6 @@
 """Check feasibility of A's own word games. Never restrict a player's valid answer."""
 import re
+from dataset_io import point
 
 # This is design material, not a dictionary or a grading allowlist. Concrete user
 # constraints go to open review and are never replaced with one of these examples.
@@ -29,7 +30,33 @@ def guidance(group):
     return (' 文字游戏先验证至少一组完整可行解。自拟双字词接龙时优先从已核实的常用词链选材，'
             +material+'。涉及双字词链的轮次（含只要提示的轮次）在 blueprint.chain 填可行解的词语数组，'
             '确保首尾和提示相符。自拟时只用所给常用词，用户明确给词或限制时优先满足原要求。'
-            '示范不限制被测方的合法解，不向用户泄露暗底。')
+            '前轮可接不同词时，后轮按实际回答的末字接。另换一条合法词链复核，示范不限定合法解，不向用户泄露暗底。')
+
+
+def fixed_continuation(case, index):
+    """Flag a literal continuation of an open-ended answer, never a user-specified endpoint."""
+    if index<2:
+        return False
+    prior,turn=case['turns'][index-2:index]
+    if turn.get('task')!='语言娱乐' or prior.get('task')!='语言娱乐':
+        return False
+    previous=prior.get('text','')
+    current=turn.get('text','')
+    if not (_GAME.search(previous) and re.search('继续|再接|接下去|接一个|接着',current)):
+        return False
+    if _START.search(current) or _END.search(previous) or _ENDED.search(current):
+        return False
+    reply=str(prior.get('reply','')).strip(' 。！？“”「」')
+    if not re.fullmatch('[一-鿿]{2,4}',reply) or reply in previous or reply in current:
+        return False
+    literal=r'(?:以|用|必须|回答一个|^)[“「]?'+re.escape(reply[-1])+r'[”」]?(?:字)?开头'
+    if re.search(literal,current):
+        return False
+    for raw in turn.get('points',{}).get('reply',[]):
+        yes=str(point(raw).get('yes',''))
+        if re.search(literal,yes) and not re.search('例如|比如|示例|若|如果|实际|上轮|前一轮|末字|尾字|最后一个字',yes):
+            return True
+    return False
 
 
 def verify(cases, plans, request):

@@ -44,6 +44,7 @@ class DeliveryIntegrity(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
         self.store = Store(tmp.name, 'fixture')
 
     def start(self, provider):
@@ -56,6 +57,8 @@ class DeliveryIntegrity(unittest.TestCase):
     def test_bad_selected_edit_cannot_block_other_independent_rows_or_loop(self):
         for problem in ('case', 'empty', 'turn'):
             with self.subTest(problem=problem):
+                # The same two authored turns are injected for every independent fault.
+                self.store = Store(self.root, 'selected-'+problem)
                 provider = TwoIssues()
                 provider.bad = problem
                 state = self.start(provider)
@@ -79,6 +82,7 @@ class DeliveryIntegrity(unittest.TestCase):
     def test_valid_independent_preview_survives_a_bad_component(self):
         for problem in ('turn','case'):
             with self.subTest(problem=problem):
+                self.store = Store(self.root, 'component-'+problem)
                 provider = TwoIssues()
                 provider.bad = problem
                 state = self.start(provider)

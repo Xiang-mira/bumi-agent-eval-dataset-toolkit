@@ -112,13 +112,11 @@ def job(store,name,provider,doc=None,request='',mode='revise',columns=None,visib
     custom=qa.profile(tool_contract)
     tool_scope=None
     if mode == 'create':
-        history = {}
-        if ((parts is None and session_plan.scenes_for(turns,quotas)) or
-                (isinstance(parts,list) and any(isinstance(p,dict) and p.get('outline') for p in parts))):
-            history = topic_history.snapshot(store,purpose)
+        # History checks also apply to topic-specific and manually grouped batches.
+        history = topic_history.snapshot(store,purpose)
         schedule = batch_plan.plan(turns,limit,parts,workers=settings['author_workers'],
                                    request=request,quotas=quotas,offset=history.get('offset',0))
-        batch_plan.include_actions(schedule,request,custom)
+        batch_plan.include_actions(schedule,request,custom,explicit_parts=parts)
         tool_scope=check_plan(schedule,turns,quotas,request=request,limit=limit,workers=settings['author_workers'])
     if doc is not None:
         if 'quality_pending' in doc and not (mode=='audit' and sheet_issues is not None):
@@ -130,7 +128,8 @@ def job(store,name,provider,doc=None,request='',mode='revise',columns=None,visib
             raise ValueError('原始编号不唯一，请先核对题稿')
     if sheet_issues is not None and mode!='audit':
         raise ValueError('Excel 直接导入仅支持只读审校')
-    if custom and doc and doc['batch'].get('revision') not in qa.REVISIONS:
+    from dataset_io import revision_matches, REV
+    if custom and not revision_matches(doc['batch'].get('revision') if doc else REV, custom['revision']):
         raise ValueError('题稿版本和工具契约版本无法对齐')
     frozen=dict(tool_contract=custom,tool_scope=tool_scope,sheet_issues=sheet_issues,provider='custom' if getattr(provider,'external',False) else 'native',
                 rules=store.rules() if purpose=='production' else [],tips=store.tips() if purpose=='production' else [],
@@ -590,6 +589,8 @@ class Engine:
 
             if k in checks_by_key:
                 item['quality_checks']=checks_by_key[k]
+            if 'legacy_intent' in details[k]:
+                item.setdefault('quality_checks',{})['migration']={'source':'draft.legacy_intent'}
             if k in s.get('numbering',{}):
                 mapping=s['numbering'][k]
                 if t.get('sources',[])==mapping['sources'] and t['text']==original[k]['text']:
@@ -946,7 +947,13 @@ class Engine:
                 changes.append(dict(key=a['sample_id'],before=prev,after=updated))
         s['revisions'].append(dict(changes=changes,prior=before,reasons=s['issues'],linked=sorted(linked)))
         review_reuse.retain(s,edited,changed)
-        review_queue.hold_unresolved(s,keys)
+        # A user can explicitly send a dispute back to A. Scope this permission
+        # to the exact issues and version, never to later edits of the same row.
+        ruled = {ident for key in keys for choice in [s['decisions'].get(key,{})]
+                 if not manual and choice.get('action') in ('reviewer','custom','regenerate')
+                 and choice.get('base') == digest(before)
+                 for ident in choice.get('issues',[])}
+        review_queue.hold_unresolved(s,keys,ruled=ruled)
         review_queue.clear(s)
         retract=bool(s.get('learned'))
         for k in keys:
@@ -1060,11 +1067,12 @@ def _adjudicate(store,k,version,key,action,reason):
     targets=[i for i in s['issues'] if i['key']==key]
     if not targets:
         raise ValueError('题号或争议已变化')
-    review_queue.hold_unresolved(s,[key] if action in ('supply','author') else [])
+    issue_ids=sorted(i['id'] for i in targets)
+    review_queue.hold_unresolved(s,[key] if action in ('supply','author') else [],ruled=issue_ids)
     review_queue.clear(s)
     if action in ('author','supply'):
         s.get('flags',{}).pop(key,None)
-    decision=dict(action=action,reason=reason,scope=key,base=digest(s['doc']),version=version)
+    decision=dict(action=action,reason=reason,scope=key,base=digest(s['doc']),version=version,issues=issue_ids)
     s['decisions'][key]=decision
     s['cycle']+=1
     if action!='isolate':
@@ -1187,8 +1195,9 @@ def deliver(store,k,out,repo=None,*,verified=False):
         def current():
             if store.get(k)['version']!=s['version'] or store.rules()!=active:
                 raise ValueError('版本变化，交付失效')
+        from delivery_bundle import published_reviews
         release(d,out,repo,current,source_rows=rows,tool_contract=s['frozen'].get('tool_contract'),
-                review=s['review'],revisions=[{k:r.get(k) for k in ('changes','reasons','linked')} for r in s.get('revisions',[])],
+                review=published_reviews(s),revisions=[{k:r.get(k) for k in ('changes','reasons','linked')} for r in s.get('revisions',[])],
                 plan=s['frozen'].get('plan'))
     return s['status']
 

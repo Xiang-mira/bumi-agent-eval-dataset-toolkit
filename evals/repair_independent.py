@@ -103,6 +103,7 @@ if __name__=='__main__':
     p.add_argument('--workers',type=int,choices=[1,2,3,4],default=2)
     p.add_argument('--split',type=Path)
     p.add_argument('--development',type=Path)
+    p.add_argument('--tool-contract',type=Path)
     args=p.parse_args()
     os.environ['BUMI_LESSONS_DIR']=str(args.out.resolve()/'empty')
     repair(args)

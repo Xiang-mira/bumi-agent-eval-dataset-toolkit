@@ -13,12 +13,40 @@ def ratio(a, b):
     return f'{a}/{b} ({100*a/b:.1f}%)' if type(b) is int and b>0 else '不适用'
 
 
+def published_reviews(state):
+    """Attach public clause references and closed decision IDs, never free-form rulings."""
+    from qa_contract import clauses, targets, uncovered_clauses
+    from review_state import flatten
+    rows=flatten(state['doc'])
+    actions={'author':'保留原题','reviewer':'按质检意见修订','custom':'按指定要求修订',
+             'regenerate':'重新出题','supply':'补充材料'}
+    result={}
+    for key,review in state['review'].items():
+        view={'clauses':clauses(rows[key]['text'])}
+        blind=state['seals'][key]['value']
+        required=targets(view,blind)
+        entry=dict(review)
+        entry['requirements']={ref:dict(quote=item['quote'],kind=item['kind'],
+                                         checks=review['coverage'][ref]['checks'])
+                               for ref,item in required.items()}
+        entry['unverified_clauses']=[c for c,_ in uncovered_clauses(view,blind)]
+        entry['background_clauses']=[c for c,v in blind['requirements'].items()
+                                     if not v and c not in entry['unverified_clauses']]
+        decision=state['decisions'].get(key,{})
+        if decision.get('action') in actions:
+            entry['decision_summary']=dict(scope=key,conclusion=actions[decision['action']],
+                issues=decision['issues'],version=decision['version'],note='已复检，裁决原文仅存本地')
+        result[key]=entry
+    return result
+
+
 def measures(doc, detail, reviews):
     reviews = {k:r for k,r in (reviews or {}).items() if isinstance(r,dict)}
     data = detail['turns']
     m = dict(detail['metrics'])
     trace = detail['memory']['trace']
-    gaps = [x for x in trace if x.get('required') is not None]
+    gaps = [x for x in trace if x.get('kind') == 'long_read']
+    short_reads = [x for x in trace if x.get('kind') == 'short_read']
     pre = detail['memory']['preload']
     observed = [r for k,r in reviews.items() if k in data and r.get('basis')]
     reqs = [v for r in observed for v in r.get('coverage',{}).values()]
@@ -28,7 +56,9 @@ def measures(doc, detail, reviews):
     atoms = [(k, f'{d}.{j}') for k,t in data.items() for d,items in t['points'].items()
              for j in range(1,len(items)+1)]
     notes = [reviews.get(k,{}).get('observations',{}).get(ref,{}) for k,ref in atoms]
-    checked = [n for n in notes if n.get('source') and 'duplicate_of' in n and type(n.get('observable')) is bool]
+    checked = [n for n in notes if n.get('source') and not n.get('missing')
+               and 'duplicate_of' in n and type(n.get('observable')) is bool]
+    gaps_in_text=sum(len(r.get('unverified_clauses',[])) for r in observed)
     links = [(k,ref) for k in reviewed for row in reviews[k].get('coverage',{}).values()
              for ref in row.get('checks',[])]
     direct = set(links)
@@ -55,10 +85,17 @@ def measures(doc, detail, reviews):
               '已确认预置环境回执':detail['memory']['confirmed'] if pre else '不适用'})
     m.update({'题量满足率':ratio(len(data),doc['batch'].get('turns')),
               '题面证据说明齐备轮次':ratio(count,len(data)),
-              '长期回查间隔合规':ratio(sum(x['gap'] is not None and x['gap']>=x['required'] for x in gaps),len(gaps)),
+              '长期回查间隔合规':ratio(sum(x['required'] is not None and x['gap'] is not None and
+                                   x['gap']>=x['required'] for x in gaps),len(gaps)),
+              '短期回查窗口合规':ratio(sum(x['required'] is not None and x['gap'] is not None and
+                                   0<x['gap']<=x['required'] and x['turn'] not in invalid
+                                   for x in short_reads),len(short_reads)),
               '预置记忆关联':ratio(sum(bool(x['turns']) for x in pre),len(pre)),
               '独立质检有依据轮次':ratio(len(reviewed),len(data)) if reviews else '无独立质检记录',
-              '盲审需求已匹配':ratio(sum(x.get('status')=='covered' for x in reqs),len(reqs)) if reviews else '未核实',
+              '盲审需求已匹配':ratio(sum(x.get('status')=='covered' for x in reqs),len(reqs)+gaps_in_text) if reviews else '未核实',
+              '待核对原话段':gaps_in_text if observed and all('unverified_clauses' in r for r in observed) else '未核实',
+              '未直接关联盲审要求的考点':len(set(atoms)-direct) if reviews else '未核实',
+              '缺少设计材料的考点':sum(bool(n.get('missing')) for n in notes) if reviews else '未核实',
               '含核心项的复核进度':ratio(sum(k in reviewed for k in core),len(core)) if reviews else '未核实'})
     return m
 

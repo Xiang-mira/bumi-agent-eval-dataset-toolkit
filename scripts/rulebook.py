@@ -96,9 +96,15 @@ def transition(rule,action,reason,history):
     if action!='observe' or status!='observing' or prev['spec']!=CATALOG.get(code):
         raise ValueError('规则状态或适用范围已变化')
     record=rule['observation']
-    if record['source']!='development' or record['batch'] in {r['batch'] for r in prev['observations']}:
+    past = prev['observations']
+    if any(not r.get('families') for r in past):
+        # Old observations did not retain a family fingerprint.
+        past = []
+    prior = {key for r in past for key in r['families']}
+    if (record['source']!='development' or not record.get('families') or prior.intersection(record['families'])
+            or record['batch'] in {r['batch'] for r in prev['observations']}):
         raise ValueError('独立开发验证批次不可重复使用')
-    observations=prev['observations']+[record]
+    observations=past+[record]
     checks=validate(prev['spec'])
     clean=all(r['mismatch']==0 for r in observations)
     complete=len(observations)>=2 and all(any(r[k] for r in observations) for k in ['ok','fault'])
@@ -112,13 +118,24 @@ def observe(store,code,samples):
     if rule['state']!='observing':
         raise ValueError('规则状态或适用范围已变化')
     outcomes=[]
+    families=set()
+    seen=set()
     if not samples:
         raise ValueError('缺少开发验证样本')
     for item in samples:
         if type(item.get('fault'))!=bool or measure(item['turn'],rule['spec']) is None:
             raise ValueError('需要在规则适用范围内逐一标注')
-        outcomes.append(matches(item['turn'],rule['spec']))
-    record=dict(source='development',batch=digest(sorted(digest(i['turn']) for i in samples)),
+        turn=item['turn']
+        # A different label, review, identifier or parameter mutation is not a new family.
+        body = re.sub('只有一条|仅有一条|唯一一条', '唯一', turn['text'])
+        family = digest([turn['task'],re.sub(r'[\W_]|[\d零一二两三四五六七八九十百]+','',body)])
+        token = digest([family,turn.get('branches'),turn.get('tool_policy')])
+        if token in seen:
+            raise ValueError('同一批次包含重复开发样本')
+        seen.add(token)
+        families.add(family)
+        outcomes.append(matches(turn,rule['spec']))
+    record=dict(source='development',batch=digest(sorted(seen)),families=sorted(families),
                 ok=sum(not i['fault'] for i in samples),fault=sum(i['fault'] for i in samples),
                 mismatch=sum(x!=i['fault'] for x,i in zip(outcomes,samples)))
     return store.rule_save(dict(rule,observation=record),'observe','独立开发验证集检查命中与例外。',rule['version'])

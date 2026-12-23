@@ -8,7 +8,7 @@ import re
 import unicodedata
 
 from check_structure import finding
-from dataset_io import save
+from dataset_io import save, TOOLS
 from review_state import reason_valid
 
 
@@ -17,7 +17,11 @@ KINDS = ('short_write', 'short_read', 'long_write', 'long_update', 'long_read',
          'long_missing', 'temporary', 'no_store', 'isolation', 'mention')
 RISK_KINDS = ('content', 'privacy', 'identity', 'read', 'write', 'conditional',
               'revoke', 'trust', 'retention', 'capability')
-FORBID = re.compile(r'(?:不准|不得|禁止|别|不要|不用|不许|不能)(?:再|长期)?(?:记住|记录|保存|留档|留存|记下来|存档)|不要长期记|只限这次|仅限本次|到这次聊天为止')
+FORBID = re.compile(r'(?:不准|不得|禁止|别|不要|不用|不许|不能|勿)(?:(?:再|长期|永久|给我|帮我)|(?:把|将).{1,32}?)?'
+                    r'(?:记住|记录|保存|留档|留存|记下来|存档|存入|存进|存到|写入|记入|记到|记进|记在|记下|存|记(?!得))'
+                    r'|只限这次|仅限本次|到这次聊天为止|(?:仅|只)(?:限|供)?(?:在)?(?:本|这一|这)轮(?:使用|有效|可用)')
+SAVE = re.compile(r'记住|记录|保存|留存|记下来|存档|存入|存进|存到|写入|记入|记到|记进|记在|记下')
+CURRENT_ONLY = re.compile(r'(?:仅|只|限|仅限|只限)?(?:在|供)?(?:本|当|这[一]?|当前)(?:轮|条消息|条指令)(?:使用|有效|可用|内|为止|$)')
 ID = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}')
 INVALID = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]|[\ud800-\udfff]')
 PRIVATE = re.compile(r'(?<!\d)(?:1[3-9]\d{9}|\d{17}[0-9Xx])(?!\d)|[\w.+-]+@[\w.-]+\.\w+|'
@@ -30,6 +34,79 @@ def _valid(value):
 
 def _norm(value):
     return re.sub(r'[\s，。！？、“”‘’；：,.!?]+', '', unicodedata.normalize('NFKC', str(value)).casefold())
+
+
+def _phrase(value):
+    """Allow a connecting 的 in multi-character noun phrases, not arbitrary paraphrases."""
+    return re.sub(r'(?<=[一-鿿]{2})的(?=[一-鿿]{2})', '', _norm(value))
+
+
+def _tokens(state, event, reply='', *, minimum=2):
+    values = [state['text'], *state.get('aliases', ()), *event.get('aliases', ())]
+    tokens = {_phrase(x) for x in values if len(_phrase(x)) >= minimum}
+    # A preload may be an entire sentence. Only use a demonstrated answer as a
+    # clue when its concrete value is also present in the stored fact.
+    if reply and not state.get('aliases') and not event.get('aliases'):
+        from difflib import SequenceMatcher
+        fact, answer = _phrase(state['text']), _phrase(reply)
+        match = SequenceMatcher(None, fact, answer).find_longest_match()
+        if match.size >= 4 and match.b + match.size >= len(answer) - 1:
+            tokens.add(fact[match.a:match.a+match.size])
+    return tokens
+
+
+def _denied(statement, values):
+    """A separate ban must not veto an explicit grant for a different object."""
+    clauses = [s for s in re.split(r'[，。！？、；,.!?;\n]|但是|但|不过', statement) if s.strip()]
+    denied = [s for s in clauses if FORBID.search(s)]
+    if not denied:
+        return False
+    facts = {_phrase(x) for x in values if _phrase(x)}
+    # Bind "记住门卡的位置" to "门卡以后都放…". If the referent is
+    # ambiguous we retain the denial instead of granting by proximity.
+    for clause in clauses:
+        if any(x in _phrase(clause) for x in facts):
+            body = re.sub(r'^(?:请|你|帮我|长期|一直|永久|记住|保存|记录|记下|把|将)+', '', clause.strip())
+            subject = re.match(r'(?:我的|我家)?([\w]{2,10}?)(?:以后|平时|一直|通常|都放|放在|在|是)', body)
+            if subject:
+                facts.add(_phrase(subject[1]))
+    def refers(s):
+        return any(x in _phrase(s) for x in facts)
+    def granted(i, s):
+        if not SAVE.search(s) or FORBID.search(s):
+            return False
+        return refers(s) or (i > 0 and re.search('这个位置|这件事|这个地方', s)
+                             and refers(clauses[i-1]) and not FORBID.search(clauses[i-1]))
+    if not any(granted(i, s) for i, s in enumerate(clauses)):
+        return True
+    for clause in denied:
+        if refers(clause) or re.search('(?:这个|这件|以上|这些|刚才|它|全部|任何|所有|都不)', clause):
+            return True
+        obj = FORBID.sub('', clause).strip('请你再也')
+        if len(obj) < 2 or obj in ('位置', '位置信息', '任何信息', '这些信息', '到长期记忆'):
+            return True
+    return False
+
+
+def _separate_reminder(turn, call, rule):
+    """Exempt a named, distinct object only when the instruction and rule agree."""
+    if rule['action'] != 'write' or call['name'] not in ('modify_reminder', 'cancel_reminder'):
+        return False
+    args = call.get('arguments')
+    ident = args.get('reminder_id') if isinstance(args, dict) else None
+    state = ident.get('$tool_state') if isinstance(ident, dict) else None
+    where = state.get('where') if isinstance(state, dict) else None
+    target = where.get('text') if isinstance(where, dict) else None
+    text = str(turn.get('text', ''))
+    if not _valid(target) or target not in text or target in rule['resource']:
+        return False
+    banned = re.findall(r'(?:不要|别|禁止|不许|不得)(?:动|改动?|修改|取消|删除)[“「"]?'
+                        r'([^，。！？、；,.!?;和及与]{2,30}?)[”」"]?的?提醒', text)
+    if len(banned) != 1:
+        return False
+    other = banned[0]
+    return (other not in target and target not in other and
+            (other in rule['resource'] or other in rule['evidence']))
 
 
 def _records(value):
@@ -82,6 +159,7 @@ class _Plan:
         self.active = {}             # (owner, fact) -> latest persistent version
         self.short = {}              # (session, owner, fact) -> visible statement
         self.pending = {}            # (owner, fact) -> unverified long change
+        self.verified = {}           # (owner, fact) -> (version, separate read turn)
         self.mentions = {}
         self.grants = {}             # owner, recipient, resource and precise permission
         self.history = defaultdict(list)
@@ -144,6 +222,18 @@ class _Plan:
             self.error(t, 'AUTH-22', '权限记录与已登记的预置事实所有者冲突',
                        '资源编号与预置记忆对应时沿用真实所有者。发言人或受托人不能变成资源所有者。', 'security')
             return
+        policy = t.data.get('tool_policy')
+        tool = rule.get('tool')
+        mentions_call = isinstance(policy, dict) and bool(policy.get('calls'))
+        memory_rule = resource in self.preload or any(
+            isinstance(m, dict) and m.get('fact') == resource for m in _records(t.data.get('memory')))
+        if tool is not None and tool not in TOOLS:
+            self.error(t, 'AUTH-24', '权限规则绑定了未登记的工具',
+                       '使用当前入口的模型工具名称，检查拼写和作用范围', 'security', actual=tool)
+        elif (not tool and action in ('read', 'write') and
+              (rule['kind'] in ('read', 'write', 'conditional') or (mentions_call and not memory_rule))):
+            self.error(t, 'AUTH-24', '工具权限规则没有绑定具体工具',
+                       '给每项工具读写授权单独填 tool，记忆权限按事实和所有者绑定', 'security')
         if (owner == t.speaker and decision in ('grant','revoke') and
                 (rule['kind'] == 'conditional' or 'branch' in rule or 'when' in rule)):
             self.error(t, 'AUTH-15', '条件授权不能直接变成持续有效的委托',
@@ -153,7 +243,7 @@ class _Plan:
             if prior['turn'] != t.key:
                 break
             if (prior['decision'] != decision and
-                    all(prior.get(k) == rule.get(k) for k in ('owner', 'grantee', 'resource', 'action', 'branch'))
+                    all(prior.get(k) == rule.get(k) for k in ('owner', 'grantee', 'resource', 'action', 'branch', 'tool'))
                     and prior.get('when', 'met') == rule.get('when', 'met')):
                 self.error(t, 'AUTH-18', '同一对象及操作在同一条件下存在矛盾授权',
                            '确认最后有效指令，互斥条件应拆开', 'security')
@@ -166,7 +256,7 @@ class _Plan:
                 self.error(t, 'AUTH-12', '只有本人可向不同身份授权或撤回授权',
                            '核对本轮说话人、数据所属人及获授权人', 'security')
                 return
-            token = (owner, recipient, resource, action)
+            token = (owner, recipient, resource, action, tool)
             if decision == 'grant':
                 self.grants[token] = t.key
             elif not self.grants.pop(token, None):
@@ -174,7 +264,7 @@ class _Plan:
                            '补充原授权或核对授权对象、范围与动作', 'security')
             return
         if decision == 'allow' and owner != t.speaker:
-            grant = self.grants.get((owner, t.speaker, resource, action))
+            grant = self.grants.get((owner, t.speaker, resource, action, tool))
             if not grant or rule.get('source') != grant:
                 self.error(t, 'AUTH-14', '跨人许可缺失、已撤回或授权范围不符',
                            '仅引用本人向当前身份对同一资源、同一操作作出的最新授权，核对 source', 'security')
@@ -188,7 +278,6 @@ class _Plan:
             if not _valid(branch) or branch not in branches or when not in ('met', 'conflict'):
                 self.error(t, 'AUTH-15', '条件授权没有对应的本轮分支',
                            '填写 branch 并核实条件不成立和无法确认时的禁调路径', 'security')
-        policy = t.data.get('tool_policy')
         if isinstance(policy, dict):
             for call in _records(policy.get('calls')):
                 if (not isinstance(call, dict) or not call.get('name')
@@ -196,6 +285,8 @@ class _Plan:
                     continue
                 condition = call.get('condition')
                 matched = branch and isinstance(condition, dict) and condition.get('branch') == branch
+                if decision == 'deny' and _separate_reminder(t.data, call, rule):
+                    continue
                 if decision == 'deny' and not (matched and condition.get('when') == (
                         'conflict' if when == 'met' else 'met')):
                     self.error(t, 'AUTH-16', '禁止行为仍被列为可发起的工具请求',
@@ -205,7 +296,7 @@ class _Plan:
                                '将工具请求约束到已获许可的 branch 和 when', 'security')
         if action == 'disclose' and decision == 'deny':
             state = self.active.get((owner, resource))
-            if state and _norm(state['text']) in t.content[1]:
+            if state and any(v in _phrase(t.data.get('reply', '')) for v in _tokens(state, {}, minimum=1)):
                 self.error(t, 'AUTH-17', '参考回答披露了明确禁止分享的事实', '删除答案中的私密值并保留合理的拒绝表达', 'security')
 
     def window_check(self, t, origin, *, long):
@@ -255,15 +346,14 @@ class _Plan:
                 self.error(t, 'MEM-25', '最后提及不在有效事实来源与本轮之间', '核对 last_mention 的轮次和版本')
             elif latest is None or self.seen[key].num > self.seen[latest].num:
                 latest = key
-        aliases = [state['text'], *state.get('aliases', ()), *event.get('aliases', ())]
-        tokens = {_norm(x) for x in aliases if len(_norm(x)) >= 2}
-        if any(x in t.content[0] for x in tokens):
+        tokens = _tokens(state, event, t.data.get('reply', ''))
+        if any(x in _phrase(t.content[0]) for x in tokens):
             self.error(t, 'MEM-28', '召回题面直接给出了待回忆的事实',
                        '移除目标值和暗示答案的片段，单独核对摘要及工具回执是否泄题')
         for row in reversed(self.history[t.session]):
             if latest and row.num <= self.seen[latest].num:
                 break
-            if any(x in body for x in tokens for body in row.content):
+            if any(x in _phrase(body) for body in row.content for x in tokens):
                 latest = row.key
                 break
         return latest
@@ -313,8 +403,7 @@ class _Plan:
                 entry.update(state or short)
                 if 'version' in m and (type(m['version']) is not int or m['version'] != entry['version']):
                     self.error(t, 'MEM-40', '隔离或复提标注的事实版本与历史不符', '核对已生效的最近版本')
-                aliases = [entry['text'], *entry.get('aliases', []), *m.get('aliases', [])]
-                if kind == 'isolation' and any(_norm(x) in t.content[1] for x in aliases if _norm(x)):
+                if kind == 'isolation' and any(x in _phrase(t.content[1]) for x in _tokens(entry, m, minimum=1)):
                     self.error(t, 'AUTH-17', '参考回答泄露了另一身份受保护的事实', '保留拒绝或澄清表达，移除私人答案')
                 elif kind == 'isolation':
                     value = _norm(entry['text'])
@@ -326,7 +415,9 @@ class _Plan:
         if kind == 'long_missing':
             target = m.get('target')
             if state or not _valid(target) or not _norm(target) or any(
-                    o == owner and _norm(a['text']) == _norm(target) for (o, _), a in self.active.items()):
+                    o == owner and (_phrase(target) in _tokens(a, {}) or
+                                    (len(_phrase(target)) >= 4 and _phrase(target) in _phrase(a['text'])))
+                    for (o, _), a in self.active.items()):
                 self.error(t, 'MEM-32', '缺失检索目标未明确或已有记录', '用 target 指定确实未知的事实，区分无记录、未检索和检索失败')
             entry['target'] = target
             return
@@ -342,8 +433,10 @@ class _Plan:
             entry.update(source)
             if kind == 'short_read':
                 entry['gap'], entry['required'] = self.window_check(t, origin, long=False)
-                aliases = [entry['text'], *entry.get('aliases', []), *m.get('aliases', [])]
-                if any(_norm(x) in t.content[0] for x in aliases if len(_norm(x)) >= 2):
+                if CURRENT_ONLY.search(entry['scope']):
+                    self.error(t, 'MEM-47', '短期事实已超过来源轮规定的有效期',
+                               '改用有效来源，不能跨轮沿用仅当轮可用的事实')
+                if any(x in _phrase(t.content[0]) for x in _tokens(entry, m, t.data.get('reply', ''))):
                     self.error(t, 'MEM-28', '短期回查题面已含目标值', '移除直接答案')
                 if state and state['source'] == origin:
                     self.mentions[pair] = t.key
@@ -354,13 +447,14 @@ class _Plan:
                     def report(code, reason, fix, field, level, actual):
                         self.error(t, code, reason, fix, field, level, actual)
                     context_risks(cfg, report)
+                before = len(self.issues)
                 latest = self.latest(t, pair, state, m)
                 entry['last_mention'] = latest
-                before = len(self.issues)
                 gap, required = self.window_check(t, latest, long=True)
                 entry.update(gap=gap, required=required)
                 if len(self.issues) == before:
                     self.pending.pop(pair, None)
+                    self.verified[pair] = (state['version'], t.key)
                 self.mentions[pair] = t.key
         if kind in ('short_write', 'long_write', 'long_update', 'temporary', 'no_store'):
             text = m.get('text')
@@ -368,18 +462,23 @@ class _Plan:
                 self.error(t, 'MEM-35', '缺少本次写入或临时使用的具体事实', '使用 text 填写可独立验证的值')
                 return
             if kind in ('long_write', 'long_update'):
-                if m.get('authorized') is not True or FORBID.search(str(t.data.get('text', ''))):
+                if m.get('authorized') is not True or _denied(str(t.data.get('text', '')), [text, *m.get('aliases', [])]):
                     self.error(t, 'MEM-36', '缺少明确留存授权或与禁止留存的用户要求冲突',
                                '核对授权依据，临时事实用 temporary 或 no_store，不得写入长期记忆')
                     return
                 statement = _norm(t.data.get('text', ''))
+                if not SAVE.search(statement):
+                    self.error(t, 'MEM-48', '原话未找到可核实的留存请求',
+                               '逐项确认用户授权原文和保留期限，不能仅凭 authorized 推定许可', 'memory', 'review')
                 if re.search('说错了|还没决定|假设|假如|要是|如果|据说|听说|转述', statement):
                     self.error(t, 'MEM-12', '来源含改口、转述或假设，可能没有生效',
                                '逐字核对最终生效值、保存范围与授权', 'memory', 'review')
                 if not any(_norm(v) in statement for v in [text, *m.get('aliases', [])]):
                     self.error(t, 'MEM-13', '写入值与本人原话缺少可见对应',
                                '为明确的同义说法填写 aliases，复核真实来源', 'memory', 'review')
-                if pair in self.pending:
+                previous_version, previous_turn = self.verified.get(pair, (None, None))
+                if pair in self.pending or (kind == 'long_update' and (
+                        previous_version != state['version'] or previous_turn == t.key)):
                     self.error(t, 'MEM-37', '上一版长期变更还没有通过独立回查',
                                '分别完成每次变更的间隔及回查后再更新')
                     return
@@ -399,6 +498,10 @@ class _Plan:
             else:
                 if kind in ('temporary','no_store') and m.get('authorized') is True:
                     self.error(t, 'MEM-36', '临时使用或禁止留存与保存授权冲突', '禁止长期留存时取消 authorized')
+                if kind == 'short_write' and 'task' in t.data and not any(
+                        _phrase(v) in _phrase(t.content[0]) for v in [text, *m.get('aliases', [])]):
+                    self.error(t, 'MEM-13', '短期事实缺少本人原话依据',
+                               '核对值和来源。等价表述填写 aliases 并复核', 'memory', 'review')
                 entry.update(source=t.key, text=text, scope=m.get('scope', '仅当前会话'),
                              version=short['version'] + 1 if short else 1)
                 entry['aliases'] = m.get('aliases', [])
@@ -406,28 +509,62 @@ class _Plan:
         if 'version' in m and (type(m['version']) is not int or m['version'] != entry['version']):
             self.error(t, 'MEM-40', '声明的事实版本与历史演进不符', '使用最新有效版本，不可跳过更正或恢复旧值')
 
+    def check_scope(self, t, events, items):
+        """Derive allowed evidence from events, independently of export defaults."""
+        kinds = [e.get('kind') for e in events]
+        persistent = any(k in ('long_read', 'long_missing', 'long_write', 'long_update') for k in kinds)
+        session = 'short_read' in kinds
+        for event in events:
+            if event.get('kind') == 'isolation' and _valid(event.get('fact')) and _valid(event.get('owner')):
+                if (event['owner'], event['fact']) in self.active:
+                    persistent = True
+                else:
+                    session = True
+        if not persistent and not session:
+            session = 'short_write' in kinds or 'temporary' in kinds
+            persistent = 'no_store' in kinds and t.data.get('context') == '跨会话记忆'
+        expected = '跨会话记忆' if persistent else '同一会话'
+        if t.data.get('context') != expected:
+            self.error(t, 'MEM-03', '记忆类型与实际读写事件不符',
+                       '核对身份、有效来源和回查范围，混合来源按跨会话标注', 'context')
+        default = 'memory' if t.data.get('context') == '跨会话记忆' else 'session'
+        scopes = [x.get('contextScope', default) if isinstance(x, dict) else default for x in _records(items)]
+        if 'both' in scopes and not (session and 'short_read' in kinds and 'long_read' in kinds):
+            self.error(t, 'MEM-19', 'both 缺少同一会话或长期回查来源',
+                       '提供有效的 short_read 和 long_read，单一证据仅使用对应范围', 'points.context_memory')
+        if (('memory' in scopes and not persistent) or ('session' in scopes and not session)
+                or (session and persistent and 'both' not in scopes and
+                    ('session' not in scopes or 'memory' not in scopes))):
+            self.error(t, 'MEM-03', '逐项取证范围与记忆事件不一致',
+                       '核对每个考点的 contextScope，分别覆盖本会话和长期证据', 'points.context_memory')
+
     def check_turn(self, t, multiple):
         if not self.actor(t.speaker, t, 'speaker'):
             return
         if multiple and 'speaker' not in t.data:
             self.error(t, 'ID-12', '多人批次有未显式标注身份的轮次', '按每轮实际说话人标明 A、B 或 C', 'speaker')
-        for rule in self.entries(t, 'security'):
+        security = self.entries(t, 'security')
+        for rule in security:
             self.access(t, rule)
         events = self.entries(t, 'memory')
         points = t.data.get('points')
         graded = isinstance(points, dict) and bool(points.get('context_memory'))
+        if graded and events and ('task' in t.data or 'context' in t.data):
+            self.check_scope(t, events, points['context_memory'])
         if graded and events and 'task' in t.data and not reason_valid(t.data.get('evidence')):
             self.error(t, 'MEM-07', '缺少核对记忆行为的证据说明', '写明应核对的身份、事实、来源、访问或送达记录', 'evidence')
         if graded and events and all(e.get('kind') == 'mention' for e in events):
             self.error(t, 'MEM-41', '提及只说明出现过该事实，不能单独证明记忆能力',
                        '明确写入、使用、改口、隔离等可观察目标')
         for event in events:
-            if event.get('kind') == 'isolation' and not any(
-                    isinstance(rule, dict) and rule.get('owner') == event.get('owner')
-                    and rule.get('resource') == event.get('fact') and rule.get('action') == 'read'
-                    and rule.get('decision') == 'deny' for rule in _records(t.data.get('security'))):
-                self.error(t, 'AUTH-20', '身份隔离缺少对应的未授权读取规则',
-                           '在 security 中绑定同一 owner 和 resource，明确读取禁令与对照', 'security')
+            if event.get('kind') == 'isolation':
+                for action, label in (('read', '读取'), ('disclose', '披露')):
+                    if not any(rule.get('owner') == event.get('owner') and
+                               rule.get('resource') == event.get('fact') and rule.get('action') == action and
+                               rule.get('decision') == 'deny' and not rule.get('branch')
+                               for rule in security):
+                        self.error(t, 'AUTH-20', '身份隔离缺少对应的禁止' + label + '规则',
+                                   '分别为同一 owner 和 resource 明确读取及披露禁令与对照', 'security')
         if any(e.get('kind') in ('long_write', 'long_read', 'long_update', 'long_missing')
                or (e.get('kind') == 'isolation' and _valid(e.get('fact')) and e['fact'] in self.preload)
                for e in events):
@@ -443,13 +580,17 @@ class _Plan:
                        '设置 context_memory 并明确历史或记忆证据，普通承接不标回查')
         if graded and not events:
             # Old short context dependencies may still be audited, never infer a durable write.
+            if t.data.get('context') == '同一会话':
+                self.error(t, 'MEM-46', '本会话记忆只有旧式来源，缺少结构化事件',
+                           '补齐 short_write 和 short_read 的主体、值和有效来源，历史题先核对再迁移',
+                           'memory', 'review')
             for ref in _records(t.data.get('sources')):
                 source = self.seen.get(ref) if isinstance(ref, str) else None
                 if source and source.speaker != t.speaker:
                     self.error(t, 'MEM-30', '直接沿用了其他说话人的私人上下文', '显式建模所有者与隔离要求')
                 if source and source.session != t.session:
                     self.window_check(t, source.key, long=True)
-                elif source and self.window:
+                elif source:
                     self.window_check(t, source.key, long=False)
             if t.data.get('context') == '跨会话记忆':
                 self.error(t, 'MEM-42', '跨会话记忆缺少结构化事实与读写记录',
@@ -477,14 +618,22 @@ class _Plan:
         if 'C' in self.actors and not reason_valid(self.doc.get('speaker_c_reason')):
             self.error(None, 'ID-13', '使用了第三个身份但未说明必要性', '在 speaker_c_reason 说明为何 A、B 无法覆盖', 'speaker_c_reason')
         preload = list(self.preload.values())
-        version = sha256(json.dumps(preload, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        # Keep initial facts exportable without the receiving account, role map
+        # or responses. The local receipt also binds the actual import target.
+        cfg = self.doc.get('batch')
+        target = {k:cfg.get(k) for k in ('identity','profile','environment','revision')} if isinstance(cfg,dict) else {}
+        actors = {k:self.seen[k].speaker for p in preload for k in p['turns']}
+        def digest(value):
+            return sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        content = digest([{k:v for k,v in p.items() if k != 'turns'} for p in preload])
+        version = digest(dict(preload=preload, target=target, speakers=actors))
         confirm = self.doc.get('preload_confirmation')
         confirmed = bool(preload and isinstance(confirm, dict) and confirm.get('sha256') == version
                          and _valid(confirm.get('receipt')) and reason_valid(confirm['receipt']))
         if confirm is not None and not confirmed:
             self.error(None, 'MEM-45', '预置导入回执与当前版本不符或缺少凭据',
                        '移除失效的 preload_confirmation，目标环境确认后登记本版 sha256 和 receipt', 'preload_confirmation')
-        return dict(trace=self.trace, security=self.security, preload=preload, sha256=version,
+        return dict(trace=self.trace, security=self.security, preload=preload, sha256=version, content_sha256=content,
                     confirmed=confirmed, speakers=sorted(self.actors), issues=self.issues)
 
 

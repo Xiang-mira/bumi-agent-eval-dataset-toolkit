@@ -43,6 +43,7 @@ class RebuildTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
         self.store = Store(tmp.name, 'claims')
         self.provider = Conflict()
         self.engine = Engine(self.store, self.provider)
@@ -92,6 +93,9 @@ class RebuildTests(unittest.TestCase):
     def test_invalid_author_or_independent_rejection_goes_to_human(self):
         for attr in ('tamper', 'deny'):
             with self.subTest(attr=attr):
+                # Use the identical original claim without introducing a history dispute.
+                self.store = Store(self.root, 'claims-'+attr)
+                self.engine = Engine(self.store, self.provider)
                 self.provider.tamper = self.provider.deny = False
                 setattr(self.provider, attr, True)
                 s = self.ready()

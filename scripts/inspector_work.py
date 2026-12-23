@@ -731,12 +731,16 @@ class Work:
                     if code in {'DONE-05', 'DONE-06', 'DONE-07', 'DIFF-05', 'DIFF-06',
                                 'MEM-11', 'MEM-12', 'MEM-13', 'MEM-14', 'BR-08', 'BR-09', 'REUSE-04',
                                 'REUSE-05', 'ORDER-03', 'ORDER-04', 'SCN-03', 'POINT-08', 'POINT-09',
-                                'POINT-10', 'SRC-02', 'SRC-03', 'SRC-04'} or code in {f'TOOL-{i}' for i in range(20, 27)}:
+                                'POINT-10', 'POINT-17', 'SRC-02', 'SRC-03', 'SRC-04'} or code in {f'TOOL-{i}' for i in range(20, 27)}:
                         script = 'design_checks.py'
                     if code.startswith(('AUTH-','ID-1','MEM-2','MEM-3','MEM-4')):
                         script = 'identity_memory.py'
-                    if code.startswith(('COVER-','HOME-')) or code in ('GROUP-03','GROUP-04','MEM-60') or re.fullmatch(r'POINT-1[2-6]',code):
+                    if code.startswith(('COVER-','HOME-')) or code in ('GROUP-03','GROUP-04','MEM-60','SCN-04','DIFF-08','DIFF-09') or re.fullmatch(r'POINT-1[2-6]',code):
                         script = 'dataset_insights.py'
+                    if code=='LANG-05':
+                        script='language_checks.py'
+                    if code in ('BR-13','BR-12'):
+                        script='reminder_guards.py'
                     routing.append({'code': code, 'hits': len(subset), 'turns': labels,
                                     'kind': '复查共性规则' if len(labels) > 1 else '逐题修订',
                                     'reference': 'references/' + MODULES[module], 'check': 'scripts/' + script,

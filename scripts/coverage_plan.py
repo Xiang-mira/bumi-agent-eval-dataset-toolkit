@@ -55,6 +55,10 @@ def validate_parts(parts):
                 or any(not isinstance(k,str) or not k.strip() for k in p['features'])
                 or len(set(p['features']))!=len(p['features']))):
             raise ValueError('功能提示须为不重复的标识数组')
+        if 'unavailable' in p and (i!=1 or not isinstance(p['unavailable'],list) or
+                not all(isinstance(k,str) for k in p['unavailable']) or
+                len(set(p['unavailable']))!=len(p['unavailable'])):
+            raise ValueError('不可用功能只随首组保存一份清单')
         if 'challenge_hint' in p and (type(p['challenge_hint']) is not int or not 0<=p['challenge_hint']<=p['turns']):
             raise ValueError('高难建议须为组内轮数范围内的整数')
         session_plan.validate(p)
@@ -204,7 +208,8 @@ def preview(parts, quotas=None, *, environment=None):
                 planned_turns=fixed, flexible_turns=sum(p['turns'] for p in parts)-fixed,
                 sessions=len(sizes), session_lengths={str(k):v for k,v in sorted(Counter(sizes).items())},
                 followups=fixed-len(sizes), memory_min=dict(memory),
-                features=features, feature_budget=_feature_budget(parts,features,environment or {}),
+                features=features, unavailable=(environment or {}).get('coverage_targets',{}).get('unavailable',[]),
+                feature_budget=_feature_budget(parts,features,environment or {}),
                 multi_min=sum(p.get('coverage',{}).get('multi_min',0) for p in parts))
 
 
@@ -269,7 +274,10 @@ def guidance(data):
               '走哪个接口等解法。按可观察的交付、记忆取用和工具请求分别立项，允许单维。')
     if part.get('features'):
         prompt += (' 本组 part.features 作为功能覆盖目标。每项须有实际判据，正常与禁调、异常或权限边界分开。'
-                   '未获授权或缺少能力声明时明确缺口，不能仅在题面提及或把产品标识当作工具枚举。')
+                   '未获授权或缺少能力声明时明确缺口，不能仅在题面提及或把产品标识当作工具枚举。'
+                   '按用户主要目的选场景。家居和动作标签须对应具体对象与可区分的行为。禁报某状态不能抵扣该状态的正向目标。')
+    if data.get('environment',{}).get('coverage_targets',{}).get('unavailable'):
+        prompt += ' coverage_targets.unavailable 是程序按部署声明冻结的未开放取值，不得自行修改或作为必做动作。'
     if 'session_lengths' not in part:
         return prompt
     prompt += (' 严格按 part.session_lengths 顺序组织 cases，每项是一个完整会话的轮数。'

@@ -11,6 +11,11 @@ from openpyxl.utils import get_column_letter
 REV = 'a6f88c3a97bd37e05466fe44b43f81656790d949'
 LEGACY_REV = '51139b762f7cd19f1b44718f0231adee39690bcb'
 REVISIONS=(REV,REV[:7],LEGACY_REV,LEGACY_REV[:7])
+def revision_matches(batch, declared):
+    """Compare only supported canonical revisions and their published short forms."""
+    return batch in REVISIONS and declared in REVISIONS and batch[:7] == declared[:7]
+
+
 SCENES = {'知识与学习': ['知识问答', '实时查询', '看图识物'], '闲聊与陪伴': ['日常交流', '交互控制'],
           '玩乐与互动': ['表演互动', '语言娱乐'], '行动与办事': ['设备管理', '提醒管理']}
 PARENT = {task: s for s, tasks in SCENES.items() for task in tasks}

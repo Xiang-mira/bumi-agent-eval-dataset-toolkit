@@ -3,12 +3,14 @@ from collections import Counter
 import re
 from pathlib import Path
 
-from dataset_io import PUBLIC_HEAD, DIM, CTX, LEVELS, make_grid, point, iter_turns, REV, REVISIONS
+from dataset_io import PUBLIC_HEAD, DIM, CTX, LEVELS, make_grid, point, iter_turns, REV, REVISIONS, revision_matches
 from review_state import flatten, reason_valid
 import tool_contracts as tools
 
 AUTHOR = """ 题稿字段 draft 含 batch 和 cases。batch.schema="v3"，batch.revision 使用 platform_revision。agent_revision 仅用于查参数。若已给出 frozen_tools，batch.tools 可省略，程序原样填入。看图识物须通过当轮视觉工具取得输入，case.preconditions 只支持 memoryContains 文本数组。
 按真实事件、用户目的和功能反向设计自然指令。每轮选一个业务任务，能力可跨场景。保留真实数量、语序、角色、比较对象及禁止事项。拒绝拼接题、套用示例、强加措辞或操作。参考回答为一条合理路径，动态数字依据本轮回执。特殊前提、允许的替代与证据不足的处理写入该轮 special_rules 文本。用前轮成功、合理拒绝或追问等两条路径检查后续均成立。
+特殊判定规则中凡影响得分或分支适用性的条件，要在实际判据、工具策略或分支中落实，不能只写在 special_rules。唯一才改的条件须核验与写入目标相同的查询和筛选条件。零条、多条、未查全或缺证时保留相应回复考点。核对所有口语时长和起算点。
+涉及工具的读写与条件授权明确 tool。隐私隔离分别列 deny read 和 deny disclose，授权按具体对象核对。预置事实先隔离回查旧版，再更新并隔离回查新版。跨会话与同会话双证据判据必须有有效的两种来源。
 每轮 speaker 只填 A、B 或 C。单人默认 A，换人、代办、权限撤回与隐私对照才引入 B。确需第三人时 draft.speaker_c_reason 说明原因。代述、引用或口称另一身份不改变当前说话人。分清发言人、事实所有人、授权人和执行对象。委托要求多人轮流提问时，按原话中的身份和顺序分别安排发言，不能让 A 代述 B 的话充数。
 points 仅允许 tools、reply、context_memory，每个适用考点独立二元判断，不能单项给1分。用正负反例逐项对照需求，不重复归责。工具只看真实请求与必要参数、授权和依赖，回复只能与客观真值对照，记忆只考有效历史或取用。保持其他证据不变，分别修改回复、工具请求、记忆事实，不应改变无关结论。跨维度时序只指定一处以事件先后判断。回复每项用对象，含 yes、no 和 category（事实准确性、任务满足度、表达适配度）。仅当缺该项会令主要目标落空时填 critical=true 和 core_reason，允许零或多项。不得把沉默视为已交付。
 每个主考依据写 basis.维度ID=[难度,可核验的依据]，包括 basis.tools。难度不同时用 primary 指定真实主考维度。complexity 可写 cognitive 与 execution，各为 [难度,理由]，按较高者定档。区分歧义、授权、冲突等认知复杂度与调用、参数及状态依赖等执行复杂度。互斥路径分开，只计必要操作。单次复杂决策可高难，重复请求、冗长指令或等候十轮不升档。
@@ -69,6 +71,10 @@ def refs(entry):
 
 def consistency(case,t,n,row,calls,err):
     """Do not infer a pass from a plausible example or a tool's name alone."""
+    if any(c.get('name') in ('create_reminder','modify_reminder','cancel_reminder') for c in calls):
+        for message in reminder_alignment(t,n,calls):
+            code, reason = message.split(' ',1)
+            err(code,reason,'联动核对时间、同一原编号与版本、复查对象和查询来源','tool_policy')
     names=[c['name'] for c in calls]
     pts=t['points']
     text=t['text']
@@ -234,9 +240,59 @@ def response_alignment(t):
         yield 'FORM-03 分别核实一句陈述和一句提问，不能只检查说过和问过'
 
 
+def reminder_alignment(t,n,calls):
+    """Common to authoring, audits and every export path."""
+    from design_checks import _delays
+    text=t['text']
+    names=[x['name'] for x in calls]
+    replies=[point(x) for x in t['points'].get('reply',[])]
+    linked=[g for g in t.get('tool_score_groups',[]) if isinstance(g,dict)
+            and isinstance(g.get('calls'),list) and isinstance(g.get('requirement'),str)]
+    for i,call in enumerate(calls):
+        name=call['name']
+        args=call['arguments']
+        if name in ('modify_reminder','cancel_reminder') and 'get_reminders' in names[:i]:
+            def origin(value):
+                if not isinstance(value,dict):
+                    return None
+                if isinstance(value.get('$tool_state'),dict):
+                    ref=value['$tool_state']
+                    if not isinstance(ref.get('origin',{}),dict):
+                        return None
+                    return (ref.get('turn'),ref.get('where'),ref.get('origin',{}).get('tool','get_reminders'),
+                            ref.get('origin',{}).get('call',0),ref.get('fallback_where'))
+                if isinstance(value.get('$tool_result'),dict) and isinstance(value['$tool_result'].get('path'),str):
+                    ref=value['$tool_result']
+                    return (ref.get('turn'),ref['path'].rpartition('.')[0],ref.get('name'),ref.get('call',0))
+                return None
+            source=origin(args.get('reminder_id'))
+            if call.get('condition') and (not source or source!=origin(args.get('expected_revision'))):
+                yield 'ARG-07 条件写入须从同一次有效查询绑定原编号和版本，不得写死'
+            if source and source[0]==n and source[2]=='get_reminders':
+                for read in calls[i+1:]:
+                    if read.get('name')==name:
+                        break
+                    if read.get('readback_after')==name and origin(read['arguments'].get('reminder_id'))!=source:
+                        yield 'ARG-08 写后核查必须绑定同一原编号，不能替换目标'
+                if (name=='modify_reminder' and isinstance(source[1],dict) and
+                        isinstance(source[1].get('text'),str) and isinstance(args.get('text'),str)
+                        and source[1]['text']!=args['text'] and args['text'] not in text):
+                    yield 'ARG-09 改期时改变了原事项，题面未提供新内容'
+        if name in ('create_reminder','modify_reminder') and len(_delays(text))==1 and names.count(name)==1:
+            for phrase in [t['reply'],*(p.get('yes','') for p in replies),
+                           *(point(x).get('yes','') for x in t['points']['tools']),
+                           *(g['requirement'] for g in linked if i in g['calls'])]:
+                if not isinstance(phrase,str):
+                    continue
+                mentioned=_delays(phrase)
+                if (len(mentioned)==1 and mentioned!=_delays(text) and not re.search(
+                        '并未|并非|不能|没有|不是|不要|而非|没能|未能|不应|却|原来|原定',phrase)):
+                    yield 'TIME-02 参考回复或正向条款中的时间与题面不一致'
+                    break
+
+
 def author_alignment(case,t,n,calls):
     """Only compare facts whose source and scope can be localized to this turn."""
-    from design_checks import _delays
     from check_dependencies import tool_names
     text=t['text']
     names=[x['name'] for x in calls]
@@ -266,38 +322,6 @@ def author_alignment(case,t,n,calls):
             if not any(r.get('tool')==name and (names.count(name)==1 or r.get('call')==ordinal or
                        (r.get('call')=='last' and name not in names[i+1:])) for r in proof):
                 yield f'SRC-06 回复缺少本轮第{ordinal+1}次提醒查询的证据'
-        if name in ('modify_reminder','cancel_reminder') and 'get_reminders' in names[:i]:
-            def origin(value):
-                if not isinstance(value,dict):
-                    return None
-                if '$tool_state' in value:
-                    ref=value['$tool_state']
-                    return (ref.get('turn'),ref.get('where'),ref.get('origin',{}).get('tool','get_reminders'),
-                            ref.get('origin',{}).get('call',0),ref.get('fallback_where'))
-                if '$tool_result' in value:
-                    ref=value['$tool_result']
-                    return (ref.get('turn'),ref['path'].rpartition('.')[0],ref.get('name'),ref.get('call',0))
-                return None
-            source=origin(args.get('reminder_id'))
-            if call.get('condition') and (not source or source!=origin(args.get('expected_revision'))):
-                yield 'ARG-07 条件写入须从同一次有效查询绑定原编号和版本，不得写死'
-            if source and source[0]==n and source[2]=='get_reminders':
-                for read in calls[i+1:]:
-                    if read.get('readback_after')==name and origin(read['arguments'].get('reminder_id'))!=source:
-                        yield 'ARG-08 写后核查必须绑定同一原编号，不能替换目标'
-                if (name=='modify_reminder' and isinstance(source[1],dict) and
-                        isinstance(source[1].get('text'),str) and isinstance(args.get('text'),str)
-                        and source[1]['text']!=args['text'] and args['text'] not in text):
-                    yield 'ARG-09 改期时改变了原事项，题面未提供新内容'
-        if name in ('create_reminder','modify_reminder') and len(_delays(text))==1 and names.count(name)==1:
-            for phrase in [t['reply'],*(p['yes'] for p in replies),
-                           *(point(x)['yes'] for x in t['points']['tools']),
-                           *(g['requirement'] for g in linked if i in g['calls'])]:
-                mentioned=_delays(phrase)
-                if (len(mentioned)==1 and mentioned!=_delays(text) and not re.search(
-                        '并未|并非|不能|没有|不是|不要|而非|没能|未能|不应|却|原来|原定',phrase)):
-                    yield 'TIME-02 参考回复或正向条款中的时间与题面不一致'
-                    break
         if name=='adjust_volume' and names.count(name)==1 and args.get('action')=='set':
             value=args.get('value')
             if type(value) not in (int,float):
@@ -362,6 +386,8 @@ def feedback(doc,blueprint,custom=None,*,recheck=False,publishing=False,partial_
             return ['没有冻结计划']
         if doc['batch'].get('schema')!='v3' or doc['batch'].get('revision') not in REVISIONS:
             problems.append(f'MAP-01 新建 batch.schema 填 v3，batch.revision 填平台版本 {REV[:7]}，不能填 Agent 源码号')
+        if custom and not revision_matches(doc['batch'].get('revision'),custom.get('revision')):
+            problems.append('MAP-06 题稿和部署工具声明不是同一版本，请核对平台基线')
         condition_errors=set()
         idx=flatten(doc)
         from author_retry import point_shape
@@ -421,7 +447,7 @@ def feedback(doc,blueprint,custom=None,*,recheck=False,publishing=False,partial_
             if i['code']=='MAP-01' and any(reason.startswith('MAP-01') for reason in problems):
                 continue
             if i['level'] in ('error','pending') or i['code'] in {
-                    'AUTH-02','AUTH-03','BR-08','TOOL-20','TOOL-17','BR-09','DONE-06','TOOL-22','ORDER-03','DONE-07','TOOL-24','TOOL-25','REUSE-04','BR-10','DIFF-05','MEM-15','MEM-16','MEM-20'}:
+                    'AUTH-02','AUTH-03','BR-08','POINT-17','TOOL-20','TOOL-17','BR-09','DONE-06','TOOL-22','ORDER-03','DONE-07','TOOL-24','TOOL-25','REUSE-04','BR-10','DIFF-05','MEM-15','MEM-16','MEM-20'}:
                 problems.append(f"{i.get('session')}/{i.get('turn')} {i['code']} {i['reason']}。{i['fix']}")
         # emit() already projects and checks both the source and the actual
         # round-trip. A release verifies its staged files against its own repo.
@@ -439,13 +465,21 @@ def feedback(doc,blueprint,custom=None,*,recheck=False,publishing=False,partial_
         return ['底稿结构或引用无效，按示例修正 '+str(exc)[:300]]
 
 
-def extra_checks(doc,custom,issues):
+def extra_checks(doc,custom,issues,*,publishing=False):
     from check_structure import finding
     from check_dependencies import policy
     from review_state import annotate
     rows=make_grid(doc)
     extra=[]
+    if custom and not revision_matches(doc['batch'].get('revision'),custom.get('revision')):
+        finding(issues,'MAP-06','题稿和工具声明版本不一致','提供目标平台同版本的工具声明')
     for (_,_,t),(num,row) in zip(iter_turns(doc),rows,strict=True):
+        if publishing:
+            from dataset_insights import CATEGORIES
+            for j,item in enumerate(t['points'].get('reply',[]),1):
+                if point(item).get('category') not in CATEGORIES:
+                    finding(issues,'POINT-15',f'回复第{j}项缺少有效分类',
+                            '为每项补充事实准确性、任务满足度或表达适配度','error',num,row,'points.reply')
         calls=policy(t).get('calls',[])
         def report(code,reason,fix,field):
             finding(extra,code,reason,fix,'error',num,row,field)

@@ -27,7 +27,12 @@ def derived_tier(turn):
                 or any(not isinstance(v,list) or len(v)!=2 or v[0] not in LEVELS
                        or not reason_valid(v[1]) for v in profile.values())):
             return None
-        return max((v[0] for v in profile.values()),key=LEVELS.index)
+        tier=max((v[0] for v in profile.values()),key=LEVELS.index)
+        for name in ([primary] if primary else active):
+            row=basis.get(name)
+            if isinstance(row,list) and row and row[0]!=tier:
+                return None
+        return tier
     if primary is not None:
         active = [primary]
     tiers = set()
@@ -287,6 +292,18 @@ def check_plan(parts, total, quotas, *, request='', limit=10, workers=1):
             distribute([(kind,label) for label in allowed[kind]],n,n)
         for scene, tasks in children.items():
             distribute(tasks,*result['scenes',scene])
+        visual={'capture_robot_camera','identify_visible_people','locate_target'}
+        if result['tasks','看图识物'][0] and not any(
+                (scope is None or tool in scope) and result['tools',tool][1] for tool in visual):
+            raise ValueError(group+' 的看图识物需要本轮可用的视觉工具，请核对授权及工具配额')
+        # Per-group feature routing is advisory. Enforce aggregate target feasibility only.
+        if not part:
+            tools={name.split('.')[0] for name in shared.get('coverage_targets',{}).get('features',[])}
+            if tools.intersection([*TOOLS,'action']) and result['dimensions',DIM['tools']][1]==0:
+                raise ValueError(group+' 指定了正向工具考点，但工具调用维度配额为零')
+            for tool in tools.intersection(TOOLS):
+                if result['tools',tool][1]==0:
+                    raise ValueError(group+' 指定了正向考点，但工具配额为零 '+tool)
         return result
     from coverage_plan import preview
     coverage = preview(plan) if any('coverage' in p for p in plan) else None

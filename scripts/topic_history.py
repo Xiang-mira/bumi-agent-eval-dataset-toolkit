@@ -94,6 +94,8 @@ def _reports(store, purpose):
     # project is already scoped by the Store's own database. Avoid scanning
     # draft state for every session in a long-running project.
     import initial_report
+    if not hasattr(store,'connect'):
+        return
     with store.connect() as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='initial_reports'").fetchone():
             return

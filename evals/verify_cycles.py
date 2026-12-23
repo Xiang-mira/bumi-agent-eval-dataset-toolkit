@@ -98,5 +98,6 @@ if __name__=='__main__':
     cli.add_argument('--workers',type=int,choices=[1,2,3,4],default=2)
     cli.add_argument('--split',type=Path)
     cli.add_argument('--development',type=Path)
+    cli.add_argument('--tool-contract',type=Path)
     cli.set_defaults(static=False)
     run(cli.parse_args())

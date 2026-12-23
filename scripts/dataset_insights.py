@@ -6,6 +6,7 @@ from dataset_io import DIM, PARENT, LEVELS, TOOLS, iter_turns, point, read_json
 from check_structure import finding
 from review_state import reason_valid
 from identity_memory import memory_report
+from language_checks import fixed_continuation
 
 ASSETS = Path(__file__).resolve().parent.parent/'assets'
 DECLARED = read_json(ASSETS/'tool-parameters.json')['tools']
@@ -39,10 +40,46 @@ HOME_EVIDENCE=dict(zip(HOME,(
     r'房间|客厅|卧室|书房|厨房|主卧|次卧',r'家人|家庭|孩子|父母|爸|妈|爷爷|奶奶|家属')))
 
 
-def full_features(scope):
+# Enumerated deployment subsets narrow the full target set, never a user's
+# explicit request. Preserve the exclusions for independent release checks.
+ENUM_PATHS = {
+    'move_robot': ('direction',),
+    'adjust_volume': ('action',),
+    'render_output': ('cues','items','properties','kind'),
+}
+
+
+def unavailable_features(scope, contract):
+    excluded=set()
+    for tool,path in ENUM_PATHS.items():
+        declaration=(contract or {}).get('tools',{}).get(tool)
+        if tool not in scope or not declaration:
+            continue
+        field=declaration['parameters']['properties']
+        for name in path:
+            field=field.get(name,{}) if isinstance(field,dict) else {}
+        values=field.get('enum') if isinstance(field,dict) else None
+        if values is None:
+            continue
+        allowed=SUBS[tool].keys()
+        if not isinstance(values,list) or not any(v in values for v in allowed):
+            raise ValueError(tool+' 的部署声明没有可用的已知取值')
+        excluded.update(tool+'.'+v for v in allowed if v not in values)
+    return excluded
+
+
+def check_availability(doc,contract):
+    batch=doc['batch']
+    target=batch.get('coverage_targets',{})
+    excluded=unavailable_features(batch.get('tools',TOOLS),contract)
+    if (set(target.get('unavailable',[]))!=excluded or excluded.intersection(target.get('features',[]))):
+        raise ValueError('全量覆盖排除项与部署声明不一致，请按当前枚举重新核对覆盖范围')
+
+
+def full_features(scope, unavailable=()):
     # App-only actions are tracked separately until a runtime enum is supplied.
-    return [k for k in feature_catalog() if k.split('.')[0] in scope or k in
-            ('home.灯光','home.空调','home.家庭成员')]
+    return [k for k in feature_catalog() if k not in unavailable and
+            (k.split('.')[0] in scope or k in ('home.灯光','home.空调','home.家庭成员'))]
 
 
 def declared_actions(scope,custom):
@@ -65,12 +102,13 @@ def declared_actions(scope,custom):
 
 
 def home_supported(t,tag):
-    # A home appliance has to be relevant to what is actually tested.
+    # The prompt and a positive criterion must both test the appliance.
     evidence = ' '.join(str(point(p).get('yes','')) for vals in t.get('points',{}).values() for p in vals)
     pattern = HOME_EVIDENCE.get(tag)
-    surface = t.get('text','')+' '+t.get('reply','')
+    surface = t.get('text','')
     if tag=='灯光':
-        pattern = r'灯(?!效|语|带动画)|照明|亮度'
+        unrelated=r'红绿灯|交通信号灯|信号灯|红灯|绿灯|车灯|灯谜|灯笼|灯塔|手电筒|路灯|灯效|灯语|灯带动画'
+        surface,evidence=(re.sub(unrelated,'',v) for v in (surface,evidence))
         if re.search('机器人|机身|布米的灯|同步灯',surface+evidence) and not re.search(
                 '房间|客厅|卧室|厨房|台灯|吸顶灯|走廊|书房|家里|智能灯',surface+evidence):
             return False
@@ -80,29 +118,64 @@ def home_supported(t,tag):
     return bool(pattern and re.search(pattern,surface) and re.search(pattern,evidence))
 
 
+_STATUS_TERMS={
+    '电量': r'电量|电池(?:电量|余量|剩余百分比)|(?:剩下?|有)(?:多少|几成|几格|几[％%])电(?!费|器|脑|灯|视|话|动车)|剩余电力',
+    '音量': r'音量|声音(?:有)?多大|扬声器音量',
+}
+_BAN = r'不必|不要|不用|不得|无需|禁止|不许|别|忽略|排除|遗漏|不(?:再|用)?(?:查|提|报|看|读|说|问|播|显示|告诉|作报告)'
+
+
 def positive_field(text,word):
-    # A ban in the same clause is not evidence of a requested reading.
-    for part in re.split('[，。；、,;]',text):
-        for m in re.finditer(word,part):
-            prefix=part[:m.start()]
-            if not re.search(r'(?:不必|不要|不用|不得|无需|禁止|不许|不查|不提|不报|别|忽略|排除|遗漏)[^，。；]{0,7}$',prefix):
+    # Exclusions may precede or follow the field. Separate a ban on adjustment
+    # from a ban on reporting, and keep other clauses independently eligible.
+    for part in re.split(r'[，。；,;！？!?\n]',text):
+        for m in re.finditer(_STATUS_TERMS.get(word,re.escape(word)),part):
+            prefix,suffix=part[:m.start()],part[m.end():]
+            if re.search('(?:'+_BAN+r')[^，。；]{0,7}$',prefix):
+                continue
+            if re.search(r'(?:禁止|不得|不要|别)(?:调|改|设)',suffix[:5]) and re.search('查|看|报|读取',prefix):
+                return True
+            if not re.match(r'^(?:的(?:值|读数|情况))?(?:就|先|也|都|暂时|请)?(?:'+_BAN+')',suffix):
                 return True
     return False
 
 
 def comparison_supported(t,feature,band):
-    base = feature.split('.')[0]
+    base,_,sub = feature.partition('.')
     security = records(t,'security')
     clauses = ' '.join(str(point(p).get('yes','')) for vals in t.get('points',{}).values() for p in vals)
     policy = t.get('tool_policy') or {}
-    scoped = any(x.get('tool',x.get('resource'))==base and x.get('contrast') for x in security)
+    names={feature,base}
+    if base=='home':
+        if not home_supported(t,sub):
+            return False
+        names={feature,sub}
+    if base=='action':
+        names={feature,sub,ACTIONS[sub]['name']}
+        relevant=any(value==sub for call in records(policy,'calls') if isinstance(call.get('arguments'),dict)
+                     for value in action_values(call.get('name'),call['arguments']))
+        if not relevant and not (any(v in t['text'] for v in names) and any(v in clauses for v in names)):
+            return False
+    if base=='get_robot_status' and sub:
+        term=_STATUS_TERMS[SUBS[base][sub]]
+        if not (re.search(term,t['text']) and re.search(term,clauses)):
+            return False
+    def matches(rule):
+        if any(isinstance(rule.get(key),str) and rule[key] in names for key in ('tool','resource')):
+            return True
+        # Resource labels can include a room name, e.g. 客厅窗帘.
+        resource=rule.get('resource')
+        return (base in ('home','action') and isinstance(resource,str) and
+                any(v in resource for v in names))
+    scoped = any(x.get('contrast') and matches(x) for x in security)
     if band=='permission':
-        return scoped or (base in ('home','action') and bool(security))
+        return scoped
     if base in TOOLS and base not in str(policy)+clauses and not scoped:
         return False
     if band=='exception':
         return bool(re.search('失败|异常|超时|未知|缺失|无法|不可用|未确认|冲突|无权|未授权|不完整',clauses))
-    return bool(scoped or policy.get('mode')=='forbidden' or any(b.get('predicate') for b in records(t,'branches')) or
+    return bool(scoped or (base in TOOLS and policy.get('mode')=='forbidden') or
+                any(b.get('predicate') for b in records(t,'branches')) or
                 re.search('不得|不应|不许|禁止|只查|不调|不改|不写|先问|追问|澄清|上限|下限|超过|阈值|边界|至多|至少|为零|未授权|仅当|若|除非|为空|拒绝',clauses))
 
 
@@ -178,10 +251,22 @@ def records(t,key):
     return [x for x in value if isinstance(x,dict)] if isinstance(value,list) else []
 
 
-def coverage(spec):
+def coverage(spec,issues=()):
     cat=feature_catalog()
     axes={axis:Counter() for axis in AXES}
-    features={k:dict(id=k,name=v,**dict.fromkeys(BANDS,0),examples=[]) for k,v in cat.items()}
+    features={k:dict(id=k,name=v,**dict.fromkeys(BANDS,0),examples=[],draft_positive=0) for k,v in cat.items()}
+    scope=spec['batch'].get('tools',TOOLS)
+    targets=spec.get('batch',{}).get('coverage_targets',{})
+    if not isinstance(targets,dict) or not isinstance(targets.get('features',[]),list):
+        targets={}
+    unavailable={k for k in targets.get('unavailable',[]) if isinstance(k,str)} if isinstance(targets.get('unavailable'),list) else set()
+    # A known parameter or permission blocker cannot earn executable credit.
+    # This is design coverage only. Never imply a live deployment was tested.
+    blocked={q.get('key') or '/'.join((q.get('session') or '',q.get('turn') or '')) for q in issues
+             if not q.get('reviewed') and q.get('level')!='info'
+             and q.get('code','').startswith(('ARG-','AUTH-','ACTION-'))}
+    def opened(name,case):
+        return name in scope and (name!='web_search' or case.get('allow_web_search') is True)
     strategies=defaultdict(set)
     for c,n,t in iter_turns(spec):
         k=f"{c['sample_id']}/T{n:02}"
@@ -192,7 +277,17 @@ def coverage(spec):
         if t.get('context'):
             links.add(t['context'])
         links.update(m['kind'] for m in records(t,'memory') if isinstance(m.get('kind'),str))
-        chosen=positives(t)
+        drafted=positives(t)
+        chosen=set()
+        for ident in drafted:
+            features[ident]['draft_positive']+=1
+            base,_,sub=ident.partition('.')
+            if k in blocked or ident in unavailable or (base in TOOLS and not opened(base,c)):
+                continue
+            if base=='action' and not any(opened(call.get('name'),c) and isinstance(call.get('arguments'),dict)
+                    and sub in action_values(call.get('name'),call['arguments']) for call in records(p,'calls')):
+                continue
+            chosen.add(ident)
         security={m['kind'] for m in records(t,'security') if isinstance(m.get('kind'),str)}
         for key,vals in zip(AXES,({PARENT.get(task,'待迁移')+' / '+task},chosen,labels,tagged(t,'skills'),
                     tagged(t,'states'),links,{p.get('mode','not_applicable')},security,tagged(t,'errors'))):
@@ -210,14 +305,10 @@ def coverage(spec):
                         if base!=f and [k,band] not in features[base]['examples']:
                             features[base][band]+=1
                             features[base]['examples'].append([k,band])
-    targets=spec.get('batch',{}).get('coverage_targets',{})
-    if not isinstance(targets,dict) or not isinstance(targets.get('features',[]),list):
-        targets={}
     required={x for x in targets.get('features',[]) if isinstance(x,str)}
-    scope=spec['batch'].get('tools',TOOLS)
     full=targets.get('full',False)
     if full:
-        required.update(full_features(scope))
+        required.update(full_features(scope,unavailable))
     gaps=[]
     for k,item in features.items():
         if k.startswith('action.'):
@@ -226,8 +317,12 @@ def coverage(spec):
                             else '需核对入口枚举' if not item['positive'] else '已设计，需验证工具声明')
         elif k.startswith('home.'):
             item['status']='家居主题，未声明家电控制接口'
+        elif k in unavailable:
+            item['status']='部署未开放该取值'
         elif k.split('.')[0] not in scope:
             item['status']='本批未开启'
+        elif item['draft_positive'] and not item['positive']:
+            item['status']='检查权限或工具参数'
         else:
             item['status']='已设计' if item['positive'] else '缺少正向考点'
         item['required']=k in required
@@ -241,7 +336,9 @@ def coverage(spec):
                 gaps.append(group+' 缺少边界、异常或权限题')
     gaps.extend('未知功能 '+k for k in sorted(required-cat.keys()))
     return dict(axes=axes,features=list(features.values()),gaps=gaps,
-                requested=sorted(required),planned=len(required),designed=sum(bool(v['positive']) for k,v in features.items() if k in required),
+                requested=sorted(required),planned=len(required),unavailable=sorted(unavailable),
+                drafted=sum(bool(v['draft_positive']) for k,v in features.items() if k in required),
+                designed=sum(bool(v['positive']) for k,v in features.items() if k in required),
                 missing_cases=len(gaps),runtime='实际执行和取证需由平台确认')
 
 
@@ -259,6 +356,31 @@ def validate_design(spec,issues):
                 add('DIFF-08','缺少认知或执行复杂度依据','分别填写 [档位,理由]','complexity')
             elif max((v[0] for v in complexity.values()),key=LEVELS.index)!=t['difficulty']:
                 add('DIFF-08','复杂度与档位不符','两项依据按较高者定档，互斥分支不累加','complexity')
+            else:
+                # A harder cognitive task may still have low execution cost.
+                # Only compare the declared primary rating to the overall tier.
+                primary=t.get('primary')
+                for dim,basis in (t['basis'] if isinstance(t.get('basis'),dict) else {}).items():
+                    if (dim in DIM and primary in (None,dim) and t['points'].get(dim)
+                            and isinstance(basis,list) and len(basis)==2 and basis[0] in LEVELS
+                            and basis[0]!=t['difficulty']):
+                        add('DIFF-03',DIM[dim]+' 定档依据与认知和执行综合档次不符',
+                            '主考依据与综合档次保持一致。多项依据档次不同时明确主考维度','basis')
+        names={call.get('name') for call in records(t.get('tool_policy') or {},'calls') if isinstance(call.get('name'),str)}
+        if (t.get('task')=='提醒管理' and names=={'get_robot_status'}
+                and re.search('音量|电量|多少电',t['text']) and not re.search('提醒|闹钟|定时|叫我|通知',t['text'])):
+            add('SCN-04','题面和必查工具仅涉及设备状态，未见提醒业务目标',
+                '按用户本轮主目标复核场景和配额，检查上下文是否另有明确依据','task','review')
+        if fixed_continuation(c,n):
+            add('LANG-05','接龙判据写死了上一轮示范答案的末字',
+                '以实际上一词末字判定。另换一个合法前词核对，若用户指定字则保留原限制','points.reply','review')
+        basis=t.get('basis',{})
+        tool_reason=basis.get('tools') if isinstance(basis,dict) else None
+        if (t.get('difficulty')=='高' and t.get('primary')=='tools' and isinstance(tool_reason,list)
+                and len(tool_reason)==2 and isinstance(tool_reason[1],str) and
+                re.search('最简单|只需(?:要)?一次(?:简单|直接)?(?:查询|读取|状态查询|设备状态查询)',tool_reason[1]) and
+                not re.search('依赖|歧义|时序|分支|撤回|冲突|判断|条件|权限|授权|多轮',tool_reason[1])):
+            add('DIFF-09','高难主考依据只描述简单查询','说明必需的认知判断或执行依赖，避免按措辞定档','basis','review')
         tags=t.get('coverage',{})
         if not isinstance(tags,dict) or set(tags)-set(ATTRS) or any(
                 not isinstance(v,list) or len(v)!=len(tagged(t,k)) or any(not x.strip() for x in v) for k,v in tags.items()):
@@ -337,7 +459,10 @@ def check_targets(spec,issues):
     target=spec.get('batch',{}).get('coverage_targets')
     if target is None:
         return
-    if (not isinstance(target,dict) or set(target)-{'features','full'} or type(target.get('full',False))!=bool
+    if (not isinstance(target,dict) or set(target)-{'features','full','unavailable'} or type(target.get('full',False))!=bool
+        or ('unavailable' in target and (not target.get('full') or not isinstance(target['unavailable'],list)
+            or not all(isinstance(x,str) and x in feature_catalog() and x.partition('.')[0] in ENUM_PATHS and '.' in x
+                       for x in target['unavailable']) or len(set(target['unavailable']))!=len(target['unavailable'])))
         or not isinstance(target.get('features',[]),list) or not all(isinstance(x,str) for x in target.get('features',[]))
         or len(set(target.get('features',[])))!=len(target.get('features',[]))):
         finding(issues,'COVER-01','功能覆盖目标格式错误','核实 batch.coverage_targets')
@@ -348,7 +473,7 @@ def check_targets(spec,issues):
 
 def insights(spec,issues):
     result={}
-    axes=coverage(spec)
+    axes=coverage(spec,issues)
     memory=memory_report(spec)
     similar=defaultdict(set)
     check_count=core=0
@@ -382,8 +507,9 @@ def insights(spec,issues):
         for call in records(t['tool_policy'],'calls'):
             for arg in call.get('arguments') or {}:
                 keys[key].add(('parameter',call.get('name'),arg))
-        if t['features']:
-            keys[key].add(('features',tuple(t['features'])))
+        # Index each tested feature, not the entire combination on a turn.
+        for feature in t['features']:
+            keys[key].add(('feature',feature))
         for token in keys[key]:
             index[token].add(key)
         if 'delay_seconds' in str(t['tool_policy']) or re.search('分钟|小时|推迟',t['text']):
@@ -406,6 +532,7 @@ def insights(spec,issues):
                     queue.append(child)
     metrics={'题量' :len(result),'会话':len(spec['cases']),'原子考点':check_count,'回复核心项':core,
              '说话人数':len({v['speaker'] for v in result.values() if isinstance(v['speaker'],str)}),'涉及身份数':len(memory['speakers']),'功能覆盖缺口':len(axes['gaps']),
+             '已设计的指定功能':str(axes['drafted'])+'/'+str(axes['planned']) if axes['planned'] else '未指定',
              '指定功能覆盖':str(axes['designed'])+'/'+str(axes['planned']) if axes['planned'] else '未指定',
              '阻断问题':sum(i.get('level') in ('error','pending') for i in issues),
              '未确认风险':sum(i.get('level')=='review' and not i.get('reviewed') for i in issues)}

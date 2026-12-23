@@ -66,6 +66,11 @@ def _project_turn(t, n, row):
 
 
 def project(doc):
+    if any(t.get('memory') for _,_,t in iter_turns(doc)):
+        from identity_memory import memory_report
+        for issue in memory_report(doc)['issues']:
+            if issue['code'] in ('MEM-03','MEM-19'):
+                raise ValueError(issue['code']+' '+issue['reason'])
     cases, mapping = [], []
     for i, c in enumerate(doc['cases'], 1):
         case = {k: deepcopy(v) for k, v in c.items() if k not in ('turns', 'completion_review')}
@@ -262,10 +267,10 @@ def emit(doc, to, repo, verifier=verify_file):
     return packages, mapping
 
 
-def _verify_parameters(doc,tool_contract):
+def _verify_parameters(doc,tool_contract,*,publishing=False):
     from production import extra_checks
     problems=[]
-    extra_checks(doc,tool_contract,problems)
+    extra_checks(doc,tool_contract,problems,publishing=publishing)
     if problems:
         raise ValueError(problems[0]['reason'])
 
@@ -314,9 +319,10 @@ def _check_delivery(doc, stage, manifest):
 def release(doc, folder, repo, pre_publish=None, *, source_rows=None, tool_contract=None, review=None, revisions=None, plan=None):
     if 'quality_pending' in doc:
         raise ValueError('工作副本尚未完成原批次质检，不能正式发布')
-    _verify_parameters(doc,tool_contract)
+    _verify_parameters(doc,tool_contract,publishing=True)
     if doc['batch'].get('coverage_targets',{}).get('full'):
-        from dataset_insights import coverage,declared_actions
+        from dataset_insights import coverage,declared_actions,check_availability
+        check_availability(doc,tool_contract)
         from dataset_io import TOOLS
         available=declared_actions(doc['batch'].get('tools',TOOLS),tool_contract)
         designed={x['id'] for x in coverage(doc)['features'] if x['positive']}

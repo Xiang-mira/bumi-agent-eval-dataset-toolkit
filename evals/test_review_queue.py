@@ -185,7 +185,10 @@ class QueueTests(unittest.TestCase):
         self.p.dispute = False
         latest = self.engine.run(k)
         self.assertEqual(latest['status'], 'waiting')
-        self.assertEqual({i['key'] for i in latest['issues']}, {SECOND})
+        # Editing a demonstration answer neither supplies the missing permission
+        # on this row nor settles a dispute on the other one.
+        self.assertEqual({i['key'] for i in latest['issues']}, {FIRST, SECOND})
+        self.assertEqual({i['id'] for i in latest['issues']}, {i['id'] for i in state['issues']})
         self.assertFalse(snapshot(self.store,k)['exportable'])
 
     def test_feedback_becomes_a_preview_then_a_deidentified_tip(self):
