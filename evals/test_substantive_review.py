@@ -29,9 +29,9 @@ def fixture():
     memory['outline'][0]['topic'] = '临时安排'
     t = [turn(x) for x in ('周末有两班车。', '坐后面那班呢？', '车站附近有市场吗？', '最初那班还来得及吗？')]
     t[-1]['difficulty'] = '高'
-    t[1]['points']['intent'] = [['用晚班。','用早班。']]
+    t[1]['points']['context_memory'] = [['用晚班。','用早班。']]
     m = [turn(x) for x in ('今天去露天市场。', '我刚才说要去哪里？')]
-    m[1].update(task='记忆检索', sources=['Session-002/T01'],
+    m[1].update(task='日常交流', sources=['Session-002/T01'],
                 points=dict(context_memory=[['说对地点。','弄错地点。']]))
     doc = dict(cases=[dict(sample_id='Session-001',turns=t),dict(sample_id='Session-002',turns=m)])
     briefs = {k:dict(part=topic if k.startswith('Session-001') else memory) for k in flatten(doc)}
@@ -45,7 +45,7 @@ class SubstantiveReview(unittest.TestCase):
         state = fixture()
         checks = checks_by_key(state)
         self.assertEqual(checks['Session-001/T02']['link']['kind'],'dependent')
-        self.assertEqual(checks['Session-001/T02']['focus']['dimensions'],['意图理解','回复质量'])
+        self.assertEqual(checks['Session-001/T02']['focus']['dimensions'],['上下文与记忆','回复质量'])
         self.assertIn('transition',checks['Session-001/T03'])
         self.assertNotIn('link',checks['Session-001/T03'])
         self.assertIn('level',checks['Session-001/T04'])

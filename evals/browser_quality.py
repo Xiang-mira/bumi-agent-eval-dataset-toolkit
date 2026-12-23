@@ -64,7 +64,7 @@ def test_browser(out):
                 page.get_by_text('逐条证据与重复归责检查',exact=True).click()
                 page.locator('#qaFilter').select_option(label='业务争议')
                 page.get_by_text('工具契约、版本与权限',exact=True).click()
-                assert page.get_by_text('51139b7',exact=False).first.is_visible()
+                assert page.get_by_text(draft['batch']['revision'],exact=False).first.is_visible()
                 page.get_by_text('工具契约、版本与权限',exact=True).click()
                 page.locator('summary').filter(has_text='原话要求与判据对应').click()
                 assert page.get_by_text('按实际授权执行相应操作',exact=False).first.is_visible()

@@ -206,7 +206,7 @@ class InspectorIO(unittest.TestCase):
 
     def test_reconcile_only_changed_turn_and_do_not_guess_difficulty_basis(self):
         self.assertEqual(reader.reconcile_grid(self.doc, self.rows), self.doc)
-        self.rows[0][1][9] = '工具决策、意图理解、回复质量'
+        self.rows[0][1][9] = '工具调用、回复质量'
         self.assertEqual(reader.reconcile_grid(self.doc, self.rows), self.doc)
         self.rows[0][1][3] = '高'
         merged = reader.reconcile_grid(self.doc, self.rows)

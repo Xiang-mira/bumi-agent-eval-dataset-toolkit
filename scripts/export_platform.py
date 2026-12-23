@@ -53,12 +53,12 @@ def _project_turn(t, n, row):
                 link.update(groups=ids, policy=f'auto_tools_{n}', mode=x['tool_policy']['mode'],
                             scope='tool_score_groups' if ids else 'turn_policy')
             else:
-                check = {k: deepcopy(v) for k, v in p.items() if k not in ('yes', 'no')}
+                check = {k: deepcopy(v) for k, v in p.items() if k not in ('yes', 'no','category','core_reason')}
                 check.setdefault('id', f't{n}_{d}_{j}')
                 check.setdefault('critical', False)
                 check.update(dimension=d, requirement=clean(p['yes'])+' 错误表现包括'+clean(p['no']))
                 if d == 'context_memory':
-                    check.setdefault('contextScope', 'memory' if t['context'] == CTX[1] else 'session')
+                    check.setdefault('contextScope', 'memory' if t.get('context') == CTX[1] else 'session')
                 x['checks'].append(check)
                 link['id'] = check['id']
             links.append(link)
@@ -144,7 +144,7 @@ def _check_projection(doc, cases, mapping):
                         if (k in p) != (k in target) or _canonical(p.get(k)) != _canonical(target.get(k)):
                             raise ValueError(error+f' {k} 映射错误')
                     if d == 'context_memory':
-                        scope = p.get('contextScope', 'memory' if t['context'] == CTX[1] else 'session')
+                        scope = p.get('contextScope', 'memory' if t.get('context') == CTX[1] else 'session')
                         if target.get('contextScope') != scope:
                             raise ValueError(error+' 记忆范围映射错误')
             if links or checks or m['projected_sha256'] != _digest(x):
@@ -286,10 +286,12 @@ def _check_delivery(doc, stage, manifest):
     if _canonical(read_json(stage/'draft.json')) != _canonical(doc):
         raise ValueError('交付底稿与本批核准内容不一致')
     rows = make_grid(doc)
-    if (read_grid(stage/'dataset.json')!=rows or
-            read_json(stage/'dataset.json')!=[HEAD]+[r for _,r in rows]):
+    from dataset_io import public_row,PUBLIC_HEAD
+    table=[public_row(r) for _,r in rows]
+    if ([public_row(r) for _,r in read_grid(stage/'dataset.json')]!=table or
+            read_json(stage/'dataset.json')!=[PUBLIC_HEAD]+table):
         raise ValueError('交付 JSON 与建集稿不一致')
-    if read_grid(stage/'dataset.xlsx') != rows:
+    if [public_row(r) for _,r in read_grid(stage/'dataset.xlsx')]!=table:
         raise ValueError('交付主表与建集稿不一致')
     report = read_json(stage/'report.json')
     if Counter(report['counts']) != Counter(i['level'] for i in report['issues']):
@@ -309,10 +311,18 @@ def _check_delivery(doc, stage, manifest):
             raise ValueError(f'发布前 {name} 内容发生变化')
 
 
-def release(doc, folder, repo, pre_publish=None, *, source_rows=None, tool_contract=None):
+def release(doc, folder, repo, pre_publish=None, *, source_rows=None, tool_contract=None, review=None, revisions=None, plan=None):
     if 'quality_pending' in doc:
         raise ValueError('工作副本尚未完成原批次质检，不能正式发布')
     _verify_parameters(doc,tool_contract)
+    if doc['batch'].get('coverage_targets',{}).get('full'):
+        from dataset_insights import coverage,declared_actions
+        from dataset_io import TOOLS
+        available=declared_actions(doc['batch'].get('tools',TOOLS),tool_contract)
+        designed={x['id'] for x in coverage(doc)['features'] if x['positive']}
+        missing=sorted(set(available)-designed)
+        if missing:
+            raise ValueError('缺少已声明的动作考点 '+'、'.join(missing))
     # 待检文件仅在私有临时目录内存在，完成后同盘重命名。
     out = folder/'正式交付'
     if out.exists():
@@ -339,8 +349,11 @@ def release(doc, folder, repo, pre_publish=None, *, source_rows=None, tool_contr
         save(stage/'mapping.json', mapping)
         if _canonical(read_json(stage/'mapping.json')) != _canonical(mapping):
             raise ValueError('考点映射清单回读不一致')
+        from delivery_bundle import companion
+        companion(stage,doc,packages,mapping,review=review,revisions=revisions,plan=plan)
         manifest = dict(packages=packages, rows=len(mapping), sessions=len(doc['cases']),
-                        files={p.name: sha(p) for p in stage.iterdir() if p.is_file()},
+                        files={p.relative_to(stage).as_posix(): sha(p) for p in stage.rglob('*')
+                               if p.is_file() and platform not in p.parents},
                         checks='离线导入和整批对账通过。未核实线上部署，未运行真实 Agent。')
         save(stage/'manifest.json', manifest)
         if pre_publish is not None:

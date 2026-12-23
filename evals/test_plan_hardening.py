@@ -53,26 +53,27 @@ class PlanningHardening(unittest.TestCase):
         check_plan(parts,total,quotas,workers=8)
         return parts
 
-    def test_cross_session_quota_can_require_an_uneven_tail(self):
-        parts = self.plan(11,dict(scenes={'个性化记忆':9},context={'跨会话记忆':9}))
-        self.assertEqual([p['turns'] for p in parts],[1,10])
-        self.assertEqual([p['quotas']['context']['跨会话记忆'] for p in parts],[0,9])
-        # Exact cross counts don't prohibit extra local targets unless memory is capped.
-        parts = self.plan(50,dict(context={'跨会话记忆':10}))
-        self.assertEqual(sum(p['quotas']['context']['跨会话记忆'] for p in parts),10)
+    def test_cross_session_quota_reserves_the_entire_chain(self):
+        q=dict(context={'跨会话记忆':9})
+        with self.assertRaises(ValueError):
+            check_plan(None,19,q,limit=20,workers=8)
+        parts=batch_plan.plan(50,20,None,workers=8,quotas=q)
+        self.assertEqual(parts[0]['session_lengths'],[1,19])
+        self.assertEqual(sum(p['quotas']['context']['跨会话记忆'] for p in parts),9)
+        check_plan(parts,50,q,workers=8,limit=20)
         with self.assertRaises(ValueError):
             check_plan(None,50,dict(context={'跨会话记忆':10,'同一会话':0}),workers=8)
 
     def test_ranges_preserve_independent_exact_allocations(self):
-        parts = self.plan(50,dict(scenes={'个性化记忆':10},dimensions={'回复质量':[25,40]},
+        parts = self.plan(50,dict(scenes={'玩乐与互动':10},dimensions={'回复质量':[25,40]},
                                   difficulty={'低':15,'高':[4,12]}))
-        self.assertEqual(sum(p['quotas']['scenes']['个性化记忆'] for p in parts),10)
+        self.assertEqual(sum(p['quotas']['scenes']['玩乐与互动'] for p in parts),10)
         self.assertEqual(sum(p['quotas']['difficulty']['低'] for p in parts),15)
         for p in parts:
             self.assertNotIn('dimensions',p['quotas'])
             self.assertNotIn('高',p['quotas']['difficulty'])
-        parts = self.plan(50,dict(scenes={'个性化记忆':[43,45]}))
-        self.assertEqual(len(parts),7)
+        parts = self.plan(50,dict(scenes={'玩乐与互动':[43,45]}))
+        self.assertEqual(len(parts),8)
         self.assertTrue(all('quotas' not in part for part in parts))
 
     def test_invalid_coverage_never_enters_authoring(self):
@@ -80,7 +81,7 @@ class PlanningHardening(unittest.TestCase):
             check_plan(None,5,dict(dimensions={k:0 for k in DIM.values()}))
         parts = [dict(turns=2,quotas={'context':{'同一会话':0}}) for _ in range(2)]
         with self.assertRaises(ValueError):
-            check_plan(parts,4,{'scenes':{'个性化记忆':1}},request='batch.memory=false')
+            check_plan(parts,4,{'dimensions':{'上下文与记忆':1}},request='batch.memory=false')
 
     def test_no_quota_does_not_waive_frozen_group_boundaries(self):
         doc = read_json(ROOT/'assets/reminder-draft.json')

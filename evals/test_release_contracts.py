@@ -13,24 +13,25 @@ from scale_quality import batch
 
 class Planning(unittest.TestCase):
     def test_exact_and_bounded_dimensions_cover_ordinary_slots_first(self):
-        q = dict(scenes=dict.fromkeys(SCENES,6),
-                 dimensions={'意图理解':24,'回复质量':[0,1],'工具决策':0})
+        q = dict(scenes=dict(zip(SCENES,[8,8,7,7])),
+                 dimensions={'回复质量':24,'上下文与记忆':6,'工具调用':[0,1]})
         parts = batch_plan.plan(30,10,None,workers=8,quotas=q)
         check_plan(parts,30,q,workers=8)
         for p in parts:
-            self.assertEqual(p['quotas']['dimensions']['意图理解'],
-                             p['turns']-p['quotas']['scenes']['个性化记忆'])
+            self.assertEqual(p['quotas']['dimensions']['回复质量'],
+                             p['turns']-p['quotas']['dimensions']['上下文与记忆'])
         # Keeping the batch totals identical cannot make two unscored slots legal.
-        dest = next(p for p in parts if p['quotas']['scenes']['个性化记忆']>=2)
-        dest['quotas']['dimensions']['意图理解'] += 2
-        parts[0]['quotas']['dimensions']['意图理解'] -= 2
+        dest = next(p for p in parts if p['quotas']['dimensions']['上下文与记忆']>=1)
+        dest['quotas']['dimensions']['回复质量'] += 2
+        origin=next(p for p in parts if p is not dest and p['quotas']['dimensions']['回复质量']>=2)
+        origin['quotas']['dimensions']['回复质量'] -= 2
         with self.assertRaises(ValueError):
             check_plan(parts,30,q,workers=8)
 
     def test_open_task_range_keeps_room_for_both_siblings(self):
         for total, cap in [(10,10),(30,10),(50,8)]:
             for lower,upper in [(0,total//5),(1,total//5),(0,1)]:
-                q = dict(scenes=dict.fromkeys(SCENES,total//5),tasks={'日常交流':[lower,upper]})
+                q = dict(scenes={s:total//4+(i<total%4) for i,s in enumerate(SCENES)},tasks={'日常交流':[lower,upper]})
                 parts = batch_plan.plan(total,cap,None,workers=8,quotas=q)
                 check_plan(parts,total,q,limit=cap,workers=8)
                 limits = [p['quotas']['tasks']['日常交流'] for p in parts]
@@ -52,6 +53,10 @@ class Planning(unittest.TestCase):
     def test_replay_checks_scene_bands_and_session_peaks(self):
         q = dict(scenes={'知识与学习':4,'闲聊与陪伴':4,'玩乐与互动':4})
         parts = batch_plan.plan(12,10,None,workers=8,quotas=q)
+        import ability_mix
+        ability_mix.assign_explicit(parts,{'低':3,'中':5,'高':4})
+        for p in parts:
+            p['mix']['scenes']={s:dict(multi=[0,n],reply=[1,n]) for s,n in p['quotas']['scenes'].items() if n}
         for extra in [dict(dimensions={'回复质量':0}),dict(difficulty={'高':0})]:
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 check_plan(parts,12,dict(q,**extra),workers=8)

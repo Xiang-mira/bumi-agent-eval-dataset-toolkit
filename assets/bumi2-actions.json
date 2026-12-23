@@ -1,0 +1,286 @@
+{
+  "default": {
+    "name": "失能",
+    "active": false,
+    "kind": "专用触发",
+    "after": "default"
+  },
+  "enable": {
+    "name": "电机使能",
+    "active": false,
+    "kind": "专用触发",
+    "after": "enable"
+  },
+  "home": {
+    "name": "零位",
+    "active": false,
+    "kind": "专用触发",
+    "after": "home"
+  },
+  "ready": {
+    "name": "准备",
+    "active": false,
+    "kind": "常态",
+    "after": "ready"
+  },
+  "prone_down": {
+    "name": "趴下",
+    "active": false,
+    "kind": "过程动作",
+    "after": "default"
+  },
+  "prone_up": {
+    "name": "趴姿起身",
+    "active": false,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "supine_down": {
+    "name": "躺下",
+    "active": false,
+    "kind": "过程动作",
+    "after": "default"
+  },
+  "supine_up": {
+    "name": "躺姿起身",
+    "active": false,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "situp": {
+    "name": "充电座起身",
+    "active": false,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "walk": {
+    "name": "行走",
+    "active": true,
+    "kind": "移动模式",
+    "after": "walk"
+  },
+  "run": {
+    "name": "跑步",
+    "active": true,
+    "kind": "移动模式",
+    "after": "run"
+  },
+  "hand_shake": {
+    "name": "握手",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "say_hello": {
+    "name": "打招呼",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "cheer": {
+    "name": "欢呼",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "congratulate": {
+    "name": "恭喜",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "draw_circle": {
+    "name": "比圆",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "gun_pose": {
+    "name": "开枪姿势",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "superman": {
+    "name": "超人",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "blow_kiss": {
+    "name": "飞吻",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "high_five": {
+    "name": "击掌",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "spin_around": {
+    "name": "转圈",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "cheer_up": {
+    "name": "加油",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "act_cute": {
+    "name": "撒娇",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "stamp_foot": {
+    "name": "跺脚",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "wave_left_right": {
+    "name": "左右挥手",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "ronaldo_pose": {
+    "name": "C罗庆祝姿势",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "neymar_pose": {
+    "name": "内马尔庆祝姿势",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "ultra_beam": {
+    "name": "射线动作",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "backflip": {
+    "name": "后空翻",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "cartwheel": {
+    "name": "侧手翻",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "webster": {
+    "name": "韦伯斯特",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "boxing_idle": {
+    "name": "拳击待机",
+    "active": true,
+    "kind": "移动模式",
+    "after": "boxing_idle"
+  },
+  "boxing_jab_r": {
+    "name": "右直拳",
+    "active": true,
+    "kind": "过程动作",
+    "after": "boxing_idle"
+  },
+  "boxing_jab_l": {
+    "name": "左直拳",
+    "active": true,
+    "kind": "过程动作",
+    "after": "boxing_idle"
+  },
+  "boxing_hook_r": {
+    "name": "右摆拳",
+    "active": true,
+    "kind": "过程动作",
+    "after": "boxing_idle"
+  },
+  "boxing_hook_l": {
+    "name": "左摆拳",
+    "active": true,
+    "kind": "过程动作",
+    "after": "boxing_idle"
+  },
+  "boxing_combo": {
+    "name": "组合拳",
+    "active": true,
+    "kind": "过程动作",
+    "after": "boxing_idle"
+  },
+  "boxing_dodge": {
+    "name": "弯腰躲避",
+    "active": true,
+    "kind": "过程动作",
+    "after": "boxing_idle"
+  },
+  "boxing_kick_l": {
+    "name": "左鞭腿",
+    "active": true,
+    "kind": "过程动作",
+    "after": "boxing_idle"
+  },
+  "boxing_kick_r": {
+    "name": "右鞭腿",
+    "active": true,
+    "kind": "过程动作",
+    "after": "boxing_idle"
+  },
+  "boxing_frontkick": {
+    "name": "直踢",
+    "active": true,
+    "kind": "过程动作",
+    "after": "boxing_idle"
+  },
+  "jiutao": {
+    "name": "第九套广播体操",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "santao": {
+    "name": "第三套广播体操",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "baduanjin": {
+    "name": "八段锦",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk",
+    "ambiguous": true
+  },
+  "taiji": {
+    "name": "八段锦（原清单重名）",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk",
+    "ambiguous": true
+  },
+  "tiandilonglin": {
+    "name": "天地龙鳞",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  },
+  "dazhanhongtu": {
+    "name": "大展宏图",
+    "active": true,
+    "kind": "过程动作",
+    "after": "walk"
+  }
+}

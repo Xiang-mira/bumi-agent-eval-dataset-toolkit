@@ -6,7 +6,7 @@ REF = re.compile(r'(?<![a-zA-Z0-9])(?:Session-|S)(\d{3,})\s*[/ ]?\s*T(\d{2,})(?!
 ZERO = re.compile(r'(?:不|无需|严禁|禁止|不得|勿)(?:应|可|得|许|能)?(?:发起|调用|使用|访问|启用|执行)?(?:任一|任何|任何外部|外部|一切)?工具(?:请求|调用)?|零(?:次|业务|工具)|不(?:应|得|用)?调用(?:任何)?工具|禁止(?:发起)?(?:工具)?调用|(?<!\d)0\s*次调用')
 _GENERIC = re.compile(r'(?:遗漏或改变用户要求|不符合要求|回答错误|答错|理解错误|未满足用户要求|回答不正确|其他错误|未按要求回答)')
 _COUNT = re.compile(r'(?:正常路径|基准路径|正常情况下|共需|总计|合计)(?:下|调用|请求|需要|应|仅|工具|共|为|恰好|执行|发起|\s)*([一二三123])\s*次')
-_TIER = re.compile(r'(?:意图理解|上下文与记忆|回复质量|工具决策)\s*(?:[·：:（(]\s*|\s+)[低中高](?:难度?|档)?\s*[）)]?\s*[｜|]')
+_TIER = re.compile(r'(?:上下文与记忆|回复质量|工具调用)\s*(?:[·：:（(]\s*|\s+)[低中高](?:难度?|档)?\s*[）)]?\s*[｜|]')
 
 
 def finding(report, code, reason, fix, level='error', num=None, row=None, field='', actual=''):
@@ -32,8 +32,8 @@ def parse_groups(text):
         if pieces[0].strip() or ''.join(pieces[1::2]) != CIRC[:len(pieces) // 2] or any(not v.strip() for v in pieces[2::2]):
             raise ValueError('圈号不连续或条款为空')
         groups[m[2]] = [v.strip() for v in pieces[2::2]]
-    if '工具决策' in groups and list(groups)[-1] != '工具决策':
-        raise ValueError('工具决策应放最后')
+    if '工具调用' in groups and list(groups)[-1] != '工具调用':
+        raise ValueError('工具调用应放最后')
     if not groups:
         raise ValueError('没有可读的评分条款')
     return groups
@@ -57,12 +57,6 @@ def _check_points(p, q, add, tier):
             if re.search(r'(?:^|[。；])(?:读取|查询|调用)顺序(?:可变|不限|任意)|^允许(?:换序|合查|直接复用)', negative):
                 add('POINT-07', loc + '负向可能列入了允许的处理方式',
                     '把允许路径写到正向，负向说明真正会判错的行为', 'I', 'review')
-    # 工具名出现的次数不能推导正常请求数。只对照显式写明的次数。
-    text = ' '.join(p.get('工具决策', []))
-    counts = {LEVELS['一二三123'.index(s) % 3] for s in _COUNT.findall(text)}
-    if len(counts) == 1 and tier in LEVELS and tier not in counts:
-        add('DIFF-04', '工具条款中写明的次数与难度不符',
-            '核对正常路径必要请求，区分特定分支、内部重试与评测端回查', 'D', 'review')
 
 
 def _placeholder(body, question):
@@ -95,8 +89,6 @@ def structure(rows, issues, structured=False):
     seen = set()
     previous = None
     counter = 0
-    has_memory = {r[0] for _, r in rows if len(r) >= 2 and r[1] == "个性化记忆"}
-    tail = False
     duplicates = {}
     known = set()
     for num, r in rows:
@@ -109,24 +101,37 @@ def structure(rows, issues, structured=False):
             finding(issues, code, why, fix, level, num, r, col)
         sid, scene, task, tier, tid, text, reply, pos, neg, ds, ctx = r[:11]
         dims = labels(ds)
+        fmt=getattr(r,'source_format','draft')
+        compact=fmt in ('current','gold')
+        old=fmt in ('gold','legacy')
+        if getattr(r,'speaker','A') not in ('A','B','C'):
+            add('WHO-01','说话人缺失或无效','按每轮实际说话人选择 A、B 或 C','说话人')
+        if compact:
+            for column,v in zip(('上下文与记忆','工具调用','回复质量'),r.source_cells[8:11]):
+                marks=''.join(c for c in v if c in CIRC)
+                if not v or marks!=CIRC[:len(marks)] or (marks and not v.startswith('①')):
+                    add('POINT-06','考点列为空或编号不连续','不适用填 N/A，其余从①连续排列',column)
+            if not r.special_rules:
+                add('ROW-04','缺少特殊判定规则','没有特殊规则时填 N/A','特殊判定规则')
+        if re.search(r'(?:给|判|计|得|扣|为|记)\s*[1一]\s*分(?!钟)',pos+' '+neg+' '+getattr(r,'special_rules','')):
+            add('POINT-11','单项出现部分计分','二元考点仅判 0 或 2，拆开可独立出错的行为','特殊判定规则')
+        if old and (scene=='个性化记忆' or (fmt=='gold' and r.source_cells[7] not in ('','N/A')) or
+                    (fmt=='legacy' and '意图理解' in r.source_cells[9])):
+            add('MIG-01','历史场景或意图需要迁移','逐项核对原要求，按主任务重分类并分配独立考点','历史字段','review')
         if previous != sid:
             if sid in seen or not re.fullmatch(r'Session-\d{3,}', sid) or sid != f'Session-{len(seen) + 1:03}':
                 add('ID-01', '会话拆散或编号不连续', '整段保留，按顺序编号并更新引用', 'A')
-            if tail and sid not in has_memory:
-                add('MEM-04', '记忆会话后又开始其他场景', '按完整会话调整顺序', 'B')
             previous = sid
             seen.add(sid)
             counter = 0
-        if scene == '个性化记忆':
-            tail = True
         counter += 1
         if tid != f'T{counter:02}' or counter > 32:
             add('ID-02', '轮次重复、跳号或超过 32 轮', '按会话从 T01 连续编号，超长用例重新设计', 'E')
-        if scene != PARENT.get(task):
+        if scene != PARENT.get(task) and not (old and scene=='个性化记忆' and task in ('记忆管理','记忆检索')):
             add('SCN-01', '一级与二级任务不匹配', '按用户本轮主要目标归类', 'B')
         if tier not in LEVELS:
             add('DIFF-01', '难度缺失或无效', '核对真实考点后选择低、中、高', 'D')
-        if not text or len(text) > 4000 or not reply or not pos or not neg:
+        if not text or len(text) > 4000 or not reply or not pos or (not compact and not neg):
             add('ROW-01', '对话、回复、正负判据缺失或原话超过 4000 字', '补全 F 到 I 并核对长度', 'F:I')
         # A speaker change can be confused with a new instruction. Retain quoted and dictated material.
         embedded=quoted_material(text)
@@ -148,9 +153,9 @@ def structure(rows, issues, structured=False):
                 or re.search(r'(?:本题|此题|本轮)(?:的)?难度(?:等级)?(?:为|是|[：:])\s*[低中高]',pos+neg)):
             add('SCORE-01', '判据混入运行前提或难度', '只保留可观察的判断条件', 'H:I')
         if not dims or len(dims) != len(set(dims)) or not set(dims) <= set(DIM.values()):
-            add('DIM-01', '维度缺失、重复或名称无效', '逐项核对四维名称', 'J')
+            add('DIM-01', '维度缺失、重复或名称无效', '逐项核对三维名称', 'J')
         parsed = []
-        for col, body in [('H', pos), ('I', neg)]:
+        for col, body in ([('H',pos)] if compact else [('H',pos),('I',neg)]):
             try:
                 parsed.append(parse_groups(body))
             except ValueError as exc:
@@ -165,18 +170,18 @@ def structure(rows, issues, structured=False):
             else:
                 _check_points(p, q, add, tier)
         memory = '上下文与记忆' in dims
-        if memory != (scene == '个性化记忆') or (memory and ctx not in CTX) or (not memory and ctx):
-            add('MEM-01', '记忆维度与场景或上下文不符', '在个性化记忆考查历史，其他轮 K 留空', 'K')
-        if ctx == '同一会话' and counter == 1:
+        if not compact and ((memory and ctx not in CTX) or (not memory and ctx)):
+            add('MEM-01', '记忆维度与上下文不符', '按实际证据填上下文，无记忆考点留空', 'K')
+        if not structured and ctx == '同一会话' and counter == 1:
             add('MEM-02', '首轮没有可承接的同会话前文', '补充真实来源轮并复核编号', 'K')
-        if task == '日常交流' and '工具决策' in dims and not ZERO.search(pos):
+        if task == '日常交流' and '工具调用' in dims and not ZERO.search(pos):
             add('SCN-02', '日常交流中出现工具要求', '核对本轮是否已转为查询或办事', 'C', 'review')
         # 零写入也可能需要查询。某个异常分支零调用也不能代替正常路径。
-        tool_text = ' '.join(parsed[0].get('工具决策', [])) if parsed else ''
+        tool_text = ' '.join(parsed[0].get('工具调用', [])) if parsed else ''
         zero_only = ZERO.search(tool_text) and not re.search(r'如果|若|否则|仅当|失败时|未命中时|正常路径', tool_text)
-        if not set(dims) & {'意图理解', '上下文与记忆','回复质量'} and ('工具决策' not in dims or (not structured and zero_only)):
+        if not set(dims) & {'上下文与记忆','回复质量'} and ('工具调用' not in dims or (not structured and zero_only)):
             add('DIFF-02', '缺少有效定档依据', '零调用需另有可独立定档的考点', 'J')
-        for j, d in enumerate(DIM.values(), 11):
+        for j, d in enumerate(DIM.values(), 12):
             if (d not in dims and r[j] != 'N/A') or (d in dims and r[j] not in ('', '0', '1', '2', '待判', '阻断')):
                 add('DIM-02', '评分格与适用维度不符', '适用未运行留空，不适用填 N/A，保留已有实测证据', chr(65 + j))
         normalized = re.sub(r'^(?:嗨|你好)?[，, ]*布米[，,。 ]*', '', text).rstrip('。？！!? ')

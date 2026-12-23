@@ -1977,15 +1977,17 @@ body.guiding #guideReturn{display:inline-flex}
   padding-top:20px;border-top:1px solid var(--line)}
 .guidePager span{color:var(--sub);font-size:13px}
 .guidePager button{min-width:84px;height:36px}
-@media(max-width:1170px){
+@media(max-width:1430px){
   header .bar{gap:8px}
   header .brand{margin-right:4px}
   header nav{gap:12px}
   header nav button svg{display:none}
+}
+@media(max-width:1170px){
   .bxName{flex-basis:330px}
   .bxControls{justify-content:flex-start}
 }
-@media(max-width:1010px){
+@media(max-width:1160px){
   header .bar{flex-wrap:wrap;gap:4px 8px;padding:9px 0 0}
   header nav{order:3;flex-basis:100%;height:42px;gap:16px;overflow:auto}
   body.guiding .bar{padding-bottom:9px}
@@ -2141,4 +2143,33 @@ body.guiding #guideReturn{display:inline-flex}
   #toolCoverage .bxFacts>div{padding:10px}
   #toolCoverage .goldTools code{display:block;margin:3px 0 0;font-size:11px}
   #toolCoverage .goldTools :is(th,td){padding:9px 5px;font-size:12px}
+}
+
+/* Shared inspection for the local copy and the current reviewed batch */
+#inspection{min-width:0;width:100%;margin-block:16px}
+#inspection .insTabs{display:flex;flex-wrap:wrap;gap:6px;padding-bottom:13px;border-bottom:1px solid var(--line)}
+#inspection .insTabs button[aria-pressed=true]{color:white;background:var(--forest)}
+#inspection .insTabs button:focus-visible{outline-offset:2px}
+#inspection .insCount{margin:12px 0;color:var(--sub);font-size:13px}
+#inspection .insCount button{margin-left:6px}
+#inspection small{display:block;color:var(--sub);font-weight:400;line-height:1.55;margin-top:4px}
+#inspection .scrolltable{max-height:62dvh;max-width:100%;overflow:auto;border:1px solid var(--line);border-radius:12px}
+#inspection .scrolltable table{min-width:650px;table-layout:auto;width:100%;margin:0}
+#inspection .scrolltable th{background:var(--forest);color:white;white-space:nowrap;position:sticky;top:0;z-index:1}
+#inspection .scrolltable td{overflow-wrap:anywhere;vertical-align:middle;padding:12px}
+#inspection .scrolltable tbody tr:nth-child(even){background:#f0f8f4}
+#inspection .scrolltable .insCoverage td:nth-child(n+3){text-align:center}
+#inspection .insZero{color:var(--orange)}
+#inspection .insCard{padding:4px 2px}
+#inspection .insPairs>div{display:grid;grid-template-columns:minmax(80px,18%) minmax(0,1fr);gap:12px;padding:8px 10px}
+#inspection .insPairs>div:nth-child(odd){background:var(--mint);border-radius:6px}
+#inspection .insPairs .wraptext{max-height:320px;overflow:auto}
+#inspection .insStatus{gap:10px;flex-wrap:wrap;background:var(--soft);border:1px solid var(--line);margin:12px 0;padding:16px;border-radius:10px}
+#inspection .insFinding{display:flex;gap:10px;align-items:center;margin:6px 0;flex-wrap:wrap}
+#inspection .insFinding>span:last-child{flex:1 1 210px}
+#person{max-width:none}
+@media (max-width:600px) {
+  #inspection{padding:14px}
+  #inspection .insTabs{gap:2px}
+  #inspection .insTabs button{padding:0 7px}
 }

@@ -81,7 +81,7 @@ class ParallelTests(unittest.TestCase):
         raw=dict(batch={'sessions':9,'turns':7},cases=[dict(sample_id='Session-001',turns=[
             dict(task='设备管理',difficulty='高',points={'tools':[['取值','缺失']]},
                  tool_policy=dict(mode='required',calls=[dict(name='get_robot_status')])),
-            dict(task='记忆检索',points={'context_memory':[['记得','忘记']]},
+            dict(task='设备管理',points={'context_memory':[['记得','忘记']]},
                  sources=['Session-001/T01'],basis=dict(context_memory=['中','按前一轮事实识别目标'])),
             dict(task='设备管理',tool_policy=dict(mode='required',calls=[dict(name='adjust_volume')]))])])
         before=deepcopy(raw)

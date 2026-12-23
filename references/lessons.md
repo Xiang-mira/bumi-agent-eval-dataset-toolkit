@@ -49,3 +49,9 @@ python -B -X utf8 scripts/lessons.py confirm original.json revised.json --note n
 ## 保存与隔离
 
 经验写入本机应用数据目录下的 bumi-eval-dataset/lessons.sqlite3。Windows 使用 LOCALAPPDATA，其他环境使用 XDG_STATE_HOME 或 ~/.local/state。按项目隔离时，将 BUMI_LESSONS_DIR 指向单独的本地目录，出题与质检使用同一位置。经验库不放在 Skill、仓库、修订单或平台交付包内。建集输出目录的 author-checklist.json 是本批相关提醒，只供出题人查看。下次出题前用 list 主动读取，再用正反例和审校检查经验是否生效。
+
+## 分层和退役
+
+在项目下运行 dual.py 的 tips 子命令可以查看 layers 和 retired。区分业务规则、历史经验、适用例外、候选与正式规则。旧场景、过时的意图维度和错误的单项部分计分建议只保留历史。候选经正反例回归，观察两批独立开发样本且无不符后，按操作记录明确启用。人工例外不直接变成全局准则。
+
+跨批查重仅在同项目同用途的有效首审中建立提示。比较原话和反例的同时还对照主任务、工具及参数、身份、事实链、授权和会话顺序。默认取最近 3 批合计至多 150 轮，环境变量 BUMI_HISTORY_BATCHES 和 BUMI_HISTORY_ROWS 分别可调到 50 和 5000。匹配只提供候选，保留有独立价值的控制变量与合法复测。

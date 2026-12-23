@@ -57,9 +57,12 @@ def validate(rule):
 
 
 def propose(store,tips):
+    from lessons import current_tip
     known={r['id'] for r in store.rules(False)}
     results=[]
     for tip in tips:
+        if not current_tip(tip):
+            continue
         code=tip['code']
         if code not in CATALOG or code in known or tip['task']!=CATALOG[code]['task']:
             continue
@@ -106,6 +109,8 @@ def transition(rule,action,reason,history):
 def observe(store,code,samples):
     """Independent development controls. Expected labels stay outside the task."""
     rule=next(r for r in store.rules(False) if r['id']==code)
+    if rule['state']!='observing':
+        raise ValueError('规则状态或适用范围已变化')
     outcomes=[]
     if not samples:
         raise ValueError('缺少开发验证样本')

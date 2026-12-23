@@ -31,7 +31,7 @@ class Delivery(unittest.TestCase):
 
     def test_unconditional_duplicate_is_detected_across_dimensions(self):
         yes, no = '准确说明雨天改去室内。','漏答室内安排或将活动留在户外。'
-        t = dict(text='下雨去哪？',points=dict(intent=[[yes,no]],reply=[dict(yes=yes,no=no)]))
+        t = dict(text='下雨去哪？',points=dict(context_memory=[[yes,no]],reply=[dict(yes=yes,no=no)]))
         self.assertIn('重复计分',delivery_gap(t))
         t['points'] = dict(context_memory=[[yes,no],[yes,no]])
         self.assertIn('上下文与记忆第2项',delivery_gap(t))

@@ -24,7 +24,7 @@ def _duplicate_pair(points):
     if not isinstance(points,dict):
         return ''
     seen = {}
-    for name in ('intent','context_memory','reply'):
+    for name in ('context_memory','reply'):
         items = points.get(name)
         if not isinstance(items,list):
             continue
@@ -57,7 +57,7 @@ def delivery_gap(turn):
         return ''
     pairs=[]
     try:
-        for dim in ('reply','intent'):
+        for dim in ('reply',):
             for v in turn.get('points',{}).get(dim,[]):
                 p=point(v)
                 if p.get('condition') or not all(isinstance(p[k],str) for k in ('yes','no')):

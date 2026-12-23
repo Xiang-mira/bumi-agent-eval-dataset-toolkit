@@ -101,17 +101,21 @@ class Design(unittest.TestCase):
         self.assertTrue({'TOOL-26', 'REUSE-04'} <= codes(self.d))
 
     def test_memory_authority_and_short_answer(self):
-        self.source['text'] = '我的小猫叫小北，找到了真开心。'
-        self.mem.update(text='小猫叫什么。', reply='小北。')
-        self.assertNotIn('MEM-14', codes(self.d))
-        self.mem['text'] = '它叫小北吧。'
-        self.assertIn('MEM-14', codes(self.d))
-        self.source['text'] += '别保存这个名字。'
-        self.assertIn('MEM-11', codes(self.d))
-        self.source['text'] += '说错了，其实叫小白。'
-        self.assertIn('MEM-12', codes(self.d))
-        self.mem['sources'] = ['Session-004/T01']
-        self.assertIn('MEM-13', codes(self.d))
+        d = read_json(ROOT/'evals/memory-draft.json')
+        source = d['cases'][0]['turns'][0]
+        mem = d['cases'][-1]['turns'][-1]
+        source['text'] = '我的小猫叫小北，请记住这个名字。'
+        source['memory'][0]['text'] = '小北'
+        mem.update(text='小猫叫什么。', reply='小北。')
+        self.assertNotIn('MEM-28', codes(d))
+        mem['text'] = '它叫小北吧。'
+        self.assertIn('MEM-28', codes(d))
+        source['text'] += '别保存这个名字。'
+        self.assertIn('MEM-36', codes(d))
+        source['text'] = '说错了，其实叫小白。'
+        self.assertTrue({'MEM-12', 'MEM-13'} <= codes(d))
+        mem['sources'] = ['Session-004/T01']
+        self.assertIn('MEM-34', codes(d))
 
     def test_literal_math_and_punctuation(self):
         t = self.d['cases'][0]['turns'][0]
@@ -121,7 +125,7 @@ class Design(unittest.TestCase):
         self.assertIn('LANG-01', codes(self.d))
         t['text'] = '用英文尖括号包住姓名二字。'
         self.assertNotIn('LANG-01', codes(self.d))
-        t['points']['reply'][0][1] = t['points']['reply'][0][0].rstrip('。')
+        t['points']['reply'][0]['no'] = t['points']['reply'][0]['yes'].rstrip('。')
         self.assertIn('POINT-03', codes(self.d))
 
     def test_coverage_and_repeated_task(self):
@@ -133,6 +137,7 @@ class Design(unittest.TestCase):
         self.d['cases'][0]['turns'].append(copy)
         self.assertIn('ROW-02', codes(self.d))
         self.dev['points']['reply'][0]['no'] = '报错音量。'
+        self.dev['points']['reply'][1]['no'] = '同上。'
         self.assertIn('POINT-09', codes(self.d))
-        self.source['difficulty'] = self.source['basis']['intent'][0] = '高'
+        self.source['difficulty'] = self.source['basis']['reply'][0] = '高'
         self.assertIn('DIFF-06', codes(self.d))

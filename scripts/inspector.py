@@ -17,7 +17,8 @@ from inspector_work import META, ROOT, REPO, Work, unpack
 PUBLIC = ROOT / 'inspector'
 ASSETS = {'/quality.js': ('quality.js','text/javascript'),'/': ('index.html', 'text/html'), '/styles.css': ('styles.css', 'text/css'),
           '/app.js': ('app.js', 'text/javascript'), '/logo.svg': ('logo.svg', 'image/svg+xml')}
-DOWNLOADS = ('gold', 'report', 'markdown', 'work', 'draft', 'formal', 'history', 'handoff')
+ASSETS['/insights.js'] = ('insights.js', 'text/javascript')
+DOWNLOADS = ('gold', 'report', 'markdown', 'work', 'draft', 'formal', 'history', 'handoff', 'preload')
 
 
 class Server(ThreadingHTTPServer):
@@ -150,6 +151,21 @@ class Handler(BaseHTTPRequestHandler):
             if not k or k in self.server.running:
                 raise ValueError('请先选定批次并等待本次检查完成')
             if op=='download':
+                if data['kind']=='preload':
+                    from inspector_work import preload_attachment
+                    # Reuse the production checks, including review seals, without
+                    # handing the restricted draft or answer key to the recipient.
+                    from dual import deliver
+                    from tempfile import TemporaryDirectory
+                    with store.executing(k), TemporaryDirectory() as tmp:
+                        state=store.get(k)
+                        if data['revision']!=state['version']:
+                            raise ValueError('预置记忆版本已改变，请刷新后重新下载')
+                        deliver(store,k,Path(tmp)/'checked',verified=True)
+                        attachment=preload_attachment(state['doc'])
+                        if store.rules()!=state['frozen']['rules'] or store.get(k)['version']!=data['revision']:
+                            raise ValueError('预置记忆或审核版本已改变，请刷新后重新下载')
+                        return attachment
                 if data['kind']=='initial':
                     import initial_report
                     state=store.get(k)
@@ -187,6 +203,12 @@ class Handler(BaseHTTPRequestHandler):
         if current:
             from dataset_io import PARENT
             current.update(batch_view(state))
+            if state.get('doc'):
+                from dataset_insights import insights
+                from delivery_bundle import measures
+                overview=insights(state['doc'],state.get('issues',[]))
+                overview['metrics']=measures(state['doc'],overview,state.get('review') or {})
+                current['insights']=overview
             if self.server.view_only:
                 current['editable']=False
             current.update(protocolCurrent=state['frozen']['protocol']==protocol(),
@@ -195,8 +217,9 @@ class Handler(BaseHTTPRequestHandler):
                            timeout=state['frozen'].get('timeout'),
                            protected=(state.get('doc') or {}).get('batch',{}).get('protect',[]),
                            columns=state.get('columns'),provider=state['frozen']['provider'],
-                           platformReady=(self.server.repo/'.git').exists()
-                                         and (self.server.repo/'src/agentDatasetV3.js').is_file())
+                           platformReady=(self.server.repo/'src/agentDatasetV3.js').is_file()
+                                         and (self.server.repo/'local-service').is_dir()
+                                         and (self.server.repo/'config/agent-judge-binary.json').is_file())
             current['scope']={key:PARENT.get(row.get('task'),'未定场景') for key,row in current['rows'].items()}
             current['visible']=state.get('visible',{})
             current['rules']=[dict(id=r['id'],version=r['version']) for r in state['frozen']['rules']]
@@ -247,7 +270,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     result = work.change(data)
             self.respond(200, result)
-        except (ConnectionResetError, BrokenPipeError):
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
             return
         except Exception as exc:
             self.respond(400, {'error': str(exc)[:1400] or '操作失败，检查导入文件及运行环境'})

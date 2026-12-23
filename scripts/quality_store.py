@@ -215,16 +215,23 @@ class Store:
     @staticmethod
     def _propose(db,items):
         from rulebook import CATALOG,transition
+        from lessons import current_tip
         created=[]
         for tip in items:
+            if not current_tip(tip):
+                continue
             code=tip['code']
             spec=CATALOG.get(code)
-            if not spec or tip['task']!=spec['task'] or db.execute('SELECT 1 FROM rules WHERE id=?',(code,)).fetchone():
+            if not spec or tip['task']!=spec['task']:
                 continue
+            latest=db.execute('SELECT version,rule FROM rules WHERE id=? ORDER BY version DESC LIMIT 1',(code,)).fetchone()
+            if latest and json.loads(latest[1]).get('spec')==spec:
+                continue
+            version=latest[0]+1 if latest else 1
             candidate=transition(dict(id=code,spec=spec),'propose','已确认的问题，经复检消除。',[])
             state=candidate.pop('state')
-            db.execute('INSERT INTO rules VALUES(?,?,?,?)',(code,1,state,dump(candidate)))
-            created.append(dict(id=code,version=1,state=state,**candidate))
+            db.execute('INSERT INTO rules VALUES(?,?,?,?)',(code,version,state,dump(candidate)))
+            created.append(dict(id=code,version=version,state=state,**candidate))
         return created
 
     @staticmethod
@@ -242,8 +249,10 @@ class Store:
             removed.append(code)
             if code not in CATALOG or CATALOG[code]['task']!=tip['task']:
                 continue
-            if db.execute("SELECT 1 FROM tips WHERE json_extract(item,'$.code')=? AND json_extract(item,'$.task')=?",
-                          (code,tip['task'])).fetchone():
+            from lessons import current_tip
+            if any(current_tip(json.loads(r[0])) for r in db.execute(
+                    "SELECT item FROM tips WHERE json_extract(item,'$.code')=? AND json_extract(item,'$.task')=?",
+                    (code,tip['task']))):
                 continue
             latest=db.execute('SELECT version,state,rule FROM rules WHERE id=? ORDER BY version DESC LIMIT 1',(code,)).fetchone()
             if latest and latest[1] in ('active','observing'):
@@ -253,23 +262,57 @@ class Store:
         return removed
 
     def tips(self):
+        from lessons import current_tip
         with self.connect() as db:
             return [dict(json.loads(raw),batches=n) for raw,n in db.execute(
-                'SELECT item,COUNT(*) FROM tips GROUP BY item ORDER BY COUNT(*) DESC')]
+                'SELECT item,COUNT(*) FROM tips GROUP BY item ORDER BY COUNT(*) DESC') if current_tip(json.loads(raw))]
 
     def rules(self,active_only=True):
+        from rulebook import CATALOG
         with self.connect() as db:
             rows=db.execute('SELECT r.id,r.version,r.state,r.rule FROM rules r JOIN '
                      '(SELECT id,MAX(version) AS v FROM rules GROUP BY id) m ON r.id=m.id AND r.version=m.v ORDER BY r.id')
-            return [dict(id=k,version=v,state=s,**json.loads(raw)) for k,v,s,raw in rows if not active_only or s=='active']
+            result=[]
+            for key,version,status,raw in rows:
+                entry=dict(json.loads(raw), id=key, version=version, state=status)
+                if key not in CATALOG or entry.get('spec')!=CATALOG[key]:
+                    entry.update(state='retired', reason='原适用范围或检测定义已停用，保留历史记录。')
+                if not active_only or entry['state']=='active':
+                    result.append(entry)
+            return result
+
+    def knowledge(self):
+        """Read-only layered inventory. Only active rules can block a production batch."""
+        from lessons import retired_reason
+        from production import guide
+        tips=self.tips()
+        rules=self.rules(False)
+        retired=[dict(code=r['id'],version=r['version'],reason=r['reason']) for r in rules if r['state']=='retired']
+        with self.connect() as db:
+            for (raw,) in db.execute('SELECT DISTINCT item FROM tips ORDER BY item'):
+                item=json.loads(raw)
+                if reason:=retired_reason(item):
+                    retired.append(dict(code=item.get('code','') if isinstance(item,dict) else '',reason=reason))
+        layers={
+            '业务规则':dict(guide(),permissions='依据本人有效授权区分读取、写入、留存与披露，撤回后停止。'),
+            '历史经验':[{k:v for k,v in t.items() if k!='allowed'} for t in tips],
+            '例外条件':[dict(code=t['code'],task=t['task'],allowed=t['allowed']) for t in tips if t.get('allowed')],
+            '候选规则':[r for r in rules if r['state']=='observing'],
+            '正式规则':[r for r in rules if r['state']=='active'],
+        }
+        return dict(tips=tips,rules=rules,layers=layers,retired=retired)
 
     def rule_save(self,rule,action,reason,expected):
-        from rulebook import transition
+        from rulebook import transition,CATALOG
         key=rule['id']
         with self.connect() as db:
             rows=db.execute('SELECT version,state,rule FROM rules WHERE id=? ORDER BY version DESC',(key,)).fetchall()
             if (rows[0][0] if rows else 0)!=expected:
                 raise ValueError('规则版本已变化')
+            if rows and (key not in CATALOG or json.loads(rows[0][2]).get('spec')!=CATALOG[key]):
+                raise ValueError('规则已经退役，请按最新业务定义重新验证')
+            if action=='rollback' and len(rows)>1 and json.loads(rows[1][2]).get('spec')!=CATALOG.get(key):
+                raise ValueError('不能回滚到已退役规则')
             new=transition(rule,action,reason,rows)
             db.execute('INSERT INTO rules VALUES(?,?,?,?)',(key,expected+1,new.pop('state'),dump(new)))
         return next(r for r in self.rules(False) if r['id']==key)

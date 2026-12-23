@@ -21,7 +21,7 @@ def standard_checks(case, *, v3=False):
                 or turn.get('tool_semantics') or any(c.get('optional') or 'condition' in c
                                                      for c in p.get('calls', []))):
             return None
-        for dim in ('intent', 'context_memory', 'reply'):
+        for dim in ('context_memory', 'reply'):
             for i, item in enumerate(turn.get('points', {}).get(dim, []), 1):
                 pair = point(item)
                 if 'condition' in pair:

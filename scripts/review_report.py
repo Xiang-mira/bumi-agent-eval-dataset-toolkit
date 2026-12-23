@@ -35,7 +35,7 @@ def _tool_coverage(doc):
         slots = normal(t)
         needed = {i for i, c in enumerate(calls) if mode == "required" and not c.get("optional")
                   and not c.get("condition")}
-        if (not isinstance(slots, list) or len(slots) > 3
+        if (not isinstance(slots, list)
                 or any(type(i) is not int or i < 0 or i >= len(calls) for i in slots)
                 or len(slots) != len(set(slots)) or not needed.issubset(slots)
                 or any(calls[i].get("optional") for i in slots)
@@ -46,7 +46,7 @@ def _tool_coverage(doc):
             unresolved.append(name)
             continue
         active = [names[i] for i in slots]
-        distribution[str(len(active))] += 1
+        distribution[str(len(active))] = distribution.get(str(len(active)),0)+1
         requests.update(active)
         involved.update(set(active))
         if "web_search" in active and len(set(active)) > 1:
@@ -65,6 +65,10 @@ def _tool_coverage(doc):
 def coverage(rows, doc=None):
     """Retain zero coverage for valid labels. Unknown paths have no estimated request count."""
     data = [r for _, r in rows]
+    # The compact workbook intentionally omits the memory scope. Only an
+    # attached, row-matched draft can supply it. Preserve mismatches for audit.
+    scopes = {(c.get("sample_id"), f"T{n:02}"): t.get("context") or ""
+              for c,n,t in iter_turns(doc)} if doc is not None else {}
     by_session = defaultdict(list)
     for r in data:
         if r[0]:
@@ -81,7 +85,7 @@ def coverage(rows, doc=None):
         "difficulty": _ordered((r[3] for r in data), LEVELS),
         "invalid_difficulty": sum(r[3] not in LEVELS for r in data),
         "dimensions": _ordered((d for r in data for d in set(labels(r[9]))), DIM.values()),
-        "context": _ordered((r[10] for r in data), CTX),
+        "context": _ordered((scopes.get((r[0],r[4]),r[10]) if getattr(r,"source_format","") in ("current","gold") else r[10] for r in data), CTX),
         "tools": None,
     }
     if doc is not None:
@@ -149,7 +153,7 @@ def _markdown(report):
         _table(out, ("工具", "涉及轮数", "基准调用次数"),
                ((tool, stats["turns"], stats["requests"]) for tool, stats in c["tools"].items()))
     elif c["tools"] is None:
-        detail = ("仅有主表，工具决策覆盖轮数取自评测维度列。基准调用次数和合法分支需配套规则确认。"
+        detail = ("仅有主表，工具调用覆盖轮数取自评测维度列。基准调用次数和合法分支需配套规则确认。"
                   if c["turns"] else "缺少有效主表，暂不统计逐轮覆盖。")
         out.extend(["", detail, ""])
     else:

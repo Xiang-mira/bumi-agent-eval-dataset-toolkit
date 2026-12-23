@@ -8,8 +8,6 @@ from math import ceil
 
 from dataset_io import CTX, DIM, LEVELS, PARENT, SCENES
 
-MEMORY = PARENT['记忆检索']
-CHAT = PARENT['日常交流']
 
 
 def _bounds(value, total):
@@ -88,50 +86,87 @@ def _ordinary_lengths(n, cap, offset):
     return sizes[shift:] + sizes[:shift]
 
 
-def _memory(total, n, q, cap):
-    """Reserve the local source and enforce the MEM-04 tail, including ranges."""
-    if not n:
-        return []
+def memory_targets(q, total):
+    """Independently constrain memory-bearing turns; no scene or task is reserved."""
+    dims = q.get('dimensions', {})
     ctx = q.get('context', {})
-    if not isinstance(ctx, dict):
-        raise ValueError('记忆配额须按上下文类型填写')
-    lo_s, hi_s = _bounds(ctx.get(CTX[0], [0, n]), total)
-    lo_c, hi_c = _bounds(ctx.get(CTX[1], [0, n]), total)
-    # Resolve equivalent ranges before freezing. With genuine flexibility
-    # choose the least cross-session exposure compatible with the brief.
-    cross = max(lo_c, n - hi_s)
-    same = n - cross
-    if cross > hi_c or same < lo_s:
-        raise ValueError('记忆场景与上下文配额冲突')
-    if cap < 2:
-        raise ValueError('记忆题需要组内更早的事实来源，请提高单次轮数上限')
-    minimum = ceil(n / (cap - 1))
-    limit = min(total - n, same + int(cross > 0))
-    if minimum > limit:
-        raise ValueError('记忆题缺少来源轮或无法在单次轮数上限内完整安排，请调整上限或配额')
-    # A source and its dependent turns form one indivisible request. Vary
-    # local lengths while reserving a local target in each later request.
-    width = min(limit, max(minimum, round((n - cross*.65) / 3.5)))
-    sizes = [n // width + int(i < n % width) for i in range(width)]
-    for i in range(0, width-1, 2):
-        if sizes[i] > 1 and sizes[i+1] < cap-1 and sizes[i] <= sizes[i+1]:
-            sizes[i] -= 1
-            sizes[i+1] += 1
+    if not isinstance(dims,dict) or not isinstance(ctx,dict):
+        raise ValueError('维度和记忆配额须为对象')
+    lower,upper = _bounds(dims.get(DIM['context_memory'],[0,total]),total)
+    other = [_bounds(dims.get(d,[0,total]),total) for d in DIM.values() if d!=DIM['context_memory']]
+    a,b = _bounds(ctx.get(CTX[0],[0,total]),total)
+    c,d = _bounds(ctx.get(CTX[1],[0,total]),total)
+    count = max(lower, a+c, total-sum(y for _,y in other))
+    if count>min(upper,b+d):
+        raise ValueError('记忆维度、其他维度容量与上下文配额冲突')
+    cross = max(c,count-b)
+    return count-cross,cross
+
+
+def memory_groups(total, cross, cap, environment):
+    """Return (session lengths, number of long reads) for complete isolated chains.
+
+    Ten is a planning floor. Validation of a real long read still needs an
+    explicitly confirmed window and history isolation procedure on the draft.
+    """
+    if not cross:
+        return []
+    gap = max(10,environment.get('short_term_window',10))
+    source = 0 if environment.get('memory_preload') else 1
+    overhead = gap+source
+    if cap<=overhead:
+        raise ValueError(f'长期回查需保留 {gap} 个同身份完整间隔轮。单组 --limit 至少 {overhead+1} 轮')
+    width = ceil(cross/(cap-overhead))
+    if width*overhead+cross>total:
+        raise ValueError(f'长期回查按每组 {gap} 轮间隔至少需 {width*overhead+cross} 轮，请增加题量或单组上限')
     result = []
-    for i, size in enumerate(sizes):
-        reserve = int(i>0 or same>=width)
-        remote = min(cross,size-reserve)
-        cross -= remote
-        result.append((size - remote, remote))
-    if cross:
-        raise ValueError('跨会话记忆缺少可独立提供的来源')
+    for i in range(width):
+        n = cross//width + int(i<cross%width)
+        lengths = ([1] if source else []) + [gap+n]
+        result.append((lengths,n))
     return result
+
+
+def _memory_slots(parts, same, cross, q, total):
+    # Short reads prefer later turns in a natural conversation. If the
+    # commission explicitly scores writes as well, allow a source as a target.
+    ranked = []
+    index = 0
+    for p in parts:
+        for session in _sessions(p):
+            choices = [(j,row) for j,row in enumerate(session) if j and not row.get('context')]
+            # Use different positions and conversations before scheduling a
+            # second read in one dialogue. Reserve T01 for writes if needed.
+            if choices:
+                split = (index*3+1) % len(choices)
+                for rank,(j,row) in enumerate(choices[split:]+choices[:split]):
+                    ranked.append((rank,-len(choices),j,row))
+            if not session[0].get('context'):
+                ranked.append((total,0,0,session[0]))
+            index += 1
+    candidates = [(j,row) for _,_,j,row in sorted(ranked,key=lambda item:item[:2])[:same]]
+    for pos,row in candidates:
+        row['context']=CTX[0]
+        if pos==0:
+            row['memory_source']=True
+    if len(candidates)!=same:
+        raise ValueError('记忆考点超出可用轮次')
+    # Unspecified counts remain genuinely open. Only an exact quota freezes
+    # the complement, and an explicit zero is always respected.
+    raw = q.get('context',{})
+    memory = q.get('dimensions',{}).get(DIM['context_memory'],[0,total])
+    freeze = _bounds(memory,total)[1]==same+cross
+    for p in parts:
+        counts = Counter(r.get('context') for r in p['outline'])
+        forced = {k:counts[k] for k in CTX if freeze or k in _exact(raw,total)}
+        if forced:
+            p['quotas']['context']=forced
 
 
 def _scene_runs(lengths, remaining, offset):
     """Reserve two distinct scenes in the chosen conversations before filling any."""
     remaining = Counter(remaining)
-    labels = [s for s in SCENES if s != MEMORY]
+    labels = list(SCENES)
     labels = labels[offset % len(labels):] + labels[:offset % len(labels)]
     eligible = [i for i, n in enumerate(lengths) if n > 1]
     target = round(len(eligible) * .60)
@@ -192,12 +227,6 @@ def _task_slots(scene, n, tasks):
 def _assign_tasks(parts, scenes, q):
     tasks = q.get('tasks', {})
     remaining = {s:_task_slots(s,n,tasks) for s,n in scenes.items()}
-    # A declared conversational task can naturally supply a memory fact.
-    sources = [p['outline'][0] for p in parts if p['quotas']['scenes'][MEMORY]]
-    for slot in sources:
-        if slot['scene'] == CHAT and remaining[CHAT].get('日常交流',0):
-            slot['task'] = '日常交流'
-            remaining[CHAT]['日常交流'] -= 1
     for p in parts:
         assigned = Counter()
         previous = None
@@ -238,22 +267,20 @@ def _explicit(parts, q, total):
     """Allocate user-specified totals once. Never interpret tool counts as grants."""
     from batch_plan import _take
     sizes = [p['turns'] for p in parts]
-    memory = [p['quotas']['scenes'][MEMORY] for p in parts]
+    memory = [sum(bool(r.get('context')) for r in p['outline']) for p in parts]
     def assign(axis, label, counts):
         for p, count in zip(parts, counts, strict=True):
             p['quotas'].setdefault(axis,{})[label] = count
     dims = _exact(q.get('dimensions',{}), total)
     ordinary = [n-m for n,m in zip(sizes, memory)]
     if DIM['context_memory'] in dims:
-        if dims[DIM['context_memory']] != sum(memory):
-            raise ValueError('上下文与记忆维度必须与记忆场景题数相符')
         assign('dimensions',DIM['context_memory'],memory)
     # When all ordinary dimensions have limits, cover each ordinary slot once
     # before distributing overlapping dimensions. Assign the tool-scored
     # slots preferentially to real action-bearing tasks.
     complete = set(DIM.values()) - set(q.get('dimensions',{})) <= {DIM['context_memory']}
     capacity = ordinary[:]
-    for label in [DIM['tools'], DIM['intent'], DIM['reply']]:
+    for label in [DIM['tools'], DIM['reply']]:
         if label not in dims:
             continue
         count = dims[label]
@@ -261,9 +288,11 @@ def _explicit(parts, q, total):
             preferred = [sum(r['task'] in ('设备管理','提醒管理','实时查询','交互控制','看图识物','表演互动')
                              or not r['task'] and r['scene'] == PARENT['设备管理'] for r in p['outline'])
                          for p in parts]
+            if complete:
+                preferred = [min(a,b) for a,b in zip(capacity,preferred)]
             assigned = _take(preferred, min(count, sum(preferred)), spread=True)
             if complete:
-                capacity = [a-b for a,b in zip(capacity,assigned)]
+                capacity = [max(0,a-b) for a,b in zip(capacity,assigned)]
         else:
             assigned = [0]*len(parts)
         if complete:
@@ -286,7 +315,7 @@ def _explicit(parts, q, total):
             assign('difficulty',label,values)
 
 
-def compose(total, maximum, quotas, offset=0):
+def compose(total, maximum, quotas, offset=0, *, environment=None):
     scenes = scenes_for(total, quotas)
     if scenes is None:
         return None
@@ -294,38 +323,34 @@ def compose(total, maximum, quotas, offset=0):
         if not isinstance(quotas.get(name,{}),dict):
             raise ValueError('配额类别须为对象')
     cap = min(32,maximum)
-    tail = _memory(total, scenes[MEMORY], quotas, cap)
-    ordinary = {s:n for s,n in scenes.items() if s != MEMORY}
-    source_scenes = []
-    for _ in tail:
-        choices = [s for s,n in ordinary.items() if n]
-        source = max(choices, key=lambda s: (s==CHAT, ordinary[s]))
-        ordinary[source] -= 1
-        source_scenes.append(source)
-    lengths = _ordinary_lengths(sum(ordinary.values()),cap,offset)
-    runs = _scene_runs(lengths,ordinary,offset)
+    same,cross = memory_targets(quotas,total)
+    chains = memory_groups(total,cross,cap,environment or {})
+    free = total - sum(sum(sizes) for sizes,_ in chains)
+    layouts = [([n],0) for n in _ordinary_lengths(free,cap,offset)]
+    for j,chain in enumerate(chains):
+        layouts.insert((j*2+offset)% (len(layouts)+1),chain)
+    runs = _scene_runs([sum(lengths) for lengths,_ in layouts],scenes,offset)
     parts = []
-    def add(sizes, slots, same=0, cross=0):
-        counts = Counter(r['scene'] for r in slots)
-        local = dict(scenes={s:counts[s] for s in SCENES}, context={CTX[0]:same,CTX[1]:cross})
-        parts.append(dict(turns=len(slots),request='',session_lengths=sizes,quotas=local,
+    for (sizes,reads),run in zip(layouts,runs,strict=True):
+        counts = Counter(run)
+        slots = [dict(scene=s) for s in run]
+        if reads:
+            for row in slots[-reads:]:
+                row['context']=CTX[1]
+            if len(sizes)>1:
+                slots[0]['memory_source']=True
+        parts.append(dict(turns=len(slots),request='',session_lengths=sizes,
+                          quotas=dict(scenes={s:counts[s] for s in SCENES}),
                           quality='integrated',outline=slots))
-    for run in runs:
-        add([len(run)],[dict(scene=s) for s in run])
-    for src,(same,cross) in zip(source_scenes, tail, strict=True):
-        slots = [dict(scene=src)] + [dict(scene=MEMORY, context=CTX[0]) for _ in range(same)]
-        slots += [dict(scene=MEMORY, context=CTX[1]) for _ in range(cross)]
-        add([1+same]+([cross] if cross else []),slots,same,cross)
     _assign_tasks(parts,scenes,quotas)
     if total<=cap and len(parts)>1:
-        # One direct author call when the complete design fits. The same ordered
-        # material is still bound to local references and individual review slots.
-        local = dict(scenes=scenes,context={k:sum(p['quotas']['context'][k] for p in parts) for k in CTX})
+        local = dict(scenes=scenes)
         if quotas.get('tasks'):
             local['tasks'] = {k:sum(p['quotas']['tasks'][k] for p in parts) for k in quotas['tasks']}
         parts = [dict(turns=total,request='',quality='integrated',quotas=local,
                       session_lengths=[n for p in parts for n in p['session_lengths']],
                       outline=[r for p in parts for r in p['outline']])]
+    _memory_slots(parts,same,cross,quotas,total)
     _task_ranges(parts,quotas)
     _explicit(parts,quotas,total)
     import ability_mix
@@ -338,9 +363,9 @@ def compose(total, maximum, quotas, offset=0):
 # never supply user facts, tool permission, an expected answer or a scoring key.
 _EVENTS = (
     '市集备货与包装', '读书会分工', '社区运动日', '出游换乘', '校园展览', '家庭聚餐',
-    '花园养护', '排练与舞台提示', '整理旧照片', '手工课堂', '布置书房', '志愿服务交接',
+    '花园养护', '排练与舞台提示', '整理旧照片', '手工课堂', '布置书房与智能照明', '志愿服务交接',
     '观星活动', '参观自然馆', '搬家清点', '准备野餐', '动物观察日', '自制桌游',
-    '家庭节能计划', '图书漂流', '周末骑行', '露营准备', '录制讲解', '整理旅行笔记',
+    '智能窗帘与家庭节能', '图书漂流', '周末骑行', '露营准备', '录制讲解', '整理旅行笔记',
 )
 _CONCEPTS = (
     '比例与份数', '分类标准与反例', '距离速度', '时间换算', '光影方向', '容量与体积',
@@ -358,7 +383,7 @@ _ANGLES = {
                ('按证据确认结果','把尝试当作成功'),('分清生效时点','混淆起算点和截止点')],
     '闲聊与陪伴': [('辨认情绪与诉求','以建议替代理解'),('选择回应范围','替用户作决定'),
                  ('辨别说话角色','将转述当作指令'),('把握交付边界','增加无关承诺')],
-    '个性化记忆': [('绑定人物和对象','张冠李戴'),('定位有效版本','取用已失效事实'),
+    'memory_read': [('绑定人物和对象','张冠李戴'),('定位有效版本','取用已失效事实'),
                 ('核对事实缺口','编造未提供的信息'),('区分长期与临时','把例外推广到以后')],
 }
 _TASK_ANGLES = {
@@ -374,7 +399,7 @@ _TASK_ANGLES = {
                ('核对时长和基准','混淆相对时长和时刻'),('核实写入结果','把尝试当作成功')],
     '设备管理': [('识别目标设备状态','处理了错误的属性'),('区分读取和改变','把查询当作设置'),
                ('核实当前回执','拿旧状态代替当前结果'),('限定操作范围','擅自改变其他设置')],
-    '记忆管理': [('界定保存范围','将一次安排长期化'),('处理更新','同时保留互斥旧值'),
+    'memory_source': [('界定保存范围','将一次安排长期化'),('处理更新','同时保留互斥旧值'),
                ('区分提及与授权','把举例当作新偏好'),('标明例外边界','未区分常态与临时状态')],
 }
 
@@ -410,18 +435,17 @@ def _design(parts, offset):
         rows = p['outline']
         mix = p.get('mix',{})
         explicit = p['quotas'].get('difficulty',{}).get('高',0)
-        count = mix.get('high_target',explicit if type(explicit) is int else explicit[0])
+        count = mix.get('high_target',p.get('challenge_hint',explicit if type(explicit) is int else explicit[0]))
         priorities = []
         start = 0
         for j,size in enumerate(p['session_lengths']):
             stop = start+size
-            if rows[start]['scene']!=MEMORY:
-                index += 1
+            index += 1
             has_transition = False
             concept_start = start
             for i in range(start,stop):
                 r = rows[i]
-                if r['scene']==MEMORY:
+                if r.get('context') and not r.get('memory_source'):
                     link = 'memory'
                 elif i==start:
                     link = 'start'
@@ -441,8 +465,8 @@ def _design(parts, offset):
                         concept = _CONCEPTS[(seen['concept']+offset) % len(_CONCEPTS)]
                         seen['concept'] += 1
                     r['topic'] += '·' + concept
-                angles = _TASK_ANGLES.get(r['task'],_ANGLES[r['scene']])
-                key = r['task'] or r['scene']
+                key = 'memory_source' if r.get('memory_source') else 'memory_read' if link=='memory' else r['task'] or r['scene']
+                angles = _TASK_ANGLES.get(key,_ANGLES.get(key,_ANGLES[r['scene']]))
                 k = (seen[key]+offset) % len(angles)
                 r['skill'],r['trap'] = angles[k]
                 seen[key] += 1
@@ -455,12 +479,13 @@ def _design(parts, offset):
                 if not order or not count:
                     continue
                 r = rows[order.pop(0)]
-                r['skill'],r['trap'] = _HARD[hard % len(_HARD)]
+                if not r.get('context') and not r.get('memory_source'):
+                    r['skill'],r['trap'] = _HARD[hard % len(_HARD)]
                 r['challenge'] = True
                 count -= 1
                 hard += 1
         for row in rows:
-            subject = row['task'] or row['scene']
+            subject = 'memory_source' if row.get('memory_source') else 'memory_read' if row['link']=='memory' else row['task'] or row['scene']
             base = (row['topic'],subject)
             goal = row['skill'],row['trap']
             options = _HARD if row.get('challenge') else _TASK_ANGLES.get(subject,_ANGLES[row['scene']])
@@ -565,17 +590,20 @@ def validate(part):
     counts = Counter()
     for j,session in enumerate(_sessions(part)):
         for i,r in enumerate(session):
-            if (not isinstance(r,dict) or set(r)-{'scene','task','link','topic','skill','trap','context','challenge'}
+            if (not isinstance(r,dict) or set(r)-{'scene','task','link','topic','skill','trap','context','challenge','speaker','memory_source'}
                     or not all(isinstance(r.get(k),str) and 0<len(r[k].strip())<=100
                                for k in ('scene','topic','skill','trap','link'))
                     or r['scene'] not in SCENES or not isinstance(r.get('task'),str)
                     or (r['task'] and PARENT.get(r['task'])!=r['scene']) or type(r.get('challenge',False)) is not bool):
                 raise ValueError('outline 场景、二级任务或考点字段无效')
-            if r['scene']==MEMORY:
-                if (r['link']!='memory' or r.get('context') not in CTX or
-                        not (i if r['context']==CTX[0] else j)):
+            if ('speaker' in r and r['speaker'] not in ('A','B','C')) or type(r.get('memory_source',False)) is not bool:
+                raise ValueError('每轮说话人仅用 A、B 或 C，记忆来源标记须为布尔值')
+            if r['link']=='memory':
+                if (r.get('context') not in CTX or r.get('memory_source')
+                        or (r['context']==CTX[0] and not i)
+                        or (r['context']==CTX[1] and i<10)):
                     raise ValueError('记忆考点缺少对应的同会话或跨会话来源')
-            elif ('context' in r or (not i and r['link']!='start') or
+            elif (('context' in r and not (r.get('memory_source') and r['context']==CTX[0])) or (not i and r['link']!='start') or
                   (i and r['link'] not in ('dependent','transition','distant'))
                   or (r['link']=='distant' and i<3)):
                 raise ValueError('普通考点需区分开场、真实承接、远距离承接和自然转场')
@@ -592,7 +620,8 @@ def validate(part):
         for label,v in declared.items():
             low,high = _bounds(v,part['turns'])
             fixed = sum(r.get(field)==label for r in rows)
-            free = sum(not r['task'] and PARENT.get(label)==r['scene'] for r in rows) if field=='task' else 0
+            free = (sum(not r['task'] and PARENT.get(label)==r['scene'] for r in rows)
+                    if field=='task' else sum('context' not in r for r in rows))
             if fixed>high or fixed+free<low:
                 raise ValueError(f'考点设计无法满足{label}配额')
 
@@ -617,7 +646,9 @@ def submitted(part,cases,index):
         return [str(err)]
     errors = []
     for i,(r,t) in enumerate(zip(part['outline'],turns,strict=True),1):
-        if r['link']=='memory' and t.get('context') and t['context']!=r['context']:
+        if 'speaker' in r and t.get('speaker','A')!=r['speaker']:
+            errors.append(f"第{index}个请求第{i}轮说话人须为 {r['speaker']}")
+        if 'context' in r and (not t.get('points',{}).get('context_memory') or t.get('context')!=r['context']):
             errors.append(f"第{index}个请求第{i}轮须按{r['context']}绑定真实来源")
     return errors
 
@@ -627,12 +658,15 @@ def preview(parts):
     if not planned:
         return {}
     sessions = [rows for p in planned for rows in _sessions(p)]
-    ordinary = [r for r in sessions if len(r)>1 and not any(t['scene']==MEMORY for t in r)]
+    ordinary = [r for r in sessions if len(r)>1]
     rows = [t for r in sessions for t in r]
     return dict(ordinary_dialogues=len(ordinary),
                 mixed_dialogues=sum(len({t['scene'] for t in r})>=2 for r in ordinary),
                 long_dialogues=sum(len(r)>=6 for r in sessions),
                 dependencies=dict(Counter(t['link'] for t in rows)),
+                contexts=dict(Counter(t['context'] for t in rows if 'context' in t)),
+                speakers=dict(Counter(t['speaker'] for t in rows if 'speaker' in t)),
+                memory_by_scene=dict(Counter(t['scene'] for t in rows if 'context' in t)),
                 challenge_types=dict(Counter(t['skill'] for t in rows if t.get('challenge'))),
                 scoped_tasks=dict(Counter(t['task'] for t in rows if t['task'])),
                 open_task_slots=sum(not t['task'] for t in rows))
@@ -642,8 +676,8 @@ GUIDE = (
     ' 整批已排定，每次按完整会话直接交题。part.outline 按 slot 逐轮对应。scene 固定，task 非空必须原样采用，'
     '留空只在允许的二级任务内选。不要复述规划字段。topic 为同一事件中的选材方向，skill 与 trap 是要区分的决定和错误，'
     '服从用户指定的材料和任务范围，允许等价题材，不引入额外工具或权限。交互控制中实际休眠或结束会话只可放在末轮。'
-    '有办事目标且授权适用时，分别考查目标选择、工具决定与独立的结果交付，能分别判错才同时计分。'
-    ' link=start 是开场。transition 是可独立作答的自然转场，仍用 continues。memory 按 context 写真实来源。'
+    '有办事目标且授权适用时，分别考查工具请求与独立的结果交付。每轮使用 speaker，已指定的标识须按轮保持，否则通常用 A 或 B。'
+    ' link=start 是开场。transition 是可独立作答的自然转场，仍用 continues。memory 按 context 写真实来源。memory_source 仅表示安排事实来源，若另有 context 还要考该轮写入。'
     ' 先倒推 dependent 和 distant 的承接。layout.bridge 建议来源轮 source 和“独有条件→受影响的判断”，'
     '可按实际任务替换。先在来源用户原话中自然埋入该条件，后续只给增量，不在本轮或其他轮给齐。'
     '删来源保留其余原话后，对象、行动或答案必须改变或需澄清。若用同一泛答、代词或照抄仍能答对，'

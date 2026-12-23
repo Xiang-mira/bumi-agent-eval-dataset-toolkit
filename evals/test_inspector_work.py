@@ -11,7 +11,7 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from dataset_io import HEAD, make_grid  # noqa: E402
+from dataset_io import HEAD, PUBLIC_HEAD, public_row, make_grid  # noqa: E402
 from inspector_work import Work, example  # noqa: E402
 from review_state import affected, blockers, signature  # noqa: E402
 
@@ -51,7 +51,8 @@ class InspectorWork(unittest.TestCase):
         self.assertFalse(snap['ready'] or snap['canPreflight'] or snap['lessonCandidates'])
         self.assertEqual(len(snap['rows']), 500)
         self.assertEqual(snap['report']['coverage']['sessions'], 104)
-        self.assertEqual(digest(snap['rows']), 'd96ad6bdff5b422fc3a2d2cab63942504555675475179628454b0a8662f69a63')
+        archived = [(r['row'],r['values']) for r in snap['doc']['legacy_archive']['source_rows']]
+        self.assertEqual(digest(archived), 'd96ad6bdff5b422fc3a2d2cab63942504555675475179628454b0a8662f69a63')
         self.assertEqual(snap['rows'], make_grid(snap['doc']))
         with self.assertRaisesRegex(ValueError, '演示'):
             self.work.attachment({'action':'formal'})
@@ -73,7 +74,10 @@ class InspectorWork(unittest.TestCase):
         self.assertEqual(stats['tools']['get_reminders'],dict(turns=23,requests=24))
         self.assertEqual(stats['tools']['web_search'],dict(turns=21,requests=24))
         self.assertEqual(stats['tools']['cancel_reminder'],dict(turns=18,requests=23))
-        self.assertEqual((snap['blocked'],snap['report']['affected_turns']), (4,3))
+        # The archived sheet includes retired scenes and intent-only items.
+        self.assertEqual(len(issues(snap,'DIM-01')),48)
+        self.assertGreaterEqual(snap['report']['affected_turns'],100)
+        self.assertEqual(snap['blocked'],len(blockers(snap['report']['issues'])))
         self.assertTrue(issues(snap,'SCOPE-03'))
         self.assertEqual(json.loads(self.work.attachment({'action':'report'})[1])['coverage'],stats)
         self.assertIn('444 次预期请求',self.work.attachment({'action':'markdown'})[1].decode())
@@ -180,7 +184,7 @@ class InspectorWork(unittest.TestCase):
             self.work.attachment({'action': 'formal'})
 
     def test_point_review_preserves_extract_and_still_requires_missing_rules(self):
-        self.good['cases'][0]['turns'][0]['points']['intent'][0][1] = '回答错误。'
+        self.good['cases'][0]['turns'][0]['points']['reply'][0]['no'] = '回答错误。'
         self.work.load({'grid.json': sheet(self.good)})
         snap = self.work.snapshot()
         self.assertTrue(snap['canEdit'])
@@ -395,7 +399,7 @@ class InspectorWork(unittest.TestCase):
         self.assertEqual(json.loads(transfer['draft.json']), invalid)
         selected, = json.loads(transfer['history/selected.json'])
         self.assertEqual((selected['code'], selected['turn']), ('DIFF-03', 'T02'))
-        self.assertEqual(json.loads(transfer['history/source-grid.json']), json.loads(sheet(invalid)))
+        self.assertEqual(json.loads(transfer['history/source-grid.json']), [PUBLIC_HEAD, *[public_row(row) for _,row in make_grid(invalid)]])
         self.assertIn('Session-004/T02', transfer['修订单.md'].decode('utf-8'))
         repaired = json.loads(transfer['draft.json'])
         revised = repaired['cases'][3]['turns'][1]

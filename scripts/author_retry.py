@@ -28,15 +28,17 @@ def bind_memory_proof(doc, plan):
     if len(turns)!=len(plan):
         return 0
     seen = {}
+    speakers = {}
     added = 0
     for (key,t),design in zip(turns.items(),plan,strict=True):
         if not isinstance(t,dict):
             return added
         source = t.get('sources')
-        if (t.get('task') in ('记忆检索','记忆管理') and design.get('task')==t['task']
+        if (t.get('points',{}).get('context_memory') and design.get('task')==t['task']
                 and 'evidence' not in t and t.get('context')==CTX[0]
                 and isinstance(source,list) and len(source)==1 and isinstance(source[0],str)
-                and source[0] in seen and source[0].split('/')[0]==key.split('/')[0]):
+                and source[0] in seen and speakers[source[0]]==t.get('speaker','A')
+                and source[0].split('/')[0]==key.split('/')[0]):
             proof = design.get('evidence')
             original = seen[source[0]]
             if (isinstance(original,str) and isinstance(proof,str) and reason_valid(proof)
@@ -48,6 +50,7 @@ def bind_memory_proof(doc, plan):
                                  f'原话为「{original}」。缺少可核实来源时待判。')
                 added += 1
         seen[key]=t.get('text')
+        speakers[key]=t.get('speaker','A')
     return added
 
 
@@ -125,12 +128,14 @@ def _fields(turn, errors):
         return ['tool_score_groups'], []
     case = ['completion','completion_review'] if any(re.search(r'END-|DONE-|完成条件',e) for e in errors) else []
     if all(e.startswith('DIFF-') for e in errors):
-        return ['basis','difficulty','normal','primary'], []
+        return ['basis','difficulty','normal','primary','complexity'], []
     if all(e.startswith(('ARG-','TOOL-15','BR-04')) for e in errors):
         return ['tool_policy','tool_semantics','branches','points','reply'], []
     if all(e.startswith(('END-','DONE-')) for e in errors):
         return ['branches','points','tool_semantics'], case
-    allowed = TURN_FIELDS - {'task','text'}
+    allowed = TURN_FIELDS - {'task','text','speaker'}
+    if any(e.startswith('ID-') for e in errors):
+        allowed.add('speaker')
     if any('必须保持冻结任务' in e for e in errors):
         allowed.add('task')
     if not isinstance(turn.get('text'),str) or not turn['text'].strip() or turn['text'] != turn['text'].strip():
@@ -140,7 +145,9 @@ def _fields(turn, errors):
 
 def prepare(instructions, doc, plan, rejection, previous_errors=None):
     """Unlocatable failures need the original group contract, not a guessed edit scope."""
-    if not plan or not isinstance(doc,dict) or set(doc)!={'batch','cases'}:
+    from batch_plan import ROOT_FIELDS
+    if (not plan or not isinstance(doc,dict) or not {'batch','cases'}<=set(doc)
+            or set(doc)-{'batch','cases',*ROOT_FIELDS}):
         return None
     errors = {}
     for error in previous_errors or rejection['errors']:
@@ -169,7 +176,7 @@ def prepare(instructions, doc, plan, rejection, previous_errors=None):
                 ctx = {k:v for k,v in c.items() if k!='turns'}
                 siblings = {f'{sid}/T{n:02}' for n in range(1,len(c['turns'])+1)}
                 related = {r for t in c['turns'] for r in t.get('sources',[]) if r in turns}
-                ctx['read_only'] = {k:{f:v for f,v in t.items() if f in ('text','reply','task','sources','tool_policy','branches')}
+                ctx['read_only'] = {k:{f:v for f,v in t.items() if f in ('text','reply','task','sources','tool_policy','branches','speaker','security','memory')}
                                     for k,t in turns.items() if k in siblings|related and k not in errors}
                 context[sid] = ctx
             if any(name == 'completion' or name.startswith('completion.') for name in shared):
@@ -185,6 +192,7 @@ def prepare(instructions, doc, plan, rejection, previous_errors=None):
             # Case-only and condition-only edits never change parameters.
             payload.pop('parameter_catalog',None)
             payload.pop('baseline',None)
+        payload.update({k:doc[k] for k in ROOT_FIELDS if k in doc and k!='preload_confirmation'})
         payload.update(rejection=rejection,base=base,batch=doc['batch'],context=context,
                        targets=contracts.bind(rows,scope,'author-patch'))
         return deepcopy(payload)

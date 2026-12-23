@@ -18,7 +18,7 @@ import review_report
 import evidence
 import review_reuse
 import qa_contract as qa
-from dataset_io import READ_ONLY_IDS, DIM, HEAD, key, labels, make_grid, main_table, read_grid, save, workbook
+from dataset_io import READ_ONLY_IDS, DIM, PUBLIC_HEAD, public_row, key, labels, make_grid, main_table, read_grid, save, workbook
 from review_state import digest, flatten, signature
 
 FILES = ('draft.json', 'dataset.json', 'dataset.xlsx', 'report.md', 'report.json')
@@ -83,7 +83,7 @@ def _inspect(store, state):
             record['quality_checks'] = checkpoints[k]
         contracts.alignment(record, review)
         decision = '待修订' if k in eligible else '待人工处理' if pending[k] else '未发现阻断问题'
-        rows.append(dict(key=k, task=turn['task'], difficulty=turn['difficulty'], text=turn['text'],
+        rows.append(dict(key=k, speaker=turn.get('speaker','A'), task=turn['task'], difficulty=turn['difficulty'], text=turn['text'],
                          reply=turn['reply'], decision=decision, issues=pending[k],
                          numbering=state.get('numbering', {}).get(k),
                          quality_refs={name:check.get('key',check.get('source',''))
@@ -118,22 +118,25 @@ def _markdown(report):
                   f"共 {actual['sessions']} 个会话。" +
                   '，'.join(f"{n} 轮会话 {v} 个" for n,v in actual['session_lengths'].items()) + '。', '',
                   '，'.join(f"{k} {v} 轮" for k,v in actual['dimensions'].items()) + '。同轮可以计入多个维度。', '',
-                  f"非记忆任务 {actual['ordinary']} 轮，其中后续轮 {actual['ordinary_followups']} 轮，"
-                  f"多维轮 {actual['ordinary_multi']} 轮。全批只评回复 {actual['reply_only']} 轮。", ''])
+                  '，'.join(f"说话人 {k} 发言 {n} 轮" for k,n in actual['speakers'].items()) + '。', '',
+                  f"未单独考记忆的任务 {actual['ordinary']} 轮，其中后续轮 {actual['ordinary_followups']} 轮，"
+                  f"多维轮 {actual['ordinary_multi']} 轮。全批多维轮 {actual['multi']} 轮，只评回复 {actual['reply_only']} 轮。", ''])
     if 'mixed_dialogues' in plan:
-        lines.extend([f"完整普通多轮会话中有 {actual['mixed_dialogues']} 个跨场景，"
+        lines.extend([f"完整多轮会话中有 {actual['mixed_dialogues']} 个跨场景，"
                       f"至少 6 轮的会话有 {actual['long_dialogues']} 个。",
                       f"通过删除前文核验的承接有 {actual['verified_dependencies']} 轮，"
                       f"其中远距离 {actual['verified_distant']} 轮。另有 {actual['transitions']} 轮自然转场。",
                       f"核对了 {actual['history_candidates']} 个历史候选。候选数量不代表重复题数量。", ''])
         for scene,values in actual['scene_mix'].items():
-            lines.append(f"- {_text(scene)}　{values['turns']} 轮，意图 {values['intent']}，记忆 {values['memory']}，"
+            lines.append(f"- {_text(scene)}　{values['turns']} 轮，记忆 {values['memory']}，"
                          f"工具 {values['tools']}，回复 {values['reply']}，多维 {values['multi']}。")
         lines.append('')
-    if plan['intent_min'] or plan['multi_min']:
-        lines.extend([f"非记忆多维轮下限为 {plan['multi_min']} 轮。分场景意图覆盖如下。", ''])
-        for scene, minimum in plan['intent_min'].items():
-            lines.append(f"- {scene}　实际 {actual['intent_by_scene'].get(scene,0)} 轮，至少 {minimum} 轮。")
+    if plan.get('feature_budget'):
+        lines.extend([plan['feature_budget']['note'], ''])
+    if plan['memory_min'] or plan['multi_min']:
+        lines.extend([f"全批多维轮下限为 {plan['multi_min']} 轮。分场景记忆覆盖如下。", ''])
+        for scene, minimum in plan['memory_min'].items():
+            lines.append(f"- {scene}　实际 {actual['memory_by_scene'].get(scene,0)} 轮，至少 {minimum} 轮。")
         lines.append('')
     if actual['test_wording']:
         lines.extend(['原话含测试或模拟提示，请核对是否泄露解法。仅作提示，不另计问题。' +
@@ -164,7 +167,7 @@ def _markdown(report):
     for row in report['rows']:
         a, b, blind, key = row['design'], row['review'], row['blind'], row['key']
         lines.extend([f"## {_text(key)} · {row['decision']}", '',
-                      f"**{_text(row['task'])} · {_text(row['difficulty'])}难度**", '',
+                      f"**说话人 {_text(row['speaker'])} · {_text(row['task'])} · {_text(row['difficulty'])}难度**", '',
                       '**用户原话**　' + _text(row['text']), '', '**参考回复**　' + _text(row['reply']), '',
                       '- 考点　' + _text(a['claim']), '- 核验依据　' + _text(a['evidence']),
                       '- 盲审预期　' + _text(blind['expect']), '- 缺证处理　' + _text(blind['unknown']),
@@ -208,20 +211,23 @@ def _package(state, grid, rows, summary):
             manual.append(dict(key=k, action=action, reasons=[i['reason'] for i in issues],
                                issues=[i['id'] for i in issues]))
     actual = review_report.coverage(grid)
-    ordinary = [r for _,r in grid if r[1]!=coverage_plan.MEMORY]
+    ordinary = [r for _,r in grid if DIM['context_memory'] not in labels(r[9])]
     actual.update(ordinary=len(ordinary), ordinary_followups=sum(r[4]!='T01' for r in ordinary),
                   ordinary_multi=sum(len(set(labels(r[9])))>=2 for r in ordinary),
-                  intent_by_scene=dict(Counter(r[1] for r in ordinary if DIM['intent'] in labels(r[9]))),
+                  memory_by_scene=dict(Counter(r[1] for _,r in grid if DIM['context_memory'] in labels(r[9]))),
+                  speakers=dict(Counter(r['speaker'] for r in rows)),
+                  multi=sum(len(set(labels(r[9])))>=2 for _,r in grid),
                   reply_only=sum(labels(r[9])==[DIM['reply']] for _,r in grid),
                   test_wording=[key(r) for _,r in grid if re.search('测试接口|模拟环境|模拟帮|不调用工具',r[5])])
-    plan = coverage_plan.preview(state['frozen']['plan'],state.get('quotas'))
+    plan = coverage_plan.preview(state['frozen']['plan'],state.get('quotas'),
+                                 environment=state['frozen'].get('shared_context'))
     if 'mixed_dialogues' in plan:
         scenes = defaultdict(list)
         sessions = defaultdict(list)
         for _,r in grid:
             scenes[r[1]].append(set(labels(r[9])))
             sessions[r[0]].append(r[1])
-        by_scene = {name:dict(turns=len(values),intent=sum(DIM['intent'] in v for v in values),
+        by_scene = {name:dict(turns=len(values),
                               memory=sum(DIM['context_memory'] in v for v in values),
                               tools=sum(DIM['tools'] in v for v in values),
                               reply=sum(DIM['reply'] in v for v in values),
@@ -235,7 +241,7 @@ def _package(state, grid, rows, summary):
                 a = row['design']
                 row['dependency_distance'] = int(row['key'].split('/T')[1])-a['continues']
         actual.update(scene_mix=by_scene,
-                      mixed_dialogues=sum(coverage_plan.MEMORY not in v and len(set(v))>1 for v in sessions.values()),
+                      mixed_dialogues=sum(len(set(v))>1 for v in sessions.values()),
                       long_dialogues=sum(len(v)>=6 for v in sessions.values()),
                       verified_dependencies=sum('dependency_distance' in r for r in rows),
                       verified_distant=sum(r.get('dependency_distance',0)>=3 for r in rows),
@@ -264,13 +270,13 @@ def _package(state, grid, rows, summary):
             for n, row in enumerate(rows, 2):
                 if row['issues']:
                     note = row['decision']+'\n'+'\n'.join(i['reason'] for i in row['issues'])
-                    tab.cell(n, 16).comment = Comment(note[:2000], '布米首审')
+                    tab.cell(n, len(PUBLIC_HEAD)).comment = Comment(note[:2000], '布米首审')
             tab.protection.sheet = True
             tab.protection.autoFilter = False
             book.save(sheet)
         finally:
             book.close()
-        if read_grid(sheet) != grid:
+        if [(n,public_row(r)) for n,r in read_grid(sheet)] != [(n,public_row(r)) for n,r in grid]:
             raise ValueError('首审工作表与原稿不一致')
         with ZipFile(stream, 'w') as package:
             for name in FILES:
@@ -302,7 +308,7 @@ def _verify_archive(raw, marker, original, grid, report):
             book = load_workbook(BytesIO(archive.read('dataset.xlsx')), keep_links=False)
             try:
                 if (book.properties.identifier != WORKBOOK_ID or not book.active.protection.sheet
-                        or table != [HEAD]+[r for _,r in grid] or
+                        or table != [PUBLIC_HEAD]+[public_row(r) for _,r in grid] or
                         [[v if v is not None else '' for v in row] for row in book.active.values] != table):
                     raise ValueError('归档主表与原稿不一致')
             finally:

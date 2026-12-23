@@ -53,11 +53,11 @@ class QuestionSignals(unittest.TestCase):
 class ReminderBoundary(unittest.TestCase):
     def setUp(self):
         self.turn=dict(task='提醒管理', text='对了，你晚点提醒我备份一下刚交的作品吧。',
-                       points=dict(intent=[['询问备份提醒的具体时间或相对时长，当前轮暂不创建。','擅自选时间创建。']]))
+                       points=dict(reply=[['询问备份提醒的具体时间或相对时长，当前轮暂不创建。','擅自选时间创建。']]))
 
     def test_missing_or_inapplicable_decision(self):
         for policy in (None, {}, dict(mode='not_applicable',calls=[]),dict(mode='forbidden',calls=[])):
-            self.assertIn('工具决策',action_gap(dict(self.turn,tool_policy=policy)))
+            self.assertIn('工具调用',action_gap(dict(self.turn,tool_policy=policy)))
         self.turn['points']={'reply':[dict(yes='先确认时段，暂缓写入。',no='直接设好。')]}
         self.assertTrue(action_gap(self.turn))
 
@@ -70,7 +70,7 @@ class ReminderBoundary(unittest.TestCase):
 
     def test_ambiguous_speech_and_examples_do_not_imply_a_ban(self):
         for yes in ('先问清具体时间。','不得声称已创建提醒。','复述“暂不创建”。'):
-            self.assertEqual(action_gap(dict(self.turn,points=dict(intent=[[yes,'没有暂缓写入。']]))),'')
+            self.assertEqual(action_gap(dict(self.turn,points=dict(reply=[[yes,'没有暂缓写入。']]))),'')
         for text in ('排练一下提醒的对话。','翻译“晚点提醒我备份”。','提醒内容是：先不创建提醒。'):
             self.assertEqual(action_gap(dict(self.turn,text=text)),'')
         self.assertEqual(action_gap(dict(self.turn,task='日常交流')),'')
@@ -79,7 +79,7 @@ class ReminderBoundary(unittest.TestCase):
         previous = [dict(self.turn,tool_policy=dict(mode='forbidden',calls=[]))]
         t = dict(task='语言娱乐',text='提醒取消，不用设了。给活动想一句口号。',
                  points=dict(reply=[['仅给一句口号。','加入其他说明、继续办理提醒或声称已经代办。']]))
-        self.assertIn('本轮工具决策',action_gap(t,previous=previous))
+        self.assertIn('本轮工具调用',action_gap(t,previous=previous))
         self.assertEqual(action_gap(t),'')
         self.assertEqual(action_gap(t,previous=[dict(self.turn,tool_policy=dict(mode='required'))]),'')
         for text in ('把“提醒取消，不用设了”写进口号。','提醒取消了吗？','假如提醒取消，不用设了。'):

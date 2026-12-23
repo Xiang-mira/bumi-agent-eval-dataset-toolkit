@@ -101,10 +101,22 @@ class FastChecks(unittest.TestCase):
                     self.assertLessEqual(len(group),cap)
                     self.assertEqual(len(group),len({n for n,i in group}))
 
+    def test_cognitive_conflict_can_outweigh_one_simple_request(self):
+        from fast_checks import derived_tier
+        turn=dict(points={'tools':[1]},primary='tools',tool_policy=dict(mode='required',calls=[{}]),
+                  complexity=dict(cognitive=['高','结合撤回时点与对象区分两条互斥授权'],
+                                  execution=['低','只需读取一个设备状态']))
+        self.assertEqual(derived_tier(turn),'高')
+        self.assertEqual(derived_tier(dict(turn,complexity={})),None)
+        turn.pop('complexity')
+        turn['basis']=dict(tools=['中','区分本人指令与他人的代述'])
+        self.assertEqual(derived_tier(turn),'中')
+
     def test_source_and_future_turn_never_in_same_batch(self):
         doc = read_json(ROOT/'assets/example.json')
+        doc['cases'][-1]['turns'][0]['sources']=['Session-002/T01']
         for group in blind_groups(doc,{},10):
-            affected = [key for key,_ in group if not key.startswith('Session-001/')]
+            affected = [key for key,_ in group if key.startswith(('Session-002/','Session-005/'))]
             self.assertLessEqual(len(affected),1)
 
     def test_bounded_workers_and_failure_boundary(self):

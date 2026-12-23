@@ -14,7 +14,7 @@ import qa_contract
 
 def compact():
     raw = author_payload._status_examples(False)
-    raw['batch'].update(schema='v3', revision='51139b7')
+    raw['batch'].update(schema='v3', revision='a6f88c3')
     case = raw['cases'][0]
     t = case['turns'][0]
     t['review'] = '允许口语百分数，不得编造实时状态。'
@@ -179,7 +179,7 @@ class ResultAssembly(unittest.TestCase):
             example,=author_payload.compact_examples(inp['examples'])
             self.assertEqual(example['cases'][0]['completion'],'standard')
             self.assertEqual(len(example['cases']),1+paired)
-            example['batch'].update(schema='v3',revision='51139b7')
+            example['batch'].update(schema='v3',revision='a6f88c3')
             doc,stats=canonical_draft(example)
             self.assertEqual(stats['device_results'],1)
             if paired:

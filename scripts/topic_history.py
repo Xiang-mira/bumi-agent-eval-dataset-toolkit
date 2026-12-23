@@ -5,6 +5,7 @@ from hashlib import blake2s
 from io import BytesIO
 from itertools import zip_longest
 import json
+import os
 from zipfile import BadZipFile, ZipFile
 
 from dataset_io import iter_turns
@@ -36,6 +37,42 @@ def _unpack(encoded):
         yield {values[i:i+2] for i in range(0,len(values),2)}
 
 
+def _limit(name, default, cap):
+    try:
+        return max(1,min(cap,int(os.environ.get(name,default))))
+    except ValueError:
+        return default
+
+
+def _shape(t):
+    p = t.get('tool_policy') or {}
+    calls = [(c.get('name'),c.get('arguments'),c.get('condition'),c.get('optional'))
+             for c in p.get('calls',[])]
+    memory = [(m.get('kind'),m.get('owner'),m.get('version'),m.get('scope'))
+              for m in t.get('memory',[])]
+    security = [(m.get('kind'),m.get('owner'),m.get('decision'),m.get('scope'))
+                for m in t.get('security',[])]
+    return [t.get('task'),t.get('speaker','A'),p.get('mode'),calls,
+            [b.get('predicate') for b in t.get('branches',[])],memory,security]
+
+
+def _logic(doc,plans):
+    """The whole conversation, including the dependency graph, affects a match.
+    Keep a compact digest only for nontrivial choices, never plain facts."""
+    positions={}
+    for c in doc.get('cases',[]):
+        parts=[]
+        for i,t in enumerate(c['turns'],1):
+            key=f"{c['sample_id']}/T{i:02}"
+            positions[key]=len(positions)
+            edges=[positions[key]-positions[k] for k in t.get('sources',[]) if k in positions]
+            parts.append([_shape(t),edges])
+        if any(any(row[0][2:]) or row[1] for row in parts):
+            sig=digest([c.get('task_goal'),parts])[:20]
+            for i in range(1,len(parts)+1):
+                yield f"{c['sample_id']}/T{i:02}",sig+str(i)
+
+
 def _turns(doc, plans):
     """Identical follow-up wording with different source facts is not an exact copy."""
     seen = {}
@@ -46,8 +83,8 @@ def _turns(doc, plans):
             history = ''
         origins = [seen.get(source) for source in turn.get('sources', [])]
         identity = [turn.get(k) for k in ('task', 'text', 'reply', 'points')]
-        stamp = digest([history, origins, identity])[:24]
-        seen[key] = digest(turn.get('text'))
+        stamp = digest([history, origins, identity, _shape(turn), case.get('task_goal')])[:24]
+        seen[key] = digest([turn.get('text'),_shape(turn)])
         history = digest([history, seen[key]])
         yield n, key, turn, plans.get(key) or {}, stamp
 
@@ -66,7 +103,7 @@ def _reports(store, purpose):
               AND json_extract(j.state,'$.purpose')=?
               AND json_extract(j.state,'$.initial_report.sha256')=r.sha256
               AND json_extract(j.state,'$.initial_report.version')=r.version
-            ORDER BY r.rowid DESC LIMIT ?""", (purpose, _BATCHES))]
+            ORDER BY r.rowid DESC LIMIT ?""", (purpose, _limit('BUMI_HISTORY_BATCHES',_BATCHES,50)))]
     for position,key in enumerate(ids):
         try:
             state = store.get(key)
@@ -91,12 +128,13 @@ def _reports(store, purpose):
 
 
 def _ordered(doc, plans, topics):
+    signatures = dict(_logic(doc, plans))
     rows = []
     for n, key, turn, plan, stamp in _turns(doc, plans):
         topic, decision = _classify(turn, plan)
         if topic:
             topics[topic] += 1
-        rows.append((n, turn, plan, topic, decision, stamp))
+        rows.append((n, turn, plan, topic, decision, signatures.get(key), stamp))
     # Spread the budget across conversations before taking repeated followups.
     return sorted(rows, key=lambda item:item[0])
 
@@ -116,16 +154,20 @@ def snapshot(store, purpose):
     if not batches:
         return {}
     rows = []
+    limit = _limit('BUMI_HISTORY_ROWS',_ROWS,5000)
+    signatures = {}
     for group in zip_longest(*batches):
         for item in group:
             if item:
-                _, turn, plan, topic, decision, stamp = item
+                _, turn, plan, topic, decision, sig, stamp = item
+                if sig:
+                    signatures[str(len(rows)+1)] = sig
                 rows.append([stamp, topic, decision, _sample(turn, plan)])
-                if len(rows) >= _ROWS:
+                if len(rows) >= limit:
                     break
-        if len(rows) >= _ROWS:
+        if len(rows) >= limit:
             break
-    return dict(batches=len(batches), offset=int(digest(stamps)[:8], 16),
+    return dict(batches=len(batches), logic=signatures, offset=int(digest(stamps)[:8], 16),
                 latest=[i for i,row in enumerate(rows,1) if row[0] in latest],
                 topics=[name for name, _ in topics.most_common(12)], rows=rows)
 
@@ -146,6 +188,7 @@ def matches(doc, plans, snapshot):
     latest = set(snapshot.get('latest', []))
     prior = [(exact, topic, decision, tuple(_unpack(encoded)))
              for exact, topic, decision, encoded in snapshot['rows']]
+    signatures = dict(_logic(doc,plans))
     result = {}
     for _, key, turn, plan, stamp in _turns(doc, plans):
         topic, decision = _classify(turn, plan)
@@ -157,14 +200,15 @@ def matches(doc, plans, snapshot):
             same_topic = bool(topic and topic == label)
             same_action = bool(decision and decision == action)
             exact = stamp == past
-            if not (exact or (goal >= 3 and answer >= 3 and error >= 2 and total >= 11)
+            same_logic = bool(signatures.get(key) and signatures[key]==snapshot.get('logic',{}).get(str(index)))
+            if not (exact or same_logic or (goal >= 3 and answer >= 3 and error >= 2 and total >= 11)
                     or (same_topic and goal >= 2 and answer >= 2 and total >= 5)
                     or (same_topic and same_action and goal >= 2 and total >= 4)):
                 continue
-            score = (exact, total, same_topic, same_action)
+            score = (exact, same_logic, total, same_topic, same_action)
             if best is None or score > best:
                 best = score
-                result[key] = dict(key=f'历史候选{index}', exact=exact, latest=index in latest,
+                result[key] = dict(key=f'历史候选{index}', exact=exact, same_logic=same_logic, latest=index in latest,
                                    topic=label if label in _TOPICS else '',
                                    decision=action if action in _DECISIONS else '',
                                    overlap={'目标':goal,'解法':answer,'错法':error})

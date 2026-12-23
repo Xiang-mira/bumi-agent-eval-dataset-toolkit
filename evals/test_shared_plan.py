@@ -60,57 +60,55 @@ class SharedPlan(unittest.TestCase):
         return parts
 
     def test_exact_quotas_reserve_local_sources_and_cover_all_turns(self):
-        quotas = dict(scenes={s:10 for s in SCENES}, difficulty={'低':20,'中':20,'高':10},
+        quotas = dict(scenes=dict(zip(SCENES,[10,10,15,15])), difficulty={'低':20,'中':20,'高':10},
                       dimensions={'上下文与记忆':[10,10],'回复质量':50},
                       context={'同一会话':10,'跨会话记忆':0})
         parts = self.assert_automatic_counts(50,quotas)
         self.assertEqual(parts, batch_plan.plan(50,10,None,workers=1,quotas=quotas))
         self.assertTrue(all(p['session_lengths']==[p['turns']] for p in parts))
-        tail = [p['quotas']['scenes']['个性化记忆'] for p in parts]
+        tail = [p['quotas']['dimensions']['上下文与记忆'] for p in parts]
         self.assertEqual(sum(tail),10)
-        self.assertTrue(all(tail[next(i for i,n in enumerate(tail) if n):]))
+        self.assertGreater(len({r['scene'] for p in parts for r in p['outline'] if r.get('context')}),1)
         for p in parts:
             q = p['quotas']
             self.assertEqual(sum(q['scenes'].values()),p['turns'])
             self.assertEqual(sum(q['difficulty'].values()),p['turns'])
             self.assertEqual(q['dimensions']['回复质量'],p['turns'])
-            self.assertEqual(q['context']['同一会话'],q['scenes']['个性化记忆'])
-            self.assertLess(q['scenes']['个性化记忆'],p['turns'])
+            self.assertEqual(q['context']['同一会话'],q['dimensions']['上下文与记忆'])
+            self.assertLess(q['dimensions']['上下文与记忆'],p['turns'])
 
     def test_cross_session_targets_only_follow_local_sources(self):
-        quotas = dict(scenes={'知识与学习':20,'闲聊与陪伴':15,'个性化记忆':15},
-                      tasks={'知识问答':20,'日常交流':15,'记忆管理':2,'记忆检索':13},
-                      context={'同一会话':2,'跨会话记忆':13},
-                      dimensions={'上下文与记忆':15,'回复质量':15,'工具决策':10,'意图理解':10})
-        parts = self.assert_automatic_counts(50,quotas)
-        same=[p['quotas']['context']['同一会话'] for p in parts]
-        self.assertEqual(same,[0]*(len(parts)-2)+[1,1])
+        quotas = dict(scenes={'知识与学习':20,'闲聊与陪伴':15,'行动与办事':15},
+                      tasks={'知识问答':20,'日常交流':15,'设备管理':2,'提醒管理':13},
+                      context={'同一会话':2,'跨会话记忆':3},
+                      dimensions={'上下文与记忆':5,'回复质量':35,'工具调用':10})
+        parts = self.assert_automatic_counts(50,quotas,limit=16)
         self.assertTrue(all(len(p['session_lengths'])>1 for p in parts if p['quotas']['context']['跨会话记忆']))
         for p in parts:
             q = p['quotas']
             self.assertEqual(q['scenes']['知识与学习'],q['tasks']['知识问答'])
-            self.assertEqual(q['scenes']['个性化记忆'],q['tasks']['记忆管理']+q['tasks']['记忆检索'])
+            self.assertEqual(q['scenes']['行动与办事'],q['tasks']['设备管理']+q['tasks']['提醒管理'])
             self.assertEqual(sum(q['dimensions'].values()),p['turns'])
 
-    def test_memory_heavy_quota_reduces_groups_only_when_necessary(self):
-        parts = self.assert_automatic_counts(50,{'scenes':{'个性化记忆':45}})
-        self.assertEqual([p['turns'] for p in parts],[10]*5)
-        parts = self.assert_automatic_counts(50,{'scenes':{'个性化记忆':9},'context':{'跨会话记忆':9}})
-        self.assertEqual(parts[-1]['quotas']['context']['跨会话记忆'],9)
-        with self.assertRaisesRegex(ValueError,'--plan'):
-            check_plan(None,6,{'scenes':{'个性化记忆':5}},limit=5,workers=8)
+    def test_memory_capacity_respects_only_long_gap_and_explicit_quotas(self):
+        parts = self.assert_automatic_counts(50,{'dimensions':{'上下文与记忆':45}})
+        self.assertEqual([p['turns'] for p in parts],[7,7,6,6,6,6,6,6])
+        parts = self.assert_automatic_counts(50,{'context':{'跨会话记忆':9}},limit=20)
+        self.assertEqual(parts[0]['session_lengths'],[1,19])
+        with self.assertRaisesRegex(ValueError,'--limit'):
+            check_plan(None,6,{'context':{'跨会话记忆':1}},limit=5,workers=8)
         with self.assertRaisesRegex(ValueError,'配额冲突'):
-            check_plan(None,50,dict(scenes={'个性化记忆':2},context={'同一会话':3}),workers=8)
+            check_plan(None,50,dict(dimensions={'上下文与记忆':2},context={'同一会话':3}),workers=8)
 
     def test_intervals_and_tool_counts_do_not_become_group_grants(self):
-        quotas = dict(scenes={'个性化记忆':[1,4]},tools={'get_robot_status':8})
+        quotas = dict(scenes={'知识与学习':[1,4]},tools={'get_robot_status':8})
         parts = batch_plan.plan(50,10,None,workers=8,quotas=quotas)
         self.assertTrue(all('quotas' not in p and 'tools' not in p for p in parts))
         self.assertIsNone(check_plan(None,50,quotas,workers=8))
 
     def test_all_groups_share_declared_settings_regardless_of_order(self):
         parts = [dict(turns=5, request='知识问答。'),
-                 dict(turns=5, request='每组 batch 只含 schema="v3"、revision="51139b7"、'
+                 dict(turns=5, request=f'每组 batch 只含 schema="v3"、revision="{REV[:7]}"、'
                        'identity="member-50"、timezone="Asia/Shanghai"、memory=true 和同序 '
                        'tools=["get_robot_status","adjust_volume"]。')]
         previous = deepcopy(parts)
@@ -159,7 +157,7 @@ class SharedPlan(unittest.TestCase):
             check_plan(None, 3, required, request=disabled)
         with self.assertRaises(ValueError):
             check_plan([dict(turns=3,quotas=required)], 3, None, request=disabled)
-        check_plan(None, 3, required, request='记忆管理')
+        check_plan(None, 12, required, request='跨会话回查',limit=12)
         check_plan(None, 3, dict(context={'跨会话记忆':[0, 1]}), request=disabled)
         check_plan(None, 3, dict(context={'同一会话':1}), request=disabled)
 
@@ -191,7 +189,7 @@ class SharedPlan(unittest.TestCase):
             batch_plan.merge([dict(batch=dict(memory=True),cases=[]),dict(batch=dict(memory=1),cases=[])])
 
     def test_short_and_full_supported_revision_share_a_platform(self):
-        parts = [dict(turns=1, request='revision=51139b7'),dict(turns=1, request='batch.revision="'+REV+'"')]
+        parts = [dict(turns=1, request='revision='+REV[:7]),dict(turns=1, request='batch.revision="'+REV+'"')]
         shared = batch_plan.shared_context(parts,'',None)
         self.assertEqual(shared['revision'],REV)
         a,b = [dict(batch=dict(revision=rev),cases=[]) for rev in (REV, REV[:7])]
@@ -217,3 +215,107 @@ class SharedPlan(unittest.TestCase):
         open_plan = dict(shared_context=batch_plan.shared_context([], '建集', None))
         self.assertIn('group_requirements',author_payload.output_hint(open_plan))
         self.assertIn('batch.tools',author_payload.output_hint(open_plan))
+
+    def test_legacy_platform_selection_is_explicit_and_revision_bound(self):
+        from dataset_io import LEGACY_REV
+        self.assertEqual(batch_plan.shared_context(None,'',None)['revision'],REV[:7])
+        shared=batch_plan.shared_context(None,'batch.revision='+LEGACY_REV[:7],None)
+        self.assertEqual(shared['revision'],LEGACY_REV[:7])
+        self.assertFalse(batch_plan.context_failures(dict(batch=dict(revision=LEGACY_REV)),shared))
+        with self.assertRaises(ValueError):
+            batch_plan.shared_context([dict(request='revision='+REV)],'batch.revision='+LEGACY_REV,None)
+
+    def test_preload_is_frozen_at_document_root_without_fake_confirmation(self):
+        request=('batch.memory=true batch.identity="family-01" batch.short_term_window=12 '
+                 'batch.history_isolation_plan="新会话清空旧对话与摘要，只加载经确认的持久记忆" '
+                 'batch.memory_preload=[{"id":"tea","owner":"A","text":"花茶"}]')
+        q=dict(context={'跨会话记忆':1})
+        plan=batch_plan.plan(13,13,None,request=request,quotas=q)
+        self.assertEqual(plan[0]['session_lengths'],[13])
+        shared=batch_plan.shared_context(plan,request,None)
+        doc=dict(batch={},cases=[])
+        self.assertFalse(batch_plan.context_failures(doc,shared))
+        self.assertEqual(doc['memory_preload'],shared['memory_preload'])
+        self.assertNotIn('memory_preload',doc['batch'])
+        self.assertEqual(batch_plan.merge([doc,doc])['short_term_window'],12)
+        with self.assertRaises(ValueError):
+            batch_plan.merge([doc,dict(batch=doc['batch'],cases=[])])
+        self.assertTrue(batch_plan.context_failures(dict(doc,preload_confirmation={}),shared))
+        self.assertTrue(batch_plan.context_failures(dict(batch={},short_term_window=10),{}))
+        for bad in [request.replace('true','false'),request.replace('花茶','参考答案'),
+                    request.replace('花茶',''),request.replace('"A"','"D"'),
+                    request.replace('=12','=0'),request.replace('=12','=true')]:
+            with self.subTest(request=bad),self.assertRaises(ValueError):
+                check_plan(None,13,q,request=bad,limit=13)
+
+    def test_feature_scope_and_suggested_budget_never_grant_tools(self):
+        import coverage_plan
+        request='batch.tools=["get_robot_status"] batch.coverage_targets={"full":true}'
+        parts=batch_plan.plan(2,2,None,request=request)
+        env=batch_plan.shared_context(parts,request,None)
+        report=coverage_plan.preview(parts,environment=env)
+        self.assertEqual(set(report['features']),{'get_robot_status','get_robot_status.volume',
+            'get_robot_status.battery','home.家庭成员','home.空调','home.灯光'})
+        self.assertEqual(env['tools'],['get_robot_status'])
+        self.assertEqual(check_plan(parts,2,None,request=request),env['tools'])
+        self.assertEqual(report['feature_budget']['suggested_extra_turns'],4)
+        self.assertEqual(report['feature_budget']['main_targets'],5)
+        self.assertEqual(report['feature_budget']['comparison_targets'],1)
+        replay=batch_plan.plan(2,2,parts,request=request)
+        self.assertEqual(replay,parts)
+        for name in ('action.default','action.say_hello','adjust_volume','home.虚构家电'):
+            with self.subTest(name=name),self.assertRaises(ValueError):
+                check_plan(None,3,None,request=request.replace('"full":true','"features":["'+name+'"]'))
+        check_plan(None,3,None,request='batch.tools=["perform_robot_action"] '
+                   'batch.coverage_targets={"features":["action.say_hello","home.窗帘"]}')
+
+    def test_full_coverage_without_grants_is_visible_only_as_a_plan(self):
+        import coverage_plan
+        request='batch.coverage_targets={"full":true}'
+        parts=batch_plan.plan(30,10,None,request=request)
+        context=batch_plan.shared_context(parts,request,None)
+        self.assertNotIn('tools',context)
+        report=coverage_plan.preview(parts,environment=context)
+        self.assertEqual(set(report['features']),set(context['coverage_targets']['features']))
+        self.assertEqual(report['feature_budget']['permission_pending'],['web_search'])
+        with self.assertRaisesRegex(ValueError,'web_search'):
+            batch_plan.require_authorization(context)
+        self.assertTrue(batch_plan.context_failures(dict(batch={'tools':[]}),context))
+        batch_plan.require_authorization(batch_plan.shared_context(None,
+            'batch.tools=["web_search"] '+request,None))
+
+    def test_speaker_protection_across_review_merge_and_planning(self):
+        import coverage_plan, session_plan
+        q=coverage_plan.task_quotas(17,None,[t for tasks in SCENES.values() for t in tasks])
+        part,=batch_plan.plan(17,17,None,quotas=q)
+        turns=[dict(task=r['task'],speaker='A') for r in part['outline']]
+        part['outline'][1]['speaker']='B'
+        self.assertTrue(session_plan.submitted(part,[dict(turns=turns)],1))
+        turns[1]['speaker']='B'
+        self.assertFalse(session_plan.submitted(part,[dict(turns=turns)],1))
+        with self.assertRaises(ValueError):
+            batch_plan.classify(turns[1],dict(turns[1],speaker='A'),[])
+        part['outline'][2]['speaker']='C'
+        with self.assertRaisesRegex(ValueError,'speaker_c_reason'):
+            check_plan([part],17,q)
+        check_plan([part],17,q,request='batch.speaker_c_reason="访客 C 视角与已授权家人 B 对照"')
+        doc=read_json(ROOT/'assets/example.json')
+        joined=batch_plan.merge([doc,doc])
+        joined['cases'][-1]['turns'][0]['speaker']='B'
+        with self.assertRaises(ValueError):
+            batch_plan.numbering([doc,doc],joined)
+
+    def test_preflight_counts_only_same_speaker_for_long_gaps(self):
+        import coverage_plan
+        q=coverage_plan.task_quotas(12,dict(context={'跨会话记忆':1}),[t for v in SCENES.values() for t in v])
+        part,=batch_plan.plan(12,12,None,quotas=q)
+        self.assertEqual(part['session_lengths'],[1,11])
+        for r in part['outline']:
+            r['speaker']='A'
+        check_plan([part],12,q)
+        part['outline'][5]['speaker']='B'
+        with self.assertRaisesRegex(ValueError,'同身份'):
+            check_plan([part],12,q)
+        part['outline'][-1].pop('speaker')
+        with self.assertRaisesRegex(ValueError,'同身份'):
+            check_plan([part],12,q)

@@ -26,21 +26,21 @@ class IntegratedPreflight(unittest.TestCase):
         self.config = ['--config', str(Path(tmp.name)/'empty.json')]
 
     def test_task_pool_and_difficulty_match_real_commission(self):
-        tasks=['知识问答','日常交流','语言娱乐','设备管理','提醒管理','记忆检索']
+        tasks=['知识问答','日常交流','语言娱乐','设备管理','提醒管理']
         args=launch.parse([*self.config,'check-plan','--turns','30','--task-pool',*tasks,'--workers','8'])
         preview=launch.run(args)
         self.assertEqual(preview['model_requests_sent'],0)
-        self.assertEqual(preview['quotas']['scenes'],dict.fromkeys(SCENES,6))
-        self.assertEqual(preview['quotas']['tasks']['设备管理'],3)
+        self.assertEqual(preview['quotas']['scenes'],dict(zip(SCENES,[8,8,7,7])))
+        self.assertEqual(preview['quotas']['tasks']['设备管理'],4)
         self.assertEqual(sum(p['quotas']['tasks']['提醒管理'] for p in preview['plan']),3)
         for p in preview['plan']:
             for t,n in p['quotas']['tasks'].items():
                 self.assertEqual(sum(row['task']==t for row in p['outline']),n)
-        self.assertEqual(preview['coverage']['high_min'],10)
-        self.assertEqual(preview['coverage']['integrated_groups'],7)
-        self.assertEqual(preview['coverage']['multi_min'],13)
-        self.assertEqual(sum(preview['coverage']['intent_min'].values()),14)
-        self.assertEqual(sorted(n for p in preview['plan'] for n in p['session_lengths']),[2,3,3,4,5,5,8])
+        self.assertEqual(preview['coverage']['high_min'],0)
+        self.assertEqual(preview['coverage']['integrated_groups'],len(preview['plan']))
+        self.assertEqual(preview['coverage']['multi_min'],0)
+        self.assertNotIn('intent_min',preview['coverage'])
+        self.assertEqual(sum(p['challenge_hint'] for p in preview['plan']),12)
         self.assertGreaterEqual(preview['coverage']['mixed_dialogues'],3)
         self.assertTrue(all('tools' not in p for p in preview['plan']))
 
@@ -49,12 +49,12 @@ class IntegratedPreflight(unittest.TestCase):
         self.assertEqual(set(p['quotas']['tasks']),set(PARENT))
         self.assertTrue(all(n>0 for n in p['quotas']['tasks'].values()))
         self.assertEqual(sum(p['quotas']['tasks'].values()),50)
-        self.assertEqual(p['plan'][-1]['quotas']['tasks']['日常交流'],1)
-        self.assertEqual(p['coverage']['high_min'],17)
+        self.assertTrue(all('context' not in x['quotas'] for x in p['plan']))
+        self.assertEqual(p['coverage']['high_min'],0)
         self.assertNotIn('tools',p['quotas'])
 
     def test_explicit_difficulty_and_dimensions_win(self):
-        q=dict(quotas(),difficulty={'低':30},dimensions={'意图理解':0})
+        q=dict(quotas(),difficulty={'低':30},dimensions={'工具调用':0})
         parts=batch_plan.plan(30,10,None,workers=8,quotas=q)
         self.assertEqual(sum(p['quotas']['difficulty']['低'] for p in parts),30)
         self.assertTrue(all('coverage' not in p and p['quality']=='integrated' for p in parts))

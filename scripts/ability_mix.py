@@ -9,8 +9,6 @@ from collections import Counter
 
 from dataset_io import DIM, LEVELS, PARENT, SCENES
 
-_MEMORY = PARENT['记忆检索']
-_ACTION = PARENT['设备管理']
 
 
 def _count(n, percent):
@@ -36,42 +34,6 @@ def _between(amount, minima, maxima):
     available = [b-a for a,b in zip(minima,maxima,strict=True)]
     take = _spread(min(sum(available),max(0,amount-sum(minima))), available)
     return [a+x for a,x in zip(minima,take,strict=True)]
-
-
-def _dimensions(parts):
-    for p in parts:
-        p['coverage'] = dict(intent_min={},multi_min=0)
-        p.setdefault('mix',{})['scenes'] = {}
-    counts = {s:[p['quotas']['scenes'].get(s,0) for p in parts] for s in SCENES}
-    ordinary = [s for s in SCENES if s != _MEMORY]
-    sizes = [sum(counts[s]) for s in ordinary]
-    # Allocate the aggregate 55% floor to scenes before dividing into groups.
-    multi = dict(zip(ordinary, _spread(_count(sum(sizes),55),sizes),strict=True))
-    for scene, slots in counts.items():
-        n = sum(slots)
-        if not n:
-            continue
-        memory = scene == _MEMORY
-        minimum = _count(n,20) if memory and n>=4 else multi.get(scene,0)
-        per_scene = _spread(minimum,slots)
-        intent = _spread(_count(n,40 if scene==_ACTION else 70),slots)
-        # In text-only scenes all multi turns may need both intent and reply.
-        # Reserve a few independent decisions solely from the remaining slots.
-        # A new authorization, a tool label or a memory tag is never required.
-        spare = [k-m for k,m in zip(slots,per_scene,strict=True)]
-        omitted = _spread(min(_count(n,15),sum(spare)), spare)
-        reply = _spread(min(_count(n,35),minimum),per_scene)
-        for i,p in enumerate(parts):
-            size, floor = slots[i], per_scene[i]
-            if not size:
-                continue
-            if not memory:
-                p['coverage']['multi_min'] += floor
-                if intent[i]:
-                    p['coverage']['intent_min'][scene] = intent[i]
-            p['mix']['scenes'][scene] = {
-                'multi':[floor,size],
-                'reply':[0 if memory else reply[i],size-omitted[i]]}
 
 
 def _chosen(indices, lengths, count):
@@ -115,42 +77,26 @@ def _peaks(lengths, high_min, low_budget, mid_budget):
     return peaks
 
 
-def _difficulty(parts, exact=None):
+def _difficulty(parts, exact):
+    """Only explicitly commissioned difficulty totals are binding."""
     lengths = [n for p in parts for n in p['session_lengths']]
-    total = sum(lengths)
-    high_min = exact['高'] if exact else _count(total,33)
-    high_goal = exact['高'] if exact else _count(total,40)
-    low_goal = exact['低'] if exact else _count(total,26)
-    peaks = _peaks(lengths,high_min,low_goal,exact['中'] if exact else total)
+    peaks = _peaks(lengths,exact['高'],exact['低'],exact['中'])
     h0 = [int(x=='高') for x in peaks]
     m0 = [int(x=='中') for x in peaks]
     l0 = [n if x=='低' else 0 for x,n in zip(peaks,lengths)]
     hcap = [n if h else 0 for n,h in zip(lengths,h0)]
-    high = _between(high_goal,h0,hcap)
-    low = _between(low_goal,l0,[n-h-m for n,h,m in zip(lengths,high,m0)])
+    high = _between(exact['高'],h0,hcap)
+    low = _between(exact['低'],l0,[n-h-m for n,h,m in zip(lengths,high,m0)])
     mid = [n-l-h for n,l,h in zip(lengths,low,high)]
-    if exact:
-        floors = {'低':low,'中':mid,'高':high}
-        if any(sum(v)!=exact[k] for k,v in floors.items()):
-            raise ValueError('会话难度规划与整批精确难度不一致')
-    else:
-        floors = {'低':_between(_count(total,20),l0,low),
-                  '中':_between(_count(total,25),m0,mid),
-                  '高':_between(high_min,h0,high)}
+    floors = {'低':low,'中':mid,'高':high}
+    if any(sum(v)!=exact[k] for k,v in floors.items()):
+        raise ValueError('会话难度规划与整批精确难度不一致')
     start = 0
     for p in parts:
         stop = start+len(p['session_lengths'])
         span = slice(start,stop)
         p.setdefault('mix',{}).update(peaks=peaks[span],high_target=sum(high[span]))
-        floor = {level:sum(values[span]) for level,values in floors.items()}
-        if exact:
-            p['quotas']['difficulty'] = floor
-        else:
-            spare = p['turns']-sum(floor.values())
-            limits = {level:[v,v+spare] for level,v in floor.items()}
-            limits['高'][1] = min(limits['高'][1],sum(hcap[span]))
-            limits['中'][1] = min(limits['中'][1],p['turns']-sum(l0[span])-sum(h0[span]))
-            p['quotas']['difficulty'] = limits
+        p['quotas']['difficulty'] = {level:sum(values[span]) for level,values in floors.items()}
         start = stop
 
 
@@ -165,26 +111,12 @@ def assign_explicit(parts, levels):
 
 
 def assign(parts, quotas):
-    """Only called for automatically planned, fully scoped commissions."""
-    active = [p for p in parts if p.get('quality')=='integrated' and p.get('session_lengths')]
-    if not active:
-        return parts
-    dims = (quotas or {}).get('dimensions',{})
-    if not isinstance(dims,dict):
-        return parts  # The common preflight reports malformed quota axes.
-    if not set(dims)-{DIM['context_memory']}:
-        _dimensions(active)
-    if not (quotas or {}).get('difficulty') and not any(p['quotas'].get('difficulty') for p in active):
-        # A forced tools-only path derives its level from actual request counts.
-        # Avoid assigning incompatible session peaks to such commissions.
-        def upper(label):
-            value = dims.get(DIM[label],sum(p['turns'] for p in active))
-            if type(value) is int:
-                return value
-            return value[1] if isinstance(value,list) and len(value)==2 and type(value[1]) is int else 0
-        ordinary = sum(p['turns']-p['quotas']['scenes'].get(_MEMORY,0) for p in active)
-        if upper('intent') + upper('reply') >= ordinary:
-            _difficulty(active)
+    """Provide variety hints without inventing quotas, tool access or memory permission."""
+    if not (quotas or {}).get('difficulty'):
+        sizes = [p['turns'] for p in parts]
+        for part, goal in zip(parts, _spread(_count(sum(sizes),40), sizes)):
+            if part.get('quality')=='integrated' and not part['quotas'].get('difficulty'):
+                part['challenge_hint'] = goal
     return parts
 
 
@@ -212,12 +144,10 @@ def validate(part):
             if (not isinstance(band,dict) or set(band)!={'multi','reply'} or
                     not all(_interval(v,counts[s]) for v in band.values())):
                 raise ValueError(f'{s} 的多维和回复区间须为场景容量内的整数上下限')
-            if s==_MEMORY and band['reply'][0]>band['multi'][1]:
-                raise ValueError('记忆题有独立回复判据时也计入多维轮')
         cov = part.get('coverage',{})
         if isinstance(cov,dict) and type(cov.get('multi_min')) is int and (
-                sum(b['multi'][1] for s,b in bands.items() if s!=_MEMORY)<cov['multi_min']):
-            raise ValueError('场景多维上限无法满足本组非记忆多维下限')
+                sum(b['multi'][1] for b in bands.values())<cov['multi_min']):
+            raise ValueError('场景多维上限无法满足本组多维下限')
     if 'peaks' in mix:
         peaks, target = mix['peaks'],mix['high_target']
         lengths = part['session_lengths']
@@ -291,67 +221,14 @@ def preview(parts):
     return out
 
 
-def _text_counts(n, bands, intent_min, memory):
-    """A feasible scoring mix for text turns, with no invented tool target."""
-    lo,hi = bands['multi']
-    rmin,rmax = bands['reply']
-    if memory:
-        # Every reply-scored memory turn already has two dimensions. When the
-        # reply ceiling binds, an independent goal may account for the rest.
-        both = max(lo,rmin)
-        if both>hi:
-            return None
-        replies = min(both,rmax)
-        return {'记忆+回复':replies,'记忆+意图':both-replies,'仅记忆':n-both}
-    # For ordinary text turns I + R = n + M, where M is their intersection.
-    # Minimize overlap, then allow reply-only turns beyond the intent floor.
-    both = max(lo,intent_min+rmin-n)
-    replies = min(rmax,n+both-intent_min)
-    if both>hi or replies<max(rmin,both):
-        return None
-    return {'意图+回复':both,'仅意图':n-replies,'仅回复':replies-both}
-
-
-def _text_hint(part, batch_quotas):
-    """Show an optional joint witness, never new quotas or scoring labels."""
-    quotas = part.get('quotas',{})
-    for q in (quotas,batch_quotas or {}):
-        if set(q.get('dimensions',{}))-{DIM['context_memory']} or q.get('tools'):
-            return ''
-    bands = part['mix']['scenes']
-    coverage = part.get('coverage',{})
-    # A custom plan may require more overlaps than the sum of scene floors.
-    # Do not suggest a local pattern that underfills the group requirement.
-    if coverage.get('multi_min',0)>sum(b['multi'][0] for s,b in bands.items() if s!=_MEMORY):
-        return ''
-    tasks = {r['task'] for r in part.get('outline',[]) if r.get('task')}
-    tasks.update(t for t,v in quotas.get('tasks',{}).items() if (v if type(v) is int else v[1]))
-    skip = {_ACTION} | {PARENT[t] for t in tasks if t in
-                        ('实时查询','看图识物','表演互动','交互控制')}
-    hints = []
-    for scene,b in bands.items():
-        if scene in skip:
-            continue
-        n = quotas['scenes'][scene]
-        intent = coverage.get('intent_min',{}).get(scene,0)
-        counts = _text_counts(n,b,intent,scene==_MEMORY)
-        if counts:
-            hints.append(scene+'可用'+ '、'.join(f'{k}{v}轮' for k,v in counts.items() if v))
-    if not hints:
-        return ''
-    return (' 若该场景只考文字任务，以下组合同时满足其意图、多维和回复区间，顺序可调。'
-            + '。'.join(hints) + '。另有工具决策时按实际任务重算，勿为套用建议删减判据或授权检查。')
-
-
 def guidance(part, batch_quotas=None):
     mix = part.get('mix',{})
-    text = ''
+    text = (' 低、中、高按真实任务的认知和执行复杂度定档。challenge_hint 仅供设计取材，'
+            '综合题可参考低中高26%、34%、40%，未明示配额时不强制比例或维度交叠。')
     if 'scenes' in mix:
         text += (' part.mix.scenes 逐场景限制轮数区间。multi 指至少两个能分别判错的维度，含记忆题。'
                  'reply 只计有 points.reply 的轮次。每轮必写参考回复，独立考查交付时才写回复判据。'
-                 '仅意图轮只考选择哪个目标、对象或范围。多维轮要能分别举出只错一个维度的反例。'
-                 '记忆多维可另考受众或表达限制，不扩充工具或记忆权限。')
-        text += _text_hint(part,batch_quotas)
+                 '多维轮要能分别举出只错一个维度的反例，不扩充工具或记忆权限。')
     if 'peaks' in mix:
         text += (' part.mix.peaks 是各会话按顺序必须达到且不得超过的最高档。high_target 是本组高难参考轮数，'
                  '实际按主考依据及难度区间核验。')

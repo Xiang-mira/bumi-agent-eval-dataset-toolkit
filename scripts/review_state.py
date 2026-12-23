@@ -9,7 +9,7 @@ CATEGORIES = {
     '难度定位': 'DIFF',
     '维度与判据': 'DIM POINT SCORE REVIEW',
     '话术与场景': 'LANG SCN ROW',
-    '记忆证据': 'MEM',
+    '记忆证据': 'MEM WHO IDENTITY PRELOAD SEC',
     '工具与分支': 'AUTH REUSE ORDER BR TOOL SRC ARG GROUP EVID PATH TIME END VIS',
     '会话关联': 'LINK REF ID',
     '批次与导出': 'SYNC DONE PROTECT MAP CASE SIZE QUOTA INPUT EXPORT CFG SCOPE FORMAT PLATFORM',
@@ -65,6 +65,8 @@ def signature(doc):
 
 
 def runtime_changed(old, new):
+    if any(old.get(k)!=new.get(k) for k in ("speaker_c_reason","memory_preload","short_term_window","history_isolation_plan","preload_confirmation")):
+        return True
     return any(old['batch'].get(k) != new['batch'].get(k) for k in
                ('timezone', 'revision', 'schema', 'identity', 'profile', 'environment', 'tools',
                 'initial_state', 'date', 'memory', 'execution'))

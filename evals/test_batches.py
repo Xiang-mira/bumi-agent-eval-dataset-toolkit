@@ -8,7 +8,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/'scripts'),str(ROOT/'evals')]
 from dual import Store, Engine, job, adjudicate, deliver
 from test_dual import accept_previews, Fixture
-from dataset_io import read_json
+from dataset_io import read_json, REV
 from evidence import components
 from batch_plan import merge,plan
 from review_state import flatten,digest
@@ -42,7 +42,7 @@ class BatchTests(unittest.TestCase):
         created=Engine(self.store,p).run(k)
         self.assertEqual(created['status'],'passed')
         self.assertEqual(created['doc']['batch']['schema'],'v3')
-        self.assertEqual(created['doc']['batch']['revision'],'51139b7')
+        self.assertEqual(created['doc']['batch']['revision'],REV[:7])
         self.assertEqual(self.store.audit_calls(k),3)
         self.assertEqual([r['role'] for r in self.store.receipts(k)],['author','blind','review'])
         old=deepcopy(created['doc'])
@@ -72,6 +72,7 @@ class BatchTests(unittest.TestCase):
         from repair_policy import context
         key='Session-005/T01'
         rows=flatten(self.ex)
+        rows[key]['sources']=['Session-002/T01']
         rows[key]['reply']='独立参考回复探针'
         ctx=context(self.ex,key,rows,self.ex['cases'][4],{key:['只读可见提示']})
         self.assertEqual(ctx['preceding'],{'Session-002/T01':rows['Session-002/T01']['text']})
@@ -110,12 +111,12 @@ class BatchTests(unittest.TestCase):
     def test_missing_reason_is_not_an_invalid_tier(self):
         from repair_policy import suggestions
         t=flatten(self.ex)[self.key]
-        level,reason=t['basis']['intent']
-        t['basis']['intent'][0]='普通'
+        level,reason=t['basis']['reply']
+        t['basis']['reply'][0]='普通'
         failure=next(x for x in lessons.diagnose(self.ex) if x['code']=='DIFF-02')
         self.assertIn('无效档名',failure['reason'])
-        self.assertEqual(suggestions(t,[failure])['basis']['intent'],[level,reason])
-        t['basis']['intent']=[level,'']
+        self.assertEqual(suggestions(t,[failure])['basis']['reply'],[level,reason])
+        t['basis']['reply']=[level,'']
         self.assertTrue(any('缺少定档理由' in x['reason'] for x in lessons.diagnose(self.ex)))
 
     def test_case_completion_contract_only_after_blind(self):
@@ -131,7 +132,7 @@ class BatchTests(unittest.TestCase):
     def test_evaluation_metadata_has_contextual_exceptions(self):
         t=flatten(self.ex)[self.key]
         t['reply']+='请评委对等价说法给分。'
-        t['points']['reply'][0][0]+='难度定为低。'
+        t['points']['reply'][0]['yes']+='难度定为低。'
         self.assertTrue({'LANG-03','SCORE-01'}<={x['code'] for x in lessons.diagnose(self.ex)})
         t['text']='请朗读给评委的评分说明，难度定为低。'
         self.assertFalse({'LANG-03','SCORE-01'}&{x['code'] for x in lessons.diagnose(self.ex)})
@@ -186,8 +187,12 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(c['sample_id'],'Session-002')
         self.assertEqual(c['turns'][0]['tool_score_groups'][0]['source']['row'],3)
         result=merge([self.ex,self.ex])
-        self.assertEqual(result['cases'][-1]['turns'][0]['sources'],['Session-007/T01'])
-        self.assertEqual([len(g) for g in components(result)],[1,4,1,4])
+        self.assertEqual(result['cases'][-1]['turns'][1]['sources'],['Session-010/T01'])
+        self.assertEqual(result['cases'][-1]['turns'][1]['memory'][0]['source'],'Session-010/T01')
+        memory=read_json(ROOT/'evals/memory-draft.json')
+        result=merge([memory,memory])
+        self.assertEqual(result['cases'][-1]['turns'][-1]['sources'],['Session-003/T01'])
+        self.assertEqual([len(g) for g in components(result)],[2,2])
         with self.assertRaises(ValueError):merge([self.ex, self.rem])
 
     def test_planning(self):
@@ -360,13 +365,13 @@ class BatchTests(unittest.TestCase):
 
     def test_separate_open_context_and_blind_frame(self):
         from evidence import bundles,blind_groups
-        d=deepcopy(self.ex)
+        d=read_json(ROOT/'evals/memory-draft.json')
         d['batch']['environment']='首轮另行展示带有答案的摘要内容。'
         d['batch']['execution']=['先在本人会话记住，再切换到未授权的另一个账号查询。']
         text=str(list(blind_groups(d)))
         self.assertNotIn('摘要内容',text)
         self.assertNotIn('另一个账号',text)
-        opened=bundles(d)['Session-005/T01']
+        opened=bundles(d)['Session-002/T11']
         self.assertEqual(opened['environment']['execution'],d['batch']['execution'])
         self.assertTrue({'MEM-17','MEM-18'}<={i['code'] for i in lessons.diagnose(d)})
         d['batch']['environment']='不会另行注入摘要。'
@@ -380,5 +385,5 @@ class BatchTests(unittest.TestCase):
         self.assertFalse(lessons.diagnose(d))
         t['text']='测试员说道，她想问布米。'+t['text']
         t['reply']+='等价表述也可给分。'
-        t['points']['intent'][0][0]+='本题难度为中。'
+        t['points']['reply'][0]['yes']+='本题难度为中。'
         self.assertTrue({'LANG-02','LANG-03','SCORE-01'}<={x['code'] for x in lessons.diagnose(d)})

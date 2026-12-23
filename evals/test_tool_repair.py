@@ -18,7 +18,7 @@ def ban():
 
 
 def row(text):
-    return dict(text=text, points={'intent': [['按前文选择', '忽略前文']]}, review='保留原有依据')
+    return dict(text=text, points={'reply': [['按前文选择', '忽略前文']]}, review='保留原有依据')
 
 
 class ToolRepairTests(unittest.TestCase):
@@ -40,13 +40,13 @@ class ToolRepairTests(unittest.TestCase):
         self.assertEqual(new['tool_policy']['calls'],[])
         self.assertTrue(new['points']['tools'])
         self.assertNotIn('tools',old['points'])
-        self.assertEqual(new['points']['intent'],old['points']['intent'])
-        before = dict(turns=[old],completion=dict(required_checks=['t1_intent_1'],required_branches=['branch']))
+        self.assertEqual(new['points']['reply'],old['points']['reply'])
+        before = dict(turns=[old],completion=dict(required_checks=['t1_reply_1'],required_branches=['branch']))
         after = deepcopy(before)
         after['turns'][0] = new
         repair_policy.align_completion(before,after,{'schema':'v3'})
-        self.assertEqual(after['completion'],dict(required_checks=['t1_intent_1','auto_tools_1'],required_branches=['branch']))
-        self.assertEqual(before['completion']['required_checks'],['t1_intent_1'])
+        self.assertEqual(after['completion'],dict(required_checks=['t1_reply_1','auto_tools_1'],required_branches=['branch']))
+        self.assertEqual(before['completion']['required_checks'],['t1_reply_1'])
         after['completion']['required_checks'] = ['special']
         repair_policy.align_completion(before,after,{'schema':'v3'})
         self.assertEqual(after['completion']['required_checks'],['special'])
@@ -76,7 +76,7 @@ class ToolRepairTests(unittest.TestCase):
         for change in ('score','completion','text'):
             edited=deepcopy(doc)
             for key in keys[::2]:
-                flatten(edited)[key]['points']['intent'][0][0]+='且区分例外'
+                flatten(edited)[key]['points']['reply'][0][0]+='且区分例外'
             if change=='completion':
                 edited['cases'][0]['completion']={'required_checks':['auto_tools_2']}
             if change=='text':

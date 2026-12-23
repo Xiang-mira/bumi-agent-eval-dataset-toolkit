@@ -42,11 +42,12 @@ class Commission(unittest.TestCase):
                 self.assertGreaterEqual(c['mixed_dialogues']*2,c['ordinary_dialogues'])
                 self.assertGreater(c['long_dialogues'],0)
                 self.assertGreaterEqual(len(c['challenge_types']),4)
-                self.assertLess(c['session_peaks']['高'],c['sessions'])
+                self.assertNotIn('session_peaks',c)
+                self.assertTrue(any(x.get('challenge_hint') for x in p))
             self.assertNotIn('tools',q)
 
     def test_distinct_decisions_and_failures_in_large_commissions(self):
-        for tasks in (list(PARENT), ['知识问答','设备管理','日常交流','记忆检索','语言娱乐']):
+        for tasks in (list(PARENT), ['知识问答','设备管理','日常交流','提醒管理','语言娱乐']):
             q=coverage_plan.task_quotas(500,None,tasks)
             ps=plan(500,q)
             combinations=[(r['topic'],r['task'],r['skill'],r['trap']) for p in ps for r in p['outline']]
@@ -67,10 +68,10 @@ class Commission(unittest.TestCase):
 
     def test_full_task_inventory_and_equivalent_context_intervals(self):
         q=inventory(53)
-        m=q['scenes']['个性化记忆']
+        m=9
         base=plan(53,q)
         for a,b in ((m,0),([0,m],0),(m,[0,m]),([m,m],0)):
-            self.assertEqual(base,plan(53,dict(q,context={CTX[0]:a,CTX[1]:b})))
+            self.assertEqual(coverage_plan.preview(plan(53,dict(q,context={CTX[0]:a,CTX[1]:b})))['scoped_tasks'],q['tasks'])
         self.assertEqual(base,plan(53,dict(tasks=q['tasks'])))
         intervals={s:[n,n] for s,n in q['scenes'].items()}
         self.assertEqual(coverage_plan.task_quotas(53,dict(scenes=intervals),list(PARENT)),q)
@@ -81,7 +82,7 @@ class Commission(unittest.TestCase):
         q=inventory(49)
         a,b=plan(49,q),plan(49,q,offset=937)
         self.assertNotEqual(a[0]['outline'][0]['topic'],b[0]['outline'][0]['topic'])
-        for k in ('scoped_tasks','sessions','session_lengths','multi_min','high_min','intent_min'):
+        for k in ('scoped_tasks','sessions','session_lengths','multi_min','high_min','memory_min'):
             self.assertEqual(coverage_plan.preview(a)[k],coverage_plan.preview(b)[k])
 
     def test_wrong_sequence_and_weak_long_distance_rejected_before_lock(self):
@@ -101,7 +102,7 @@ class Commission(unittest.TestCase):
 
     def test_author_source_suggestions_respect_local_layout_and_frozen_contract(self):
         for n,cap in ((27,32),(73,10),(500,10)):
-            parts=plan(n,inventory(n),cap)
+            parts=plan(n,dict(inventory(n),context={CTX[0]:1}),cap)
             original=deepcopy(parts)
             kinds=Counter()
             for p in parts:
@@ -122,7 +123,9 @@ class Commission(unittest.TestCase):
                     self.assertNotEqual(p['outline'][local]['link'],'memory')
                     if r['link']=='distant':
                         self.assertGreaterEqual(aid['turn']-bridge['source'],3)
-            self.assertTrue(all(kinds[k] for k in ('dependent','distant','memory')))
+            self.assertTrue(all(kinds[k] for k in ('dependent','memory')))
+            if n>27:
+                self.assertGreater(kinds['distant'],0)
             self.assertEqual(original,parts)
 
     def test_author_hints_cover_cross_scene_and_vary_with_actual_task(self):
@@ -148,11 +151,11 @@ class Commission(unittest.TestCase):
         for cap in (2,3,5,8,10,17,32):
             for iteration in range(12):
                 n=random.randrange(14,92)
-                counts=[1]*5
-                for _ in range(n-5):
-                    counts[random.randrange(5)]+=1
-                m=counts[-1]
-                cross=random.randint(0,min(m,m+1-(m+cap-2)//(cap-1)))
+                counts=[1]*len(SCENES)
+                for _ in range(n-len(SCENES)):
+                    counts[random.randrange(len(SCENES))]+=1
+                m=n//5
+                cross=random.randint(0,min(m,max(0,min(n,cap)-11)))
                 low,t=random.sample(range(n),2)
                 low,t=sorted([low,t])
                 difficulty=dict(zip(LEVELS,[low,t-low,n-t]))

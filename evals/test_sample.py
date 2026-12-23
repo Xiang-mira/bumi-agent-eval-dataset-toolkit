@@ -14,7 +14,7 @@ def data(*lengths):
             "cases": [{"sample_id": f"Session-{i:03}",
                        "turns": [{"task": "知识问答", "text": f"原题{i}第{n}问。",
                                   "reply": "原答。", "difficulty": "低",
-                                  "points": {"intent": [["原要求", "误解要求"]]}}
+                                  "points": {"reply": [["回应用户请求", "答非所问"]]}}
                                  for n in range(1, size+1)]}
                       for i, size in enumerate(lengths, 1)]}
 
@@ -83,15 +83,37 @@ class Sampling(unittest.TestCase):
         self.assertEqual(before, doc)
 
     def test_all_scenes_when_possible(self):
-        tasks = ["知识问答"] * 8 + ["日常交流", "语言娱乐", "设备管理", "记忆检索"]
+        tasks = ["知识问答"] * 8 + ["日常交流", "语言娱乐", "设备管理", "日常交流"]
         doc = data(*([1] * len(tasks)))
         for case, task in zip(doc["cases"], tasks):
             case["turns"][0]["task"] = task
         doc["cases"][-1]["turns"][0].update(sources=["Session-008/T01"], context="跨会话记忆")
         out = sample(doc, 5)
-        self.assertEqual(len({r[1] for _, r in make_grid(out)}), 5)
-        self.assertIn("Session-008", out["renumber"])
+        self.assertEqual({r[1] for _, r in make_grid(out)}, set(PARENT.values()))
+        if "Session-012" in out["renumber"]:
+            self.assertIn("Session-008", out["renumber"])
         self.assertEqual(sample(doc, 5), out)
+
+    def test_preload_and_authorization_subset(self):
+        doc = data(7, 2, 1)
+        doc.update(short_term_window=10, history_isolation_plan="开启空白会话，关闭历史摘要",
+                   memory_preload=[{"id": "unused", "owner": "B", "text": "蓝色卡包"},
+                                   {"id": "keep", "owner": "A", "text": "绿色卡包"}],
+                   preload_confirmation={"sha256": "old", "receipt": "original"})
+        doc["cases"][1]["turns"][0].update(speaker="A", memory=[
+            {"kind": "mention", "owner": "A", "fact": "keep"}])
+        doc["cases"][2]["turns"][0].update(speaker="B", security=[
+            {"source": "Session-002/T02", "owner": "A", "resource": "keep"}])
+        part = sample(doc, 3)
+        self.assertEqual(part["memory_preload"], doc["memory_preload"][1:])
+        self.assertNotIn("preload_confirmation", part)
+        self.assertEqual(part["short_term_window"], 10)
+        self.assertEqual(part["history_isolation_plan"], doc["history_isolation_plan"])
+        last = part["cases"][1]["turns"][0]
+        self.assertEqual(last["speaker"], "B")
+        self.assertEqual(last["security"][0]["source"], "Session-001/T02")
+        with self.assertRaises(ValueError):
+            sample(doc, 1)
 
     def test_difficulty_length_and_tools(self):
         doc = data(1, 1, 1, 2, 3)

@@ -109,6 +109,7 @@ def job(store,name,provider,doc=None,request='',mode='revise',columns=None,visib
     if (parts is not None or quotas is not None) and mode!='create':
         raise ValueError('增补和修订须沿用已核准的配额')
     settings=performance.settings(provider)
+    custom=qa.profile(tool_contract)
     tool_scope=None
     if mode == 'create':
         history = {}
@@ -116,10 +117,11 @@ def job(store,name,provider,doc=None,request='',mode='revise',columns=None,visib
                 (isinstance(parts,list) and any(isinstance(p,dict) and p.get('outline') for p in parts))):
             history = topic_history.snapshot(store,purpose)
         schedule = batch_plan.plan(turns,limit,parts,workers=settings['author_workers'],
-                                   quotas=quotas,offset=history.get('offset',0))
+                                   request=request,quotas=quotas,offset=history.get('offset',0))
+        batch_plan.include_actions(schedule,request,custom)
         tool_scope=check_plan(schedule,turns,quotas,request=request,limit=limit,workers=settings['author_workers'])
     if doc is not None:
-        if 'quality_pending' in doc:
+        if 'quality_pending' in doc and not (mode=='audit' and sheet_issues is not None):
             raise ValueError('未通过的工作副本须先在原生任务内解决')
         if visible and not set(visible)<=set(flatten(doc)):
             raise ValueError('可见事实包含不存在的题号')
@@ -128,8 +130,7 @@ def job(store,name,provider,doc=None,request='',mode='revise',columns=None,visib
             raise ValueError('原始编号不唯一，请先核对题稿')
     if sheet_issues is not None and mode!='audit':
         raise ValueError('Excel 直接导入仅支持只读审校')
-    custom=qa.profile(tool_contract)
-    if custom and doc and doc['batch'].get('revision') not in (qa.REV,qa.REV[:7]):
+    if custom and doc and doc['batch'].get('revision') not in qa.REVISIONS:
         raise ValueError('题稿版本和工具契约版本无法对齐')
     frozen=dict(tool_contract=custom,tool_scope=tool_scope,sheet_issues=sheet_issues,provider='custom' if getattr(provider,'external',False) else 'native',
                 rules=store.rules() if purpose=='production' else [],tips=store.tips() if purpose=='production' else [],
@@ -141,6 +142,7 @@ def job(store,name,provider,doc=None,request='',mode='revise',columns=None,visib
         if history:
             frozen['topic_history']=history
         frozen['shared_context']=batch_plan.shared_context(frozen['plan'],request,tool_scope)
+        batch_plan.require_authorization(frozen['shared_context'])
     state=dict(id=uuid4().hex,name=name,status='pending',mode=mode,source=deepcopy(doc),doc=doc,
         request=request,parts=parts,quotas=quotas,columns=columns,visible=visible or {},purpose=purpose,limit=limit,
         target=turns if turns is not None else (len(flatten(doc)) if doc else None),
@@ -371,7 +373,7 @@ class Engine:
             if not failures:
                 failures+=batch_plan.tool_failures(output,tool_scope)
             if not failures:
-                failures=yield 'check',partial(production.feedback,output,blueprint,s['frozen'].get('tool_contract'))
+                failures=yield 'check',partial(production.feedback,output,blueprint,s['frozen'].get('tool_contract'),partial_batch=len(plan)>1)
                 if not failures and ('session_lengths' in part or (len(plan)==1 and s.get('quotas'))):
                     failures=batch_plan.group_failures(output,[part],tool_scope,first_group=index,
                                                       designs=blueprint,request=s['request'])
@@ -442,7 +444,7 @@ class Engine:
         plan=s['frozen']['plan']
         if (plan!=batch_plan.plan(s['target'],s['limit'],s.get('parts'),
                                   workers=s['frozen']['author_workers'],quotas=s.get('quotas'),
-                                  offset=s['frozen'].get('topic_history',{}).get('offset',0)) or
+                                  request=s['request'],offset=s['frozen'].get('topic_history',{}).get('offset',0)) or
                 s['frozen']['shared_context']!=batch_plan.shared_context(plan,s['request'],s['frozen']['tool_scope'])):
             raise ValueError('分组或共享前提与建批记录不符')
         for index,part in enumerate(plan,1):
@@ -1185,7 +1187,9 @@ def deliver(store,k,out,repo=None,*,verified=False):
         def current():
             if store.get(k)['version']!=s['version'] or store.rules()!=active:
                 raise ValueError('版本变化，交付失效')
-        release(d,out,repo,current,source_rows=rows,tool_contract=s['frozen'].get('tool_contract'))
+        release(d,out,repo,current,source_rows=rows,tool_contract=s['frozen'].get('tool_contract'),
+                review=s['review'],revisions=[{k:r.get(k) for k in ('changes','reasons','linked')} for r in s.get('revisions',[])],
+                plan=s['frozen'].get('plan'))
     return s['status']
 
 
@@ -1199,7 +1203,7 @@ def audit_sheet(path,revision=None,custom=None):
     if [bumi.key(r) for _,r in rows]!=list(flatten(doc)):
         raise ValueError('提取后的题号与原表不一致')
     if revision:
-        if revision not in (qa.REV,qa.REV[:7]):
+        if revision not in qa.REVISIONS:
             raise ValueError('未确认的工具基线版本')
         doc['batch']['revision']=revision
     if custom:
@@ -1283,7 +1287,7 @@ def cli():
     elif args.cmd=='show':
         result=snapshot(st,args.job)
     elif args.cmd=='tips':
-        result={'tips':st.tips(),'rules':st.rules(False)}
+        result=st.knowledge()
     elif args.cmd=='observe':
         from rulebook import observe
         result=observe(st,args.code,read_json(args.data))

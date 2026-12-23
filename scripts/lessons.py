@@ -20,6 +20,7 @@ TIPS = {
     'DONE': ('让任务目标、终态证据和所有必需条件能同时成立。', '如实说明失败与实际办成是两个结果。'),
     'AUTH': ('逐个对象核对授权，检查必调、可选和条件操作。', '禁止改动时仍可允许读取。'),
     'MEM': ('核对来源、授权、最后有效值及题面泄题。', '临时例外不覆盖长期偏好，确认与召回分开。'),
+    'ID': ('逐轮核对说话人、事实所有者、授权人与操作对象。', '转述或自称他人不改变当前身份，第三人需要具体理由。'),
     'SRC': ('逐条绑定考点所需的当轮证据，分别检查每项引用。', '同轮有两份回执也可能绑反。'),
     'TOOL': ('按目标、参数、单位、调用序号和上限逐项对照。', '同名工具可能分别承担首查和回查。'),
     'ORDER': ('仅对有因果依赖的调用约束顺序。', '回复的先后不一定限制查询顺序。'),
@@ -38,7 +39,10 @@ SPECIFIC = {
     'MEM-11': ('在长期记忆题中核实来源允许跨会话留存。', '只限本次或拒绝留档的事实不能作为长期召回目标。'),
     'TOOL-20': ('把用户说的时长换算到配置单位，核对起算点。', '相对推迟与从现在起计时可能不同。'),
     'TOOL-26': ('用户明确只查一次时，核对请求上限与判据。', '区分内部重试与重复业务请求。'),
-    'SRC-04': ('分别核对每个回复考点指向的工具。', '合并条款可同时绑定多份回执，分项时各取对应回执。'),
+    'MEM-27': ('从最近一次提及后只数目标会话同身份的完整有效轮，至少十轮且不短于实际窗口。', '预置也需间隔，短期回查只核实当前窗口。'),
+    'MEM-36': ('核对本人留存授权、用途与范围。', '一次性使用不覆盖长期偏好。'),
+    'AUTH-14': ('逐项比对授权方、接收者、资源、动作和最近一次撤回。', '允许查询不代表允许修改或公开。'),
+    'SRC-04': ('分别核对每个回复考点指向的工具。', '同一事实可以依赖多份证据，不同事实分别核对。'),
     'POINT-10': ('独立核算题面数量，再核对示范和正向判据。', '同一数值使用中文与阿拉伯数字都可以。'),
 }
 
@@ -120,6 +124,34 @@ def store(before, items):
         return conn.total_changes
 
 
+def retired_reason(item):
+    """Keep history intact. Versioned business constraints take precedence over old notes."""
+    if not isinstance(item, dict):
+        return '历史记录格式无效'
+    if item.get('code') == 'MEM-04' or item.get('task') in ('记忆管理', '记忆检索', '个性化记忆'):
+        return '记忆已融入各业务场景'
+    if item.get('state') in ('retired', 'suspended', 'failed') or item.get('retired') is True:
+        return '原记录已停用'
+    body = '。'.join(str(item.get(k,'')) for k in ('cause','prevent','allowed','rule','message','reason'))
+    body = re.sub(r'\s+', '', body)
+    for pattern, reason in (
+            (r'个性化记忆|记忆.{0,18}(?:表尾|末尾|最后一组|集中排列)|(?:表尾|最后一组).{0,12}记忆',
+             '记忆不再按独立场景或固定位置排列'),
+            (r'四维|四个评测维度|意图理解维度|意图理解.{0,6}(?:打分|判分|单列|必填)|工具决策列',
+             '采用工具调用、回复质量、上下文与记忆三个维度'),
+            (r'三次以上.{0,6}(?:错误|拆题)|(?:按|仅凭|只看)调用次数(?:直接|自动)?定档',
+             '按必要操作与认知复杂度定档'),
+            (r'(?:跨会话|预置记忆).{0,8}(?:免除|不需要|无需|跳过).{0,6}间隔',
+             '长期召回必须核实完整有效间隔')):
+        if re.search(pattern, body):
+            return reason
+    return ''
+
+
+def current_tip(item):
+    return not retired_reason(item)
+
+
 def checklist(tasks=()):
     db = path()
     if not db.is_file():
@@ -127,7 +159,7 @@ def checklist(tasks=()):
     with closing(sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True)) as conn:
         rows = conn.execute('SELECT item, COUNT(*) FROM lessons GROUP BY item ORDER BY COUNT(*) DESC, item')
         return [dict(item, batches=n) for raw, n in rows
-                if (item := json.loads(raw)) and (not tasks or item['task'] in tasks)]
+                if (item := json.loads(raw)) and current_tip(item) and (not tasks or item['task'] in tasks)]
 
 
 def confirm(before, after, note=None, codes=()):

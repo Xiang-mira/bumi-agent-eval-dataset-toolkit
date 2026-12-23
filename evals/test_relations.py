@@ -11,6 +11,7 @@ from assurance import project_readings, suite, unique_path
 from design_checks import completion_checks
 from review_state import blockers, flatten
 from lessons import diagnose
+from identity_memory import memory_report
 
 
 def queried_only(source):
@@ -82,13 +83,12 @@ class Relations(unittest.TestCase):
         d=self.mutations[5][3]
         self.clean(d)
         index=flatten(d)
-        usual=index['Session-005/T01']
-        today=index['Session-005/T02']
-        self.assertIn('蓝盒子',usual['reply'])
-        self.assertEqual(today['sources'],['Session-005/T01'])
-        self.assertIn('今天先夹在书里',today['reply'])
-        self.assertIn('明天放回玄关的蓝盒子',today['reply'])
-        self.assertIn('长期默认',today['points']['context_memory'][1][1])
+        index['Session-002/T01']['memory']=[dict(kind='temporary',owner='A',fact='CARD',text='书包')]
+        self.clean(d)
+        trace=memory_report(d)['trace']
+        self.assertEqual([r['text'] for r in trace],['鞋柜顶上的藤篮','书包','鞋柜顶上的藤篮'])
+        self.assertEqual(trace[-1]['source'],'Session-001/T01')
+        self.assertEqual(trace[-1]['gap'],10)
 
     def test_exclusive_counts_only_for_same_read(self):
         c=deepcopy(self.mutations[6][4]['cases'][0])

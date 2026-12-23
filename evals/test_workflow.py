@@ -32,7 +32,7 @@ class Workflow(unittest.TestCase):
         self.doc = read_json(ROOT/'assets/example.json')
         self.rem = read_json(ROOT/'assets/reminder-draft.json')
         self.first = self.doc['cases'][0]['turns'][0]
-        self.last = self.doc['cases'][-1]['turns'][0]
+        self.last = self.doc['cases'][-1]['turns'][-1]
 
     def cli(self, *args):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -54,7 +54,6 @@ class Workflow(unittest.TestCase):
         self.first['difficulty'] = '高'
         self.assertIn('DIFF-03', codes(self.doc))
         self.first['difficulty'] = '中'
-        self.first['points'].pop('intent')
         self.first.pop('basis')
         self.assertIn('DIFF-02', codes(self.doc))
         self.first['points'].pop('tools')
@@ -69,11 +68,12 @@ class Workflow(unittest.TestCase):
 
     def test_memory(self):
         self.last['sources'] = ['Session-005/T02']
-        self.assertTrue({'MEM-05', 'REF-03'} <= codes(self.doc))
-        self.last['sources'] = ['Session-002/T01']
-        self.doc['batch']['memory'] = False
-        self.assertIn('MEM-06', codes(self.doc))
-        self.last['task'] = '日常交流'
+        self.assertTrue({'MEM-34', 'REF-03'} <= codes(self.doc))
+        self.last['sources'] = ['Session-005/T01']
+        memory = read_json(ROOT/'evals/memory-draft.json')
+        memory['batch']['memory'] = False
+        self.assertIn('MEM-06', codes(memory))
+        self.last.pop('context')
         self.assertIn('MEM-01', codes(self.doc))
 
     def test_bad_policy(self):
@@ -112,10 +112,13 @@ class Workflow(unittest.TestCase):
         d = self.doc
         cases, mapping = export_platform.project(d)
         self.assertEqual(len(mapping), 7)
-        self.assertEqual(cases[-1]['turns'][0]['checks'][0]['contextScope'], 'memory')
+        self.assertEqual(cases[-1]['turns'][1]['checks'][0]['contextScope'], 'session')
+        memory, _ = export_platform.project(read_json(ROOT/'evals/memory-draft.json'))
+        self.assertEqual(memory[-1]['turns'][-1]['checks'][0]['contextScope'], 'memory')
         for c in cases:
             for t in c['turns']:
-                self.assertFalse(set(t) & {'difficulty', 'basis', 'reply', 'review', 'sources', 'points'})
+                self.assertFalse(set(t) & {'difficulty', 'basis', 'reply', 'review', 'sources', 'points',
+                                            'memory', 'speaker', 'security'})
         self.assertEqual(export_platform.project(self.rem)[0], read_json(ROOT/'evals/reminder.json')['cases'])
 
     def test_xlsx_hidden_rows_and_literal_formula(self):
@@ -124,7 +127,8 @@ class Workflow(unittest.TestCase):
         workbook(file, make_grid(self.doc))
         wb = load_workbook(file)
         ws = wb.active
-        self.assertEqual(ws['F2'].data_type, 's')
+        self.assertEqual(ws['F2'].value, 'A')
+        self.assertEqual((ws['G2'].data_type, ws['G2'].value), ('s', '=1+1'))
         ws.row_dimensions[3].hidden = True
         ws['D3'] = ''
         ws.auto_filter.add_filter_column(1, ['行动与办事'])
@@ -156,6 +160,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(read_json(self.tmp/'only/report.json')['issue_counts'], {'SCOPE-02': 1})
 
     def test_protect(self):
+        self.doc['cases'][-1]['turns'][0]['sources'] = ['Session-002/T01']
         updated = deepcopy(self.doc)
         updated['cases'][1]['turns'][0]['text'] = '对话有改动。'
         found = []
@@ -202,8 +207,11 @@ class Workflow(unittest.TestCase):
         self.assertFalse(staged[0].exists())
 
     def test_whole_dependency_groups(self):
+        self.doc['cases'][-1]['turns'][0]['sources'] = ['Session-002/T01']
         c, _ = export_platform.project(self.doc)
         self.assertEqual([len(group) for group in export_platform.chunks(c, self.doc)], [1, 4])
+        memory = read_json(ROOT/'evals/memory-draft.json')
+        self.assertEqual([len(g) for g in export_platform.chunks(export_platform.project(memory)[0], memory)], [2])
 
         def probe(file, repo, revision):
             cases = read_json(file)['cases']
@@ -222,7 +230,7 @@ class Workflow(unittest.TestCase):
         book.save(folder/'dataset.xlsx')
         book.close()
         folder2 = self.tmp/'export'
-        repo = os.environ.get('BUMI_PLATFORM_REPO', Path.home()/'.codex/bumi-platform-51139b7')
+        repo = os.environ.get('BUMI_PLATFORM_REPO', Path.home()/'.codex'/('bumi-platform-'+REV[:7]))
         self.assertEqual(self.cli('export', folder/'dataset.xlsx', '--spec',
                          folder/'draft.json', '--out', folder2, '--repo', repo), 0)
         full = folder2/'正式交付'

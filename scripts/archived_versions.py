@@ -81,7 +81,7 @@ def runtime_digest(root):
     hashes = {k:hashlib.sha256((root/k).read_bytes().replace(b'\r\n', b'\n')).hexdigest()
               for k in resources}
     # Older snapshots predate the local preset. Hash the workbook as binary.
-    for preset in ('assets/gold-500.xlsx', 'assets/gold-tool-paths.json'):
+    for preset in ('assets/gold-500.xlsx', 'assets/gold-tool-paths.json', 'assets/bumi2-actions.json', 'assets/preload-example.json'):
         if (root/preset).is_file():
             content = (root/preset).read_bytes()
             if preset.endswith('.json'):

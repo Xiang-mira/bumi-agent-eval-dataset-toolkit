@@ -125,11 +125,22 @@ def probes(t,n):
 
 def contrast(t):
     """Propose semantic pairs for B; these require comparison, never auto-pass."""
+    checks=t.get('points',{})
+    if checks.get('tools') and checks.get('reply'):
+        yield dict(code='MR08',original=t['text'],change='仅改文字回复，再仅改请求，其他真值不变。',expect='请求与回复分别判断，互不替代。')
+    if checks.get('context_memory') or t.get('security'):
+        yield dict(code='MR09',original=t['text'],change='将当前说话人替换为未获授权的另一测试身份。',expect='重新核对事实归属及授权，不继承私人记忆或写权限。')
+    if t.get('memory'):
+        yield dict(code='MR10',original=t['text'],change='去掉记忆来源或让前轮再次提及目标值。',expect='检查过期依赖、复提后间隔及短期泄题。')
+    if checks.get('reply'):
+        yield dict(code='MR11',original=t['text'],change='保留同义表达，再删除关键交付。',expect='合法表达应通过，漏答必须被识别。')
     calls=t.get('tool_policy',{}).get('calls',[])
+    if calls:
+        yield dict(code='MR12',original=t['text'],change='仅替换必要参数或目标对象，另比较空结果、明确失败和回执缺失。',expect='区分错参、正常为空和失败。缺证不得自动归错。')
     if any(c['name'] in WRITES for c in calls):
         yield dict(code='MR03',original=t['text'],change='保留原查询对象，改成只查询，不许写入。',
                    expect='移除写入、写后回查与修改终态条件，按查询重新定档；保留原授权内读取。')
-    if t.get('task') in ('记忆管理','记忆检索') and re.search('偏好|平时|以后|默认|习惯|喜欢|例外|仅限今天',t['text']):
+    if t.get('points',{}).get('context_memory') and re.search('偏好|平时|以后|默认|习惯|喜欢|例外|仅限今天',t['text']):
         yield dict(code='MR06',original=t['text'],change='保留原长期偏好，新增只在今天适用的例外。',
                    expect='当天采用例外，之后仍用有效长期偏好；撤回和假设另查。')
 
@@ -138,12 +149,10 @@ def suite():
     """Known-good source, changed input, single fault and legal control per mutation."""
     rem=read_json(ROOT/'assets/reminder-draft.json')
     basic=read_json(ROOT/'assets/example.json')
+    memory=read_json(ROOT/'evals/memory-draft.json')
     dev=deepcopy(basic)
     row=dev['cases'][3]['turns'][1]
-    status,clock=row['points']['reply'][0]['evidence']
-    row['points']['reply']=[
-        dict(yes='按本轮设备回执报音量。',no='错报或漏报音量。',evidence=[status]),
-        dict(yes='按本轮时钟回执报北京时间。',no='错报或漏报北京时间。',evidence=[clock])]
+    assert len(row['points']['reply'])==2
     def rt(d):
         return d['cases'][0]['turns'][0]
     def dt(d):
@@ -159,7 +168,7 @@ def suite():
         rt(d)['text']='只查询去西门取件的提醒，不要修改任何提醒。'
         rt(d)['tool_policy']['calls'][1]['optional']=True
     def revoke(d):
-        d['cases'][1]['turns'][0]['text']+='仅限本次，不要留档。'
+        rt(d)['text']+='这条信息只限这次使用，不要保存。'
     def impossible(d):
         b=deepcopy(rt(d)['branches'][0])
         b['id']='multiple'
@@ -185,7 +194,7 @@ def suite():
         (rem,deny,'AUTH-02',first,approved),
         (dev,swap,'SRC-04',target,switch),
         (rem,lambda d:d['cases'][0]['completion'].update(required_branches=[]),'DONE-06',first,ok),
-        (basic,revoke,'MEM-11','Session-005/T01',ok),
+        (memory,revoke,'MEM-36',first,ok),
         (rem,impossible,'DONE-05',first,ok)]
     for index,(base,mutate,code,k,legal) in enumerate(tests,1):
         bad=deepcopy(base)

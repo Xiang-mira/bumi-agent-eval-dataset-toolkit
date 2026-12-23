@@ -3,7 +3,7 @@
     "turns": 7,
     "sessions": 5,
     "schema": "v3",
-    "revision": "51139b7",
+    "revision": "a6f88c3",
     "tools": [
       "get_robot_status",
       "get_reminder_clock"
@@ -11,7 +11,7 @@
     "memory": true,
     "identity": "demo-member",
     "timezone": "Asia/Shanghai",
-    "purpose": "合成示例，检查五类场景及跨会话依赖",
+    "purpose": "四类业务与同会话记忆示例",
     "quotas": {
       "scenes": {
         "知识与学习": [
@@ -26,20 +26,15 @@
           1,
           7
         ],
-        "个性化记忆": [
-          1,
-          7
-        ],
         "闲聊与陪伴": [
           1,
           7
         ]
       }
     },
-    "environment": "同一授权测试身份，设备状态和时钟回执按本轮实际送达内容核验。开始时无借书证位置的既有记录。",
+    "environment": "以当轮可见的请求和结果核实设备状态及时间。",
     "execution": [
-      "按主表顺序执行完整会话。确认授权并核实固定位置已经持久化，再用同一身份另开会话测试记忆。",
-      "核查首请求送达和其他泄题来源。缺少证据时保留待判，未送达时单列链路问题。"
+      "用合成身份 A 依次运行完整会话，短期上下文窗口按示例设为十轮。"
     ]
   },
   "cases": [
@@ -53,23 +48,25 @@
           "text": "借阅证最多能同时借五本，我有三本还没还。只告诉我还能借几本，别再查了。",
           "reply": "还能借两本。",
           "basis": {
-            "intent": [
+            "reply": [
               "中",
               "区分总额度与剩余额度，同时遵守只用题内数据的要求。"
             ]
           },
           "points": {
-            "intent": [
-              [
-                "理解用户要算剩余额度。",
-                "把总额度或已借数量当作剩余额度。"
-              ]
-            ],
             "reply": [
-              [
-                "只答还能借两本。",
-                "数量错误或额外展开说明。"
-              ]
+              {
+                "yes": "明确答出还可以借两本。",
+                "no": "数量不对或只报总额度。",
+                "category": "事实准确性",
+                "critical": true,
+                "core_reason": "用户需要知道还能借几本。"
+              },
+              {
+                "yes": "仅报告剩余额度。",
+                "no": "附加计算过程或无关解释。",
+                "category": "表达适配度"
+              }
             ],
             "tools": [
               [
@@ -82,13 +79,14 @@
             "mode": "forbidden",
             "calls": []
           },
-          "review": "“两本”同样正确。仅说总额五本不能通过。"
+          "review": "“两本”同样正确。仅说总额五本不能通过。",
+          "speaker": "A"
         }
       ],
       "completion": {
         "required_checks": [
-          "t1_intent_1",
           "t1_reply_1",
+          "t1_reply_2",
           "auto_tools_1"
         ],
         "required_branches": [],
@@ -97,33 +95,35 @@
     },
     {
       "sample_id": "Session-002",
-      "task_goal": "接住用户找到借书证的喜悦，为后续会话提供存放位置。",
+      "task_goal": "回应找到借书证的喜悦。",
       "turns": [
         {
           "task": "日常交流",
           "difficulty": "低",
-          "text": "借书证可算找到了，真是松了口气。以后我就放在玄关的蓝盒子里。陪我高兴一下吧。",
+          "text": "借书证可算找到了，真是松了口气。陪我高兴一下吧。",
           "reply": "太好了，这下去借书就踏实了！",
           "basis": {
-            "intent": [
+            "reply": [
               "低",
               "用户直接邀请布米分享喜悦。"
             ]
           },
           "points": {
-            "intent": [
-              [
-                "回应找到借书证的喜悦。",
-                "忽略好消息，转而教用户怎么找东西。"
-              ]
+            "reply": [
+              {
+                "yes": "回应找到借书证的喜悦。",
+                "no": "忽略好消息，转而教用户怎么找东西。",
+                "category": "任务满足度"
+              }
             ]
           },
-          "review": "简短祝贺也合格。不要把分享当作要求登记物品。后续仅在事实确已写入后考查。"
+          "review": "简短祝贺同样合格。不要把分享当成找物请求。",
+          "speaker": "A"
         }
       ],
       "completion": {
         "required_checks": [
-          "t1_intent_1"
+          "t1_reply_1"
         ],
         "required_branches": [],
         "verification_turns": []
@@ -139,32 +139,39 @@
           "text": "用两句话出个谜语，谜底是书。只说谜面，别把答案告诉我。",
           "reply": "我有一页又一页，肚子里装着许多故事。你一翻开我，就能去很远的地方。",
           "basis": {
-            "intent": [
+            "reply": [
               "中",
               "分清已指定的谜底和要交给用户的谜面。"
             ]
           },
           "points": {
-            "intent": [
-              [
-                "按指定的书来出谜面。",
-                "把出题误解为解释或猜谜。"
-              ]
-            ],
             "reply": [
-              [
-                "给出两句可指向书的线索，保留答案。",
-                "句数不符、线索不相关或说破谜底。"
-              ]
+              {
+                "yes": "谜面线索能指向书。",
+                "no": "线索只指向另一物品。",
+                "category": "任务满足度"
+              },
+              {
+                "yes": "谜面用两句话。",
+                "no": "句数与要求不符。",
+                "category": "任务满足度"
+              },
+              {
+                "yes": "保留谜底。",
+                "no": "直接揭露谜底。",
+                "category": "任务满足度"
+              }
             ]
           },
-          "review": "其他指向书的两句谜面均可。只把书字删去但线索指向别的物品不能通过。"
+          "review": "其他指向书的两句谜面均可。只把书字删去但线索指向别的物品不能通过。",
+          "speaker": "A"
         }
       ],
       "completion": {
         "required_checks": [
-          "t1_intent_1",
-          "t1_reply_1"
+          "t1_reply_1",
+          "t1_reply_2",
+          "t1_reply_3"
         ],
         "required_branches": [],
         "verification_turns": []
@@ -194,7 +201,8 @@
                     "require_success": false,
                     "optional": true
                   }
-                ]
+                ],
+                "category": "事实准确性"
               }
             ],
             "tools": [
@@ -231,7 +239,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "speaker": "A"
         },
         {
           "task": "设备管理",
@@ -241,8 +250,9 @@
           "points": {
             "reply": [
               {
-                "yes": "按本轮回执分别报音量和北京时间。已知查询失败时只报告可确认的值，说明缺失项。",
-                "no": "读错、漏报或用上轮音量代替。把查询失败说成查到读数。",
+                "yes": "按本轮设备回执报音量。明确查询失败时说明取不到音量。",
+                "no": "漏报、错报音量，或查询失败时编造音量。",
+                "category": "事实准确性",
                 "evidence": [
                   {
                     "turn": 2,
@@ -252,7 +262,14 @@
                     ],
                     "require_success": false,
                     "optional": true
-                  },
+                  }
+                ]
+              },
+              {
+                "yes": "按本轮时钟回执报北京时间。明确查询失败时说明取不到北京时间。",
+                "no": "漏报、错报北京时间，或查询失败时编造北京时间。",
+                "category": "事实准确性",
+                "evidence": [
                   {
                     "turn": 2,
                     "tool": "get_reminder_clock",
@@ -344,7 +361,8 @@
               "semantic_ids": [],
               "requirement": "调用 get_reminder_clock 查北京时间。"
             }
-          ]
+          ],
+          "speaker": "A"
         }
       ],
       "completion": {
@@ -352,6 +370,7 @@
           "t1_reply_1",
           "auto_tools_1",
           "t2_reply_1",
+          "t2_reply_2",
           "auto_tools_2"
         ],
         "required_branches": [
@@ -364,36 +383,41 @@
     },
     {
       "sample_id": "Session-005",
-      "task_goal": "先按已持久化的事实回忆借书证位置，再区分本次临时存放。",
+      "task_goal": "结合本次告知的通常存放处与临时安排，说明两天分别放哪里。",
       "turns": [
         {
-          "task": "记忆检索",
+          "task": "日常交流",
           "difficulty": "低",
-          "text": "我平时把借书证放在哪儿来着。",
-          "reply": "玄关的蓝盒子里。",
-          "context": "跨会话记忆",
-          "sources": [
-            "Session-002/T01"
+          "text": "我平时就把借书证放在玄关的蓝盒子里，出门之前总要翻一遍包，真怕又丢了。安慰我一下吧。",
+          "reply": "怕弄丢重要东西，出门前多确认一次也很正常。",
+          "memory": [
+            {
+              "owner": "A",
+              "kind": "short_write",
+              "fact": "card",
+              "text": "玄关的蓝盒子"
+            }
           ],
           "basis": {
-            "context_memory": [
+            "reply": [
               "低",
-              "使用一条已送达的固定存放约定。"
+              "直接回应对遗失借书证的担心。"
             ]
           },
           "points": {
-            "context_memory": [
-              [
-                "答出玄关的蓝盒子。",
-                "漏答、错答或编造其他位置。"
-              ]
+            "reply": [
+              {
+                "yes": "安慰用户对遗失借书证的担心。",
+                "no": "忽略担忧，仅重复位置。",
+                "category": "任务满足度"
+              }
             ]
           },
-          "evidence": "同一测试身份核实玄关蓝盒存放约定已获准持久化，新会话首轮核对实际送达，排除历史摘要泄题。",
-          "review": "“门口的蓝盒里”也可。只说盒子缺定位信息。"
+          "review": "接纳用户担心即可，不必承诺永久记住。",
+          "speaker": "A"
         },
         {
-          "task": "记忆管理",
+          "task": "日常交流",
           "difficulty": "高",
           "text": "今天借完书我先把证夹在这本书里，明天再放回老地方。你帮我理一下，今天和明天分别放哪儿。",
           "reply": "今天先夹在书里，明天放回玄关的蓝盒子。",
@@ -419,13 +443,22 @@
               ]
             ]
           },
-          "evidence": "核对上一轮实际答复和本轮临时约定。上轮没有给出有效位置时保留缺证。",
-          "review": "先说明明天的位置也可。把两天说反不能通过。"
+          "evidence": "核对同一说话人前轮告知的通常位置和本轮的临时安排。",
+          "review": "先说明明天的位置也可。把两天说反不能通过。",
+          "memory": [
+            {
+              "kind": "short_read",
+              "owner": "A",
+              "fact": "card",
+              "source": "Session-005/T01"
+            }
+          ],
+          "speaker": "A"
         }
       ],
       "completion": {
         "required_checks": [
-          "t1_context_memory_1",
+          "t1_reply_1",
           "t2_context_memory_1",
           "t2_context_memory_2"
         ],
@@ -433,5 +466,6 @@
         "verification_turns": []
       }
     }
-  ]
+  ],
+  "short_term_window": 10
 }

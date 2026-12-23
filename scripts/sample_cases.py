@@ -27,7 +27,7 @@ def _rewrite(case, visit):
             return {k: walk(v, 'dialogue' if k in {'text','reply'} and isinstance(v,str) else
                                     k in {"task_goal", "expected_behavior", "text", "reply",
                                      "basis", "yes", "no", "requirement", "review",
-                                     "evidence", "sources", "points"} or (prose and k in DIM))
+                                     "evidence", "sources", "points", "source", "last_mention", "special_rules"} or (prose and k in DIM))
                     if k not in {"arguments", "rules", "predicate", "preconditions", "result"}
                     else deepcopy(v) for k, v in value.items()}
         if isinstance(value, list):
@@ -342,4 +342,11 @@ def sample(doc, turns):
     for case in selected:
         result['cases'].append(mapped_case(case, mapping, row))
         row += len(case['turns'])
+    for field in ('short_term_window','history_isolation_plan','speaker_c_reason'):
+        if field in doc:
+            result[field]=deepcopy(doc[field])
+    wanted={m.get('fact') for case in result['cases'] for t in case['turns'] for m in t.get('memory',[])}
+    if doc.get('memory_preload'):
+        result['memory_preload']=[deepcopy(x) for x in doc['memory_preload'] if x['id'] in wanted]
+    result['batch'].pop('coverage_targets',None)
     return result

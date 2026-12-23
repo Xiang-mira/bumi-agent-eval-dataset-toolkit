@@ -167,7 +167,7 @@ class RebuildTests(unittest.TestCase):
 
     def test_dependencies_exclude_unrelated_interleaved_sessions(self):
         target = 'Session-005/T02'
-        expected = ['Session-002/T01', 'Session-005/T01', target]
+        expected = ['Session-005/T01', target]
 
         class Memory(Conflict):
             def call(self, role, prompt, data):
@@ -188,7 +188,7 @@ class RebuildTests(unittest.TestCase):
                 return raw, receipt
 
         provider = Memory()
-        s = job(self.store, '跨会话', provider, request='知识、陪伴、互动、设备和个性化记忆', mode='create',
+        s = job(self.store, '跨会话', provider, request='知识、陪伴、互动、设备与同一会话记忆。batch.short_term_window=10', mode='create',
                 purpose='development', turns=7, parts=[dict(turns=7)], limit=2, report_first=True)
         before = Engine(self.store, provider).run(s['id'])
         self.assertIn(target, before['eligible'], before['issues'])

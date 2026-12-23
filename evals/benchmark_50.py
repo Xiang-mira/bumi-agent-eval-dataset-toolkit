@@ -23,7 +23,7 @@ from fast_checks import profile_job
 from review_state import digest, flatten
 
 VOLUMES = [5, 5, 10, 8, 10, 6, 6]
-QUOTAS = {s:10 for s in set(PARENT.values())}
+QUOTAS = read_json(Path(__file__).resolve().parents[1]/'docs/quotas-50.json')['scenes']
 NAME = 'single-8'
 
 
@@ -71,7 +71,7 @@ def measure(store, key, out):
         except (ValueError, KeyError, TypeError, BadZipFile, OSError) as error:
             failure = '报告校验失败。'+str(error)[:180]
     first = [r['first_text_s'] for r in requests if r.get('first_text_s') is not None]
-    checks = {'首审覆盖50轮': full, '报告可读取': valid, '五类场景各10轮': scenes==QUOTAS,
+    checks = {'首审覆盖50轮': full, '报告可读取': valid, '符合四场景50轮分配': scenes==QUOTAS,
               '共享并发上限8路': stats['limit']==8 and 0<stats['peak']<=8,
               '首审交付不超过600秒': bool(stats.get('within_10m')),
               '未自动修订': not any(r['role']=='repair' for r in requests)}
@@ -105,7 +105,7 @@ def run(spec, cfg, out, execute=False, *, probe=None, resume=False):
             or [g['turns'] for g in spec['parts']]!=VOLUMES
             or spec.get('quotas',{}).get('scenes')!=QUOTAS
             or set(spec)-{'mode','turns','parts','limit','request','quotas','tool_contract'}):
-        raise ValueError('需要五类场景各 10 轮、七组、50 轮的新建计划')
+        raise ValueError('需要四场景按 docs/quotas-50.json 分配、七组、50 轮的新建计划')
     dual.check_plan(spec['parts'], 50, spec['quotas'], request=spec['request'], limit=10, workers=8)
     provider = launch.Native(cfg['author'], cfg['reviewer'], cfg['timeout'])
     fixed = dict(spec=digest(spec), author=provider.author, reviewer=provider.reviewer,

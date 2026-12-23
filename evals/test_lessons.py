@@ -108,6 +108,37 @@ class FeedbackLoop(unittest.TestCase):
         self.assertEqual(result['new'], 1)
         self.assertEqual(lessons.checklist()[0]['cause'], note['cause'])
 
+    def test_retired_tips_and_rule_versions_never_return_to_production(self):
+        from quality_store import Store, dump
+        from rulebook import CATALOG
+        project = Store(self.dir, 'versioned-rules')
+        valid = dict(code='BR-08', task='提醒管理', prevent='检查唯一性。', allowed='不改时允许读取。')
+        stale = [dict(valid, prevent=text) for text in (
+            '记忆题必须放在表尾。', '预置记忆可跳过间隔。', '只看调用次数定档。', '意图理解单列。')]
+        stale.extend([dict(valid, task='记忆检索'), dict(valid, code='MEM-04')])
+        lessons.store(self.good, [*stale, valid])
+        self.assertEqual(lessons.checklist(), [dict(valid, batches=1)])
+        previous = dict(spec=dict(CATALOG['BR-08'], expected=[False]*4))
+        with project.connect() as db:
+            project._reference(db, 'batch', [*stale, valid], 'corrected', 1)
+            db.execute('INSERT INTO rules VALUES(?,?,?,?)', ('BR-08', 1, 'active', dump(previous)))
+            self.assertEqual(project._propose(db, stale), [])
+        summary = project.knowledge()
+        self.assertEqual(summary['tips'], [dict(valid,batches=1)])
+        self.assertEqual(len(summary['retired']), len(stale)+1)
+        self.assertFalse(project.rules())
+        self.assertEqual(project.rules(False)[0]['state'], 'retired')
+        self.assertEqual(project.all_versions()[0]['state'], 'active')
+        self.assertEqual(set(summary['layers']), {'业务规则', '历史经验', '例外条件', '候选规则', '正式规则'})
+        self.assertEqual(summary['layers']['例外条件'][0]['allowed'], valid['allowed'])
+        with project.connect() as db:
+            project._propose(db, [valid])
+        candidate, = project.knowledge()['layers']['候选规则']
+        self.assertEqual(candidate['version'], 2)
+        self.assertFalse(project.rules())
+        with self.assertRaisesRegex(ValueError,'退役'):
+            project.rule_save(candidate,'rollback','尝试退至第一版。',2)
+
     def test_quality_checks_generalize(self):
         for text in ['改成从现在起四十五分钟后', '调整为 45 分钟后']:
             row = deepcopy(self.good)
@@ -120,12 +151,14 @@ class FeedbackLoop(unittest.TestCase):
         self.assertIn('AUTH-02', {i['code'] for i in lessons.diagnose(self.bad)})
         doc = read_json(ROOT/'assets/example.json')
         doc['cases'][0]['turns'][0]['reply'] = '还有九十九本。'
-        doc['cases'][1]['turns'][0]['text'] += '这件事到这次聊天为止，以后不准留档。'
+        mem = read_json(ROOT/'evals/memory-draft.json')
+        mem['cases'][0]['turns'][0]['text'] += '这件事到这次聊天为止，以后不准留档。'
+        self.assertIn('MEM-36', {i['code'] for i in lessons.diagnose(mem)})
         t = doc['cases'][3]['turns'][1]
-        status, clock = t['points']['reply'][0]['evidence']
-        t['points']['reply'] = [dict(yes='汇报音量。', no='漏报音量。', evidence=[clock]),
-                                dict(yes='汇报北京时间。', no='漏报时间。', evidence=[status])]
-        self.assertTrue({'POINT-10', 'MEM-11', 'SRC-04'} <= {i['code'] for i in lessons.diagnose(doc)})
+        status, clock = [v['evidence'][0] for v in t['points']['reply']]
+        t['points']['reply'][0]['evidence'] = [clock]
+        t['points']['reply'][1]['evidence'] = [status]
+        self.assertTrue({'POINT-10', 'SRC-04'} <= {i['code'] for i in lessons.diagnose(doc)})
         t['points']['reply'][0]['evidence'] = [status]
         t['points']['reply'][1]['evidence'] = [clock]
         self.assertNotIn('SRC-04', {i['code'] for i in lessons.diagnose(doc)})

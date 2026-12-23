@@ -22,10 +22,10 @@ class LanguageProofs(unittest.TestCase):
     def test_optional_read_is_not_a_required_read_or_an_optional_write(self):
         from author_structure import standard_checks
         turn=dict(tool_policy=dict(mode='optional',calls=[dict(name='get_reminders',arguments={})]),
-                  points=dict(intent=[['只需澄清对象','擅自决定选择']],tools=[['允许查询','擅自写入']]))
+                  points=dict(reply=[['询问需要澄清的对象','擅自决定选择']],tools=[['允许查询','擅自写入']]))
         case=dict(turns=[turn])
         self.assertIsNone(standard_checks(case))
-        self.assertEqual(standard_checks(case,v3=True),['t1_intent_1','auto_tools_1'])
+        self.assertEqual(standard_checks(case,v3=True),['t1_reply_1','auto_tools_1'])
         turn['tool_policy']['calls'][0]['name']='create_reminder'
         self.assertIsNone(standard_checks(case,v3=True))
         turn['tool_policy']['calls'][0]=dict(name='get_reminders',arguments={},condition={'branch':'x'})
@@ -76,7 +76,7 @@ class LanguageProofs(unittest.TestCase):
     def test_local_slot_hints_reset_and_freeze_scene_counts(self):
         from coverage_plan import planning_aid
         aid=planning_aid(dict(session_lengths=[2,3],quotas=dict(scenes={'玩乐与互动':4}),
-                              coverage=dict(intent_min={'玩乐与互动':3})))
+                              coverage=dict(memory_min={'玩乐与互动':3})))
         self.assertEqual([r['allowed_continues'] for r in aid['layout']],[[],[1],[],[1],[1,2]])
         self.assertEqual([r['turn'] for r in aid['layout']],[1,2,1,2,3])
         self.assertIn('至少3轮',aid['decisions'][0])

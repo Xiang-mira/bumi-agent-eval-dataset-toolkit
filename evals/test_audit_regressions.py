@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from test_dual import ROOT, Engine, Fixture, Store, Unavailable, deliver, job, read_json, snapshot
 from batch_plan import merge
-from dataset_io import make_grid, workbook
+from dataset_io import make_grid, workbook, public_row
 from fast_checks import check_plan
 from sample_cases import sample
 from review_queue import download
@@ -97,7 +97,7 @@ class AuditRegressions(unittest.TestCase):
         deliver(self.st,key,dest)
         file=dest/'dataset.xlsx'
         rows,origin=read_grid_with_origin(file)
-        self.assertEqual(rows,make_grid(self.doc))
+        self.assertEqual([(n,public_row(r)) for n,r in rows],[(n,public_row(r)) for n,r in make_grid(self.doc)])
         self.assertEqual(origin,'pending')
         local=Work()
         local.load({'renamed.xlsx':file.read_bytes()})
@@ -155,11 +155,11 @@ class AuditRegressions(unittest.TestCase):
         finally:
             book.close()
 
-    def test_regular_workbook_remains_editable(self):
+    def test_regular_workbook_with_draft_remains_editable(self):
         file=self.folder/'regular.xlsx'
         workbook(file,make_grid(self.doc))
         local=Work()
-        local.load({'regular.xlsx':file.read_bytes()})
+        local.load({'regular.xlsx':file.read_bytes(),'draft.json':(ROOT/'assets/reminder-draft.json').read_bytes()})
         self.assertTrue(local.snapshot()['canEdit'])
         self.assertIsNone(read_grid_with_origin(file)[1])
 
@@ -169,7 +169,7 @@ class AuditRegressions(unittest.TestCase):
         workbook(out,[(5,row)])
         book=load_workbook(out)
         try:
-            self.assertEqual(book.active.auto_filter.ref,'A1:P5')
+            self.assertEqual(book.active.auto_filter.ref,'A1:L5')
         finally:
             book.close()
 

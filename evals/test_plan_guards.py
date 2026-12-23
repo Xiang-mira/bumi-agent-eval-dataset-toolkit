@@ -52,7 +52,7 @@ class PlanGuards(unittest.TestCase):
         p = Fixture()
         with TemporaryDirectory() as work:
             store = Store(work, 'plan')
-            for parts in [[dict(turns=1,quotas={'context':{'同一会话':1}})],
+            for parts in [[dict(turns=1,quotas={'context':{'跨会话记忆':1}})],
                           [dict(turns=1,tools=['adjust_volume'])]]:
                 with self.assertRaises(ValueError):
                     job(store,'preflight',p,mode='create',turns=1,parts=parts,
@@ -102,26 +102,23 @@ class PlanGuards(unittest.TestCase):
 
     def test_memory_source_capacity_and_order(self):
         for quotas in [{'tasks': {'记忆检索': 2}}, {'scenes': {'个性化记忆': 2}},
-                       {'dimensions': {'上下文与记忆': 2}}, {'context': {'同一会话': 2}},
+                       {'dimensions': {'意图理解': 2}}, {'dimensions': {'工具决策': 2}},
                        {'context': {'同一会话': 1, '跨会话记忆': 1}},
                        {'context': {'同一会话': 1}, 'scenes': {'个性化记忆': 0}}]:
             with self.subTest(quotas=quotas), self.assertRaises(ValueError):
                 check_plan(None, 2, quotas)
         with self.assertRaises(ValueError):
             check_plan([{'turns': 5}, {'turns': 10,'quotas':{'scenes':{'个性化记忆':10}}}],15,None)
+        check_plan([{'turns': 1}],1,{'context':{'同一会话':1}})
+        mixed = {'turns':6,'quotas':{'scenes':{'行动与办事':1,'知识与学习':5}}}
+        business = {'turns':2,'quotas':{'scenes':{'行动与办事':2}}}
+        check_plan([mixed,business],8,{'context':{'同一会话':8}})
+        check_plan([business,mixed,mixed],14,{'context':{'同一会话':10}})
         with self.assertRaises(ValueError):
-            check_plan([{'turns': 1}],1,{'context':{'同一会话':1}})
-        mixed = {'turns': 6, 'quotas': {'scenes': {'行动与办事': 1, '个性化记忆': 5}}}
-        business = {'turns': 2, 'quotas': {'scenes': {'行动与办事': 2}}}
+            check_plan(None,2,{'context':{'跨会话记忆':1}})
         with self.assertRaises(ValueError):
-            check_plan([mixed,business], 8, None)
-        check_plan([business,mixed,mixed], 14, {'context': {'同一会话': 10}})
-        check_plan(None, 2, {'context': {'跨会话记忆': 1}})
-        with self.assertRaises(ValueError):
-            check_plan(None, 6, {'scenes': {'个性化记忆': 5}}, limit=5)
-        with self.assertRaises(ValueError):
-            check_plan([mixed,{'turns': 2, 'quotas': {'context': {'同一会话': 0}}}], 8, None)
-        check_plan([{'turns': 2, 'quotas': {'context': {'跨会话记忆': 1}}}, mixed], 8, None)
+            check_plan([mixed,{'turns':2,'quotas':{'context':{'同一会话':0}}}],8,{'context':{'同一会话':7}})
+        check_plan([{'turns':12,'quotas':{'context':{'跨会话记忆':1}}},mixed],18,None)
 
 
 class RemapGuards(unittest.TestCase):
@@ -134,7 +131,7 @@ class RemapGuards(unittest.TestCase):
                  tool_policy={'calls':[{'arguments':{'text':'Session-001/T01'}}]},
                  points={'reply':[['对照 Session-001/T01 和 S002 T01','误用 S001/T01'],
                                   {'yes':'Session-001/T01','no':'Session-002/T01'}],
-                         'intent':[['核对 S001 T01','漏掉 S002/T01']],
+                         'context_memory':[['核对 S001 T01','漏掉 S002/T01']],
                          'tools':[['Session-001/T01','Session-002/T01']]})
 
     def test_arrays_and_objects_are_remapped_once(self):
@@ -145,7 +142,7 @@ class RemapGuards(unittest.TestCase):
         self.assertEqual(record['points']['reply'][0], ['对照 Session-002/T01 和 S003 T01','误用 S002/T01'])
         self.assertEqual(record['points']['reply'][1], {'yes':'Session-002/T01','no':'Session-003/T01'})
         self.assertEqual(record['points']['tools'][0], ['Session-002/T01','Session-003/T01'])
-        self.assertEqual(record['points']['intent'][0], ['核对 S002 T01','漏掉 S003/T01'])
+        self.assertEqual(record['points']['context_memory'][0], ['核对 S002 T01','漏掉 S003/T01'])
         self.assertEqual(record['text'], '请看 Session-002/T01，货号 Session-001。')
         self.assertEqual(record['reply'], '看 S003 T01。')
         self.assertEqual(record['tool_policy']['calls'][0]['arguments']['text'],'Session-001/T01')

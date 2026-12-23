@@ -128,7 +128,7 @@ def _excel(raw, sheet, archives):
                 options = [tab for tab in book.worksheets if tab.title == sheet]
             else:
                 options = [tab for tab in book.worksheets
-                           if clean(tab.cell(1, 1).value).replace(' ', '') == '用例ID']
+                           if clean(tab.cell(1, 1).value).replace(' ', '') in ('用例ID','会话编号')]
             if len(options) != 1:
                 raise ValueError('请指定唯一的题库分页，可选分页有 ' + '、'.join(book.sheetnames))
             tab = options[0]
@@ -176,7 +176,13 @@ def _extract(rows):
     # 复用命令行的提取器。它会重排轮次并清空评分模板，因此先确认无信息损失。
     issues = []
     structure(rows, issues)
+    retired = {num for num, row in rows if getattr(row, 'source_format','')=='legacy'
+               and getattr(row,'source_cells',None) and labels(row.source_cells[9])==['意图理解']}
     for issue in issues:
+        # In historical intent-only rows the sole retired dimension is preserved
+        # in the migration archive. Never invent replacement evidence for it.
+        if issue['row'] in retired and issue['code'] in ('DIM-01','POINT-01'):
+            continue
         if issue['level'] == 'error' and issue['code'].startswith(
                 ('ID-', 'DIM-', 'POINT-', 'ROW-00', 'SCN-01')):
             loc = f"第 {issue['row']} 行" if issue['row'] else ''
@@ -210,6 +216,11 @@ def load_inputs(files: dict[str, bytes], sheet=None, *, capture=None) -> dict:
             if path.suffix in ('.md', '.txt') or 'history' in path.parts[:-1]:
                 extras.append(str(path))
                 continue
+            # The localized delivery folder mirrors the canonical files. It is
+            # covered by the package manifest, not another independent upload.
+            if '交付' in path.parts[:-1]:
+                extras.append(str(path))
+                continue
             if path.suffix in ('.xlsx', '.xlsm'):
                 kind = 'sheet'
                 value, sheet_origin = _excel(raw, sheet, archives)
@@ -231,7 +242,10 @@ def load_inputs(files: dict[str, bytes], sheet=None, *, capture=None) -> dict:
             if kind=='sheet' and kind in parts:
                 other=paths[kind]
                 if other.parent==path.parent and {path.name,other.name}=={'dataset.xlsx','dataset.json'}:
-                    if parts[kind]!=value:
+                    def cells(grid):
+                        return [(i,r,getattr(r,'speaker','A'),getattr(r,'special_rules',''),
+                                 getattr(r,'source_cells',None)) for i,r in grid]
+                    if cells(parts[kind])!=cells(value):
                         raise ValueError('dataset.xlsx 与 dataset.json 内容不一致，请核实原始版本')
                     notes.append('已逐格核对同目录 Excel 和 JSON 主表，两份内容相同。')
                     continue
@@ -288,13 +302,15 @@ def load_inputs(files: dict[str, bytes], sheet=None, *, capture=None) -> dict:
     else:
         raise ValueError('未找到可检查的主表、建集稿、平台文件或报告')
     if doc is not None and (sheet_origin or _initial_rows(report, rows)):
-        doc.setdefault('quality_pending', {'kind': sheet_origin or 'initial_report'})
+        marker = doc.setdefault('quality_pending', {'kind': sheet_origin or 'initial_report'})
+        if isinstance(marker,dict) and marker.get('kind')=='migration':
+            marker['kind'] = sheet_origin or 'initial_report'
     if report is not None:
         notes.append('导入的报告仅供回看，不代表本次检查结果。')
     return dict(kind=kind, doc=doc, rows=rows, report=report, platform=platform, notes=notes)
 
 
-def _merge_points(turn, items, num):
+def _merge_points(turn, items, num, *, public=False):
     """按维度和圈号同步正负文本，保留每条的条件、证据、稳定 ID 等。"""
     points = turn.get('points', {})
     if {d for d, group in points.items() if group} != set(items):
@@ -306,7 +322,9 @@ def _merge_points(turn, items, num):
             raise ValueError(f'第 {num} 行判据数量变化，无法按原条款编号关联规则')
         previous = [point(entry).copy() for entry in group]
         for i, pair in enumerate(pairs_in_grid):
-            for j, side in enumerate(('yes', 'no')):
+            if isinstance(pair,dict):
+                pair = (pair['yes'],pair.get('no',''))
+            for j, side in enumerate(('yes',) if public else ('yes', 'no')):
                 if clean(previous[i].get(side)) == pair[j]:
                     continue
                 if any(k != i and clean(old.get(side)) == pair[j] for k, old in enumerate(previous)):
@@ -328,7 +346,7 @@ def reconcile_grid(doc, rows) -> dict:
         raise ValueError('主表与建集稿轮数不同，请先核对会话与轮次编号')
     for (num, row), (_, before) in zip(rows, expected):
         if len(row) != 16 or not all(isinstance(v, str) for v in row):
-            raise ValueError(f'第 {num} 行需要 16 列主表文本')
+            raise ValueError(f'第 {num} 行缺少主表字段或包含非文本值')
         if (row[0], row[4]) != (before[0], before[4]):
             raise ValueError(f'第 {num} 行的会话或轮次编号、顺序与建集稿不符')
         if row[11:] != before[11:]:
@@ -340,8 +358,20 @@ def reconcile_grid(doc, rows) -> dict:
     protected = set(doc.get('batch', {}).get('protect', []))
     for (num, row), (_, before), (_, _, turn), (_, _, new) in zip(
             rows, expected, iter_turns(result), iter_turns(incoming), strict=True):
-        changed = _merge_points(turn, new['points'], num)
-        for col, field in ((2, 'task'), (3, 'difficulty'), (5, 'text'), (6, 'reply'), (10, 'context')):
+        public = getattr(row, 'source_format', None) in ('current','gold')
+        changed = _merge_points(turn, new['points'], num, public=public)
+        columns = ((2, 'task'), (3, 'difficulty'), (5, 'text'), (6, 'reply'))
+        if not public:
+            columns += ((10, 'context'),)
+        if public:
+            for name, default in (('speaker','A'), ('special_rules','')):
+                if name=='speaker' and row.source_format=='gold':
+                    continue
+                value = getattr(row,name,default)
+                if value != getattr(before,name,default):
+                    changed = True
+                    turn[name] = value
+        for col, field in columns:
             if row[col] != before[col]:
                 changed = True
                 if field in new:

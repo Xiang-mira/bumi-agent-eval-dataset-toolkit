@@ -281,23 +281,23 @@ class BatchInspection(unittest.TestCase):
                 buf = BytesIO()
                 book.save(buf)
                 local.load({'test.xlsx':buf.getvalue()})
-                return local.snapshot()['canEdit']
+                return local.snapshot()['doc']['quality_pending']['kind']
             book.properties.identifier = None
-            self.assertFalse(restore())  # 旧版首审工作簿
+            self.assertEqual(restore(), 'initial_report')  # 旧版首审工作簿
             book.active.title = '普通原题'
-            self.assertTrue(restore())   # 受保护的普通工作簿
+            self.assertEqual(restore(), 'migration')   # 受保护的普通工作簿
             book.active.title = '首审原稿'
             book.active.protection.sheet = False
-            self.assertTrue(restore())   # 同名普通分页
+            self.assertEqual(restore(), 'migration')   # 同名普通分页
             book.properties.identifier = 'bumi-initial-report-v1'
             book.active.title = '已改名'
-            self.assertFalse(restore())
+            self.assertEqual(restore(), 'initial_report')
         finally:
             book.close()
         unrelated = json.loads(report)
         unrelated['rows'][0]['text'] = '另一批数据'
         local.load({'表.json':grid,'附录.json':json.dumps(unrelated).encode()})
-        self.assertTrue(local.snapshot()['canEdit'])
+        self.assertEqual(local.snapshot()['doc']['quality_pending']['kind'], 'migration')
 
     def test_return_and_lesson_guard_preserves_origin_restrictions(self):
         sealed = dict(self.doc,quality_pending={'status':'reviewed'})

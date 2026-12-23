@@ -90,7 +90,7 @@ class StructureTests(unittest.TestCase):
         doc, case, turn = device()
         case['completion'] = dict(required_checks='standard',required_branches=['clock_known'])
         out, _ = canonical_draft(doc)
-        self.assertEqual(out['cases'][0]['completion'],dict(required_checks=['t1_reply_1','auto_tools_1'],
+        self.assertEqual(out['cases'][0]['completion'],dict(required_checks=['t1_reply_1','t1_reply_2','auto_tools_1'],
                          required_branches=['clock_known'],verification_turns=[]))
         case['completion'] = 'standard'
         self.assertNotIsInstance(canonical_draft(doc)[0]['cases'][0]['completion'], dict)

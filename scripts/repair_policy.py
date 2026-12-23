@@ -122,7 +122,9 @@ def context(doc,key,turns,case,facts=None):
     sid,number=key.rsplit('/T',1)
     earlier={f'{sid}/T{i:02}':row['text'] for i,row in enumerate(case['turns'][:int(number)-1],1)}
     earlier.update({ref:turns[ref]['text'] for ref in turn.get('sources',[]) if ref in turns and ref!=key})
-    return dict(preceding=earlier,goal=case.get('task_goal'),facts=(facts or {}).get(key,[]),
+    return dict(preceding=earlier,preceding_speakers={ref:turns[ref].get('speaker','A') for ref in earlier},
+                preceding_security={ref:turns[ref]['security'] for ref in earlier if turns[ref].get('security')},
+                speaker=turn.get('speaker','A'),goal=case.get('task_goal'),facts=(facts or {}).get(key,[]),
                 tools=doc['batch'].get('tools',[]),memory=doc['batch'].get('memory') is True,
                 local_id=key,preconditions=case.get('preconditions'))
 
@@ -138,20 +140,20 @@ def suggestions(t,issues):
         basis=deepcopy(t.get('basis',{}))
         if isinstance(basis,dict):
             for field,value in basis.items():
-                if (field in ('intent','context_memory','reply') and t['points'].get(field) and
+                if (field in ('tools','context_memory','reply') and t['points'].get(field) and
                     isinstance(value,list) and len(value)==2 and value[0] not in LEVELS and reason_valid(value[1])):
                     value[0]=t['difficulty']
                     proposed['basis']=basis
     if {'DIFF-01','DIFF-03'} & codes:
         tiers=set()
-        for key in ('intent','context_memory','reply'):
+        for key in ('tools','context_memory','reply'):
             if t.get('primary') not in (None,key):continue
             value=t.get('basis',{}).get(key)
             if (t['points'].get(key) and isinstance(value,list) and len(value)==2 and
                     value[0] in LEVELS and reason_valid(value[1])):
                 tiers.add(value[0])
         slots=normal(t)
-        if isinstance(slots,list) and len(slots) in (1,2,3) and t['points'].get('tools') and t.get('primary') in (None,'tools'):
+        if not t.get('complexity') and not t.get('basis',{}).get('tools') and isinstance(slots,list) and len(slots) in (1,2,3) and t['points'].get('tools') and t.get('primary') in (None,'tools'):
             tiers.add(LEVELS[len(slots)-1])
         if len(tiers)==1:
             proposed['difficulty']=tiers.pop()
@@ -194,7 +196,7 @@ def bounded_change(old,new,risks):
             and all(r.get('decision','repair')=='repair' for r in risks)
             and all(old.get(k)==v for k,v in new.items() if k!='review')
             and not old.get('tool_policy',{}).get('calls')):
-        active=[f for f in ('intent','context_memory') if old['points'].get(f)]
+        active=[f for f in ('context_memory','reply') if old['points'].get(f)]
         basis=old.get('basis',{})
         if active and all(isinstance(basis.get(f),list) and len(basis[f])==2
                           and basis[f][0]==minimal['difficulty'] and reason_valid(basis[f][1]) for f in active):

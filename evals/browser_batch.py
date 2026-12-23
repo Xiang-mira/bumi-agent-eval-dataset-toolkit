@@ -69,6 +69,12 @@ def test_batch(out=None, repo=None, channel='msedge'):
                 assert 'BR-08' in page.locator('.qaCall').first.inner_text()
                 assert '条件分支' in page.locator('.qaProposal').inner_text()
                 capture(page, name)
+                page.locator('#nav [data-id="insights"]').click()
+                page.locator('[data-inspect="dictionary"]').click()
+                assert page.locator('#inspectionBody .insCard').count() == 4
+                page.locator('[data-inspect="atomic"]').click()
+                assert page.locator('#inspectionBody table td').count() > 0
+                page.locator('#nav [data-id="issues"]').click()
                 page.locator('[data-qa="single"]').click()
                 page.locator('#modal .qaProposal').wait_for()
                 assert page.locator('#modal').evaluate('(d) => d.scrollWidth <= d.clientWidth + 1')

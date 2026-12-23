@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from test_dual import ROOT, Fixture, Store, Engine, job, digest, read_json
-from dataset_io import HEAD, main_table, make_grid, read_grid, iter_turns, workbook
+from dataset_io import PUBLIC_HEAD, public_row, main_table, make_grid, read_grid, iter_turns, workbook
 from inspector_io import load_inputs
 from production import feedback, extra_checks
 from tool_contracts import CATALOG, DATA, validate, runtime
@@ -204,12 +204,27 @@ class Production(unittest.TestCase):
         self.assertIn(('前台','入口'),_ordered_pairs('临时先前台、再入口。'))
         self.assertFalse(_ordered_pairs('先入口，再前台，最后到仓库。'))
 
+    def test_publication_requires_reply_category_and_complete_batch(self):
+        point=self.t['points']['reply'][0]
+        category=point.pop('category')
+        self.assertIn('POINT-15',str(feedback(self.doc,self.plan,publishing=True)))
+        point['category']=category
+        point['critical']=True
+        point.pop('core_reason',None)
+        self.assertIn('POINT-16',str(feedback(self.doc,self.plan,publishing=True)))
+        point.pop('critical')
+        self.doc.update(memory_preload=[dict(id='tea',owner='A',text='花茶')])
+        self.doc['batch']['coverage_targets']=dict(features=['home.窗帘'])
+        for code in ('MEM-44','COVER-03'):
+            self.assertNotIn(code,str(feedback(self.doc,self.plan,partial_batch=True)))
+            self.assertIn(code,str(feedback(self.doc,self.plan,publishing=True)))
+
     def test_projection(self):
         grid=make_grid(self.doc)
         path=main_table(self.path,grid)
-        self.assertEqual(read_grid(path),grid)
-        self.assertEqual(read_json(path),[HEAD,grid[0][1]])
-        self.assertEqual(len(HEAD),16)
+        self.assertEqual([public_row(r) for _,r in read_grid(path)],[public_row(r) for _,r in grid])
+        self.assertEqual(read_json(path),[PUBLIC_HEAD,public_row(grid[0][1])])
+        self.assertEqual(len(PUBLIC_HEAD),12)
         xlsx=self.path/'dataset.xlsx'
         workbook(xlsx,grid)
         files={p.name:p.read_bytes() for p in [path,xlsx]}

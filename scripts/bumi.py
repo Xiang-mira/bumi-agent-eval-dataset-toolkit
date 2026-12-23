@@ -1,10 +1,11 @@
 """本地建集、审校、抽测和正式导出命令。所有输出都写入新的目录。"""
 import argparse
+import os
 from collections import Counter
 from pathlib import Path
 import sys
 from dataset_io import (read_json, save, sha, make_grid, workbook, read_grid, read_grid_with_origin, labels, key,
-                        DIM, HEAD, iter_turns, PARENT, CTX, SCENES, TOOLS, LEVELS, point)
+                        DIM, HEAD, PUBLIC_HEAD, public_row, iter_turns, PARENT, CTX, SCENES, TOOLS, LEVELS, point)
 from check_structure import structure, parse_groups, finding, REF
 from check_dependencies import dependencies, policy, normal
 from export_platform import release
@@ -16,14 +17,30 @@ def extract(rows):
     """只提取原表已表达的内容。不把自然语言猜成可执行参数或完成条件。"""
     cases = []
     for num, r in rows:
+        if getattr(r,'source_format','')=='legacy' and (r[15] or any(x not in ('','N/A') for x in r[11:15])):
+            raise ValueError(f'第 {num} 行含运行记录，先分离保留原始证据')
         if not cases or cases[-1]['sample_id'] != r[0]:
             cases.append({'sample_id': r[0], 'turns': []})
+        if getattr(r,'source_format','draft') in ('gold','current') or (getattr(r,'source_cells',None) and
+                ('意图理解' in r.source_cells[9] or r[1]=='个性化记忆')):
+            cells=public_row(r)
+            parts=parse_groups(r[7]) if r[7] else {}
+            t=dict(task=r[2],difficulty=r[3],text=r[5],reply=r[6],speaker=cells[5],
+                   special_rules=cells[11],points={d:[dict(yes=y,no='') for y in parts[label]]
+                    for d,label in DIM.items() if label in parts})
+            if r.source_format=='legacy' and r[8]:
+                negative=parse_groups(r[8])
+                for d,items in t['points'].items():
+                    for pt,no in zip(items,negative.get(DIM[d],[])):
+                        pt['no']=no
+            cases[-1]['turns'].append(t)
+            continue
         p, q = parse_groups(r[7]), parse_groups(r[8])
         if list(p) != list(q) or any(len(p[k]) != len(q[k]) for k in p):
             raise ValueError(f'第 {num} 行正负条款不配对，先修订副本')
         if r[15] or any(x not in ('', 'N/A') for x in r[11:15]) or PARENT.get(r[2]) != r[1]:
             raise ValueError(f'第 {num} 行含运行记录或场景冲突，先分离保留原始证据')
-        t = dict(task=r[2], difficulty=r[3], text=r[5], reply=r[6], points={})
+        t = dict(task=r[2], difficulty=r[3], text=r[5], reply=r[6], points={},speaker=getattr(r,'speaker','A'),special_rules=getattr(r,'special_rules','N/A'))
         for d, label in DIM.items():
             if label in p:
                 t['points'][d] = [list(pair) for pair in zip(p[label], q[label])]
@@ -33,7 +50,12 @@ def extract(rows):
         if refs:
             t['sources'] = refs
         cases[-1]['turns'].append(t)
-    return dict(batch=dict(turns=len(rows), sessions=len(cases)), cases=cases)
+    result=dict(batch=dict(turns=len(rows), sessions=len(cases)), cases=cases)
+    if any(getattr(r,'source_format','') in ('current','gold') or
+           (getattr(r,'source_cells',None) and ('意图理解' in r.source_cells[9] or r[1]=='个性化记忆')) for _,r in rows):
+        result['quality_pending']={'kind':'migration','reason':'先核对历史场景、说话人、原意图、负向判据及运行条件',
+                'source_rows':[{'row':n,'format':r.source_format,'values':r.source_cells} for n,r in rows]}
+    return result
 
 
 def compare_rows(got, expected, issues):
@@ -43,6 +65,13 @@ def compare_rows(got, expected, issues):
     for i, r in got:
         other = expected.get(key(r))
         if other is not None:
+            if getattr(r,'source_format','draft') in ('current','gold'):
+                for k,(a,b) in enumerate(zip(public_row(r),public_row(other))):
+                    if a!=b:
+                        finding(issues,'SYNC-02','主表与配套规则不一致','核对 '+PUBLIC_HEAD[k]+' 并重建','error',i,r,PUBLIC_HEAD[k],a)
+                continue
+            if getattr(r,'speaker','A')!=getattr(other,'speaker','A') or getattr(r,'special_rules','N/A')!=getattr(other,'special_rules','N/A'):
+                finding(issues,'SYNC-02','说话人或特殊规则与底稿不一致','重新核对身份及规则','error',i,r,'说话人')
             for k, (a, b) in enumerate(zip(r, other)):
                 if a != b and not (k == 9 and sorted(labels(a)) == sorted(labels(b))):
                     finding(issues, 'SYNC-02', '主表与配套规则不一致', '核对 ' +
@@ -52,7 +81,7 @@ def compare_rows(got, expected, issues):
 def _hidden(turn):
     """Retain non-cell properties even when the human-facing criteria are identical."""
     fields = {k: v for k, v in turn.items() if k not in
-              ('task', 'difficulty', 'text', 'reply', 'points', 'context', 'review')}
+              ('task', 'difficulty', 'text', 'reply', 'points', 'context', 'review','speaker','special_rules')}
     fields['points'] = {dim: [{k: v for k, v in point(p).items() if k not in ('yes', 'no')}
                               for p in items] for dim, items in turn['points'].items()}
     return fields
@@ -93,6 +122,11 @@ def changes_from(base, doc, issues, mode, protect, columns):
             continue
         if field in ('protect', 'quotas', 'sessions', 'turns') or columns or mode == 'append' or protected:
             fail('批次配置超出修订范围 ' + field)
+    for field in ('short_term_window','speaker_c_reason','memory_preload','history_isolation_plan','preload_confirmation'):
+        if base.get(field)!=doc.get(field):
+            changes.append(dict(key='batch',fields=[field],before=base.get(field),after=doc.get(field)))
+            if protected or columns or mode=='append':
+                fail('保护范围禁止更改环境或预置记忆 '+field)
     for field in ('renumber', 'origin_map'):
         if base.get(field) != doc.get(field):
             fail('不得在修题时改写来源映射 ' + field)
@@ -101,6 +135,10 @@ def changes_from(base, doc, issues, mode, protect, columns):
         if x == y and digest(a.get(k)) == digest(b.get(k)):
             continue
         fields = [chr(65 + i) for i in range(16) if not x or not y or x[i] != y[i]]
+        if x and y:
+            for attr in ('speaker','special_rules'):
+                if getattr(x,attr)!=getattr(y,attr):
+                    fields.append(attr)
         sid = k.split('/')[0]
         if x and y and columns:
             if digest(_hidden(a[k])) != digest(_hidden(b[k])):
@@ -159,6 +197,8 @@ def check_targets(doc, rows, issues):
 
 
 def check(doc, rows, issues):
+    # A compact sheet omits negative criteria and provenance. Check the actual
+    # cells first, then validate the full source, never infer hidden criteria.
     structure(rows, issues, doc is not None)
     if doc is None:
         finding(issues, 'SCOPE-01', '仅核对主表可见信息，未验证定档理由、调用分支、来源与平台映射', '需要导出时补充配套建集稿', 'info')
@@ -166,7 +206,16 @@ def check(doc, rows, issues):
         return
     expected = make_grid(doc)
     compare_rows(rows, expected, issues)
+    if rows is not expected and any(getattr(r,'source_format','draft') in ('current','gold') for _,r in rows):
+        full=[]
+        structure(expected,full,True)
+        issues.extend(x for x in full if x not in issues)
     dependencies(doc, expected, issues)
+    from identity_memory import validate
+    validate(doc,issues)
+    from dataset_insights import validate_design,check_targets as feature_targets
+    validate_design(doc,issues)
+    feature_targets(doc,issues)
     try:
         check_targets(doc, expected, issues)
     except (TypeError, KeyError, IndexError, ValueError) as exc:
@@ -190,13 +239,14 @@ def parser():
         if action == 'build':
             p.add_argument('--mode', choices=('new', 'append', 'revise'), default='new')
             p.add_argument('--base', type=Path)
-            p.add_argument('--columns', help='原题允许修改的列，如 FGHI')
+            p.add_argument('--columns', help='沿用旧16列的修订权限代码，F 为用户指令，G 为参考回答，身份和特殊规则受保护')
             p.add_argument('--protect', nargs='+', help='需保留的会话或轮次')
             p.add_argument('--template', type=Path)
+            p.add_argument('--format',choices=('current','gold','legacy'),default='current')
         if action == 'sample':
             p.add_argument('--turns', required=True, type=int)
         if action == 'export':
-            p.add_argument('--repo', type=Path, default=Path.home() / '.codex' / 'bumi-platform-51139b7')
+            p.add_argument('--repo', type=Path, default=Path(os.environ.get('BUMI_PLATFORM_REPO') or Path.home() / '.codex' / 'bumi-platform-a6f88c3'))
     return app
 
 
@@ -284,16 +334,16 @@ def run(args):
             extra_checks(doc,custom,issues)
         unchanged()
         if action == 'extract':
-            if any(x['level'] == 'error' and x['code'].startswith(('ID-', 'POINT-', 'DIM-', 'ROW-00')) for x in issues):
+            if any(x['level']=='error' and (x['code'].startswith(('ID-','ROW-00')) or x['code'] in ('POINT-01','POINT-02','DIM-01')) for x in issues):
                 finding(issues, 'MAP-04', '现有表格不能无损提取', '修正结构后再提取')
             else:
                 extracted = extract(rows)
                 if origin:
-                    extracted['quality_pending'] = {'kind': origin}
+                    extracted.setdefault('quality_pending',{})['kind']=origin
                 save(out / 'draft.json', extracted)
         if action in ('build', 'sample') and not any(i['code'] == 'PROTECT-01' for i in issues):
             save(out / 'draft.json', doc)
-            workbook(out / 'dataset.xlsx', rows, template=getattr(args, 'template', None),
+            workbook(out / 'dataset.xlsx', rows, template=getattr(args, 'template', None),fmt=getattr(args,'format','current'),
                      pending=(doc['quality_pending'] or {}) if 'quality_pending' in doc else None)
             from dataset_io import main_table
             main_table(out,rows)

@@ -111,7 +111,7 @@ def checks_by_key(state):
             exact = history[key].get('exact') is True
             allowed = replay=='all' or (replay=='latest' and history[key].get('latest') is True)
             checks['history_exact' if exact and not allowed else 'history'] = history[key]
-        if turn.get('task')=='记忆检索' or (outlines[key] and outlines[key]['link']=='memory'):
+        if turn.get('points',{}).get('context_memory') or (outlines[key] and outlines[key]['link']=='memory'):
             checks['memory']=dict(sources=turn.get('sources',[]))
         if 'chain' in plans[key]:
             checks['chain']=dict(witness=plans[key]['chain'])

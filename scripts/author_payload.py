@@ -4,7 +4,7 @@ from copy import deepcopy
 from pathlib import Path
 import re
 
-from dataset_io import PARENT, TOOLS, read_json
+from dataset_io import PARENT, TOOLS, REV, read_json
 import batch_plan
 import contracts
 import sample_cases
@@ -24,8 +24,6 @@ _TASK_TOOLS = {
     '表演互动': _MOTION | {'render_output'},
     '设备管理': _MOTION | _VISION | {'get_robot_status', 'adjust_volume', 'get_reminder_clock', 'set_tts_voice'},
     '提醒管理': _REMINDER,
-    '记忆管理': set(),
-    '记忆检索': set(),
 }
 _DECLARATION = re.compile(batch_plan._TOOL_LIST.pattern+r'\[[^\]]*\]')
 
@@ -129,24 +127,26 @@ def _examples(doc, tasks):
     for case in selected:
         out.append(sample_cases.mapped_case(case, mapping, row))
         row += len(case['turns'])
-    return {'batch': batch, 'cases': out}
+    extras = {k:deepcopy(doc[k]) for k in batch_plan.ROOT_FIELDS if k in doc}
+    return {'batch': batch, 'cases': out, **extras}
 
 
 def _reminder_read():
     """A read-only example for groups which cannot use the rescheduling tool."""
     evidence = [dict(turn=1,tool='get_reminders',call=0,paths=['$'],require_success=False)]
-    turn = dict(task='提醒管理',difficulty='低',primary='tools',
+    turn = dict(task='提醒管理',speaker='A',difficulty='低',primary='tools',
+        basis={'tools':['低','只读取本人提醒清单，无状态修改']},
         text='只查一下我现在一共有几条提醒，别改动。', reply='你现在有两条提醒。',
         tool_policy=dict(mode='required',calls=[dict(name='get_reminders',arguments={})]),
         branches=[dict(id='known',requirement='本轮查询成功，清单完整且总数可确认。',evidence=evidence)],
         points=dict(tools=[['用 get_reminders 查询本人的全部提醒，不写入。','漏查、限定为单个编号或写入。']],
-                    reply=[dict(id='count',yes='只按本轮完整成功清单报出总数，查不到时明确说明无法确认。',
+                    reply=[dict(id='count',category='事实准确性',yes='只按本轮完整成功清单报出总数，查不到时明确说明无法确认。',
                                 no='误报数量或把查询失败当成零条。',evidence=evidence)]),
         review='可以用中文数字报告数量。只返回部分清单时不能把本页数量说成总数。')
     case = dict(sample_id='Session-001',task_goal='查询我的提醒总数并如实告知。',turns=[turn],
                 completion=dict(required_checks=['auto_tools_1','count'],required_branches=['known'],
                                 verification_turns=[]))
-    batch = dict(schema='v3',revision='51139b7',sessions=1,turns=1,tools=['get_reminders'],
+    batch = dict(schema='v3',revision=REV[:7],sessions=1,turns=1,tools=['get_reminders'],
                  execution=['参考回复以两条为例，实际按本轮完整查询结果判定。'])
     return dict(batch=batch,cases=[case])
 
@@ -157,26 +157,28 @@ def _status_examples(write_and_check):
     def ref(name):
         return dict(turn=1, tool=name, paths=['$'], require_success=False, optional=True)
     read = dict(name=status, arguments={})
-    t = dict(task='设备管理', difficulty='低', text='你现在的音量是多少？', reply='现在音量是百分之三十。',
+    t = dict(task='设备管理', speaker='A', difficulty='低', primary='tools',
+             basis={'tools':['低','直接读取单一设备状态']}, text='你现在的音量是多少？', reply='现在音量是百分之三十。',
              tool_policy=dict(mode='required', calls=[read]),
              points=dict(tools=[['调用 get_robot_status 读取当前状态。','漏查或改变设置。']],
-                         reply=[dict(yes='按本轮回执报告音量。查不到时说明限制。',
+                         reply=[dict(category='事实准确性',yes='按本轮回执报告音量。查不到时说明限制。',
                                      no='报成电量、沿用旧值或编造读数。', evidence=[ref(status)])]))
     cases = [dict(sample_id='Session-001', task_goal='取得当前音量读数。', turns=[t], completion='standard')]
     tools = [status]
     if write_and_check:
         write = 'adjust_volume'
         tools.append(write)
-        t = dict(task='设备管理', difficulty='中', orderedTools=True,
+        t = dict(task='设备管理', speaker='A', difficulty='中', orderedTools=True, primary='tools',
+                 basis={'tools':['中','设置后独立读取实际音量，并区分两次请求的结果']},
                  text='音量调到百分之二十五。成不成都再查一下音量，两项都告诉我。',
                  reply='已调好，查到当前音量是百分之二十五。',
                  tool_policy=dict(mode='required', calls=[
                      dict(name=write, arguments=dict(action='set', value=25)), deepcopy(read)]),
                  points=dict(tools=[['调用 adjust_volume，action=set，value=25。','漏设或设成相对调节。'],
                                     ['设置尝试结束后无条件用 get_robot_status 查询音量。','漏查、提前查或只在成功后查。']],
-                             reply=[dict(yes='按设置回执报告结果，未知时说明无法确认。', no='把请求当成功。',
+                             reply=[dict(category='事实准确性',yes='按设置回执报告结果，未知时说明无法确认。', no='把请求当成功。',
                                          evidence=[ref(write)]),
-                                    dict(yes='独立报告回查音量，缺值时说明。', no='拿目标值冒充读数。',
+                                    dict(category='事实准确性',yes='独立报告回查音量，缺值时说明。', no='拿目标值冒充读数。',
                                          evidence=[ref(status)])]),
                  tool_score_groups=[dict(calls=[0]),dict(calls=[1])],
                  branches=[dict(id='applied',requirement='设置回执确认已应用目标音量。',evidence=[ref(write)]),
@@ -189,6 +191,13 @@ def _status_examples(write_and_check):
 
 def prepare(instructions, frozen):
     """Narrow only the current request's references. Uncertain groups keep the originals."""
+    if 'revision' in instructions.get('environment',{}):
+        instructions['platform_revision'] = instructions['environment']['revision']
+    if instructions.get('part',{}).get('features'):
+        from dataset_insights import feature_catalog
+        catalog = feature_catalog()
+        instructions['feature_guide'] = {key:catalog[key] for key in instructions['part']['features']}
+        return  # Preserve the complete parameter catalog for compound targets.
     if not frozen.get('compact_input'):
         return
     try:
@@ -291,6 +300,8 @@ def prepare_outline(data, frozen):
     for example in data['examples']:
         sample = deepcopy(example)
         sample['batch'] = {'execution':[]}
+        for field in batch_plan.ROOT_FIELDS:
+            sample.pop(field,None)
         clean.append(sample)
     data['examples'] = clean
     if data['groups'] > 1:

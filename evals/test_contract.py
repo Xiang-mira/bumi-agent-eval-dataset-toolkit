@@ -9,9 +9,10 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from verify_export import MAX_BYTES, REVISION, verify_file  # noqa: E402
+from verify_export import MAX_BYTES, REVISION, LEGACY, PINS, _snapshot, verify_file  # noqa: E402
 
-REPO = Path(os.environ.get("BUMI_PLATFORM_REPO", Path.home()/".codex"/"bumi-platform-51139b7"))
+REPO = Path(os.environ.get("BUMI_PLATFORM_REPO", Path.home()/".codex"/("bumi-platform-"+REVISION[:7])))
+OLD_REPO = Path(os.environ.get("BUMI_LEGACY_PLATFORM_REPO", Path.home()/".codex"/("bumi-platform-"+LEGACY[:7])))
 
 
 def fixture(n=1, checks=1, branches=0):
@@ -19,8 +20,8 @@ def fixture(n=1, checks=1, branches=0):
     for i in range(n):
         turns.append({
             "text": "布米，帮我核对一下银行提醒的时间。",
-            "checks": [{"id": f"ck_{i}_{j}", "dimension": "intent",
-                        "requirement": "辨明用户想核对时间，不修改记录。", "critical": False}
+            "checks": [{"id": f"ck_{i}_{j}", "dimension": "reply",
+                        "requirement": "按可核实的提醒记录说明时间。", "critical": False}
                        for j in range(checks)],
             "tool_policy": {"mode": "not_applicable", "calls": []},
             "branches": [{"id": f"b_{i}_{j}", "requirement": "用户已明确时间。"}
@@ -62,6 +63,29 @@ class Contract(unittest.TestCase):
         doc["cases"][0]["preconditions"] = {"unknown": 1}
         with self.assertRaisesRegex(ValueError, "memoryContains"):
             self.check(doc)
+
+    def test_new_snapshot_is_pinned_before_parsing(self):
+        d = self.check(fixture())
+        self.assertEqual((d['revision'], d['point_scoring']), (REVISION, 'binary'))
+        self.assertEqual((d['validator_files'], d['validator_sha256']), PINS[REVISION])
+        extract = Path(self.work.name) / 'extract'
+        _snapshot(REPO, REVISION[:7], extract)
+        validator = extract / 'src' / 'datasetImport.js'
+        validator.write_bytes(validator.read_bytes() + b'\n// unexpected changes\n')
+        with self.assertRaisesRegex(ValueError, '固定摘要'):
+            verify_file(self.file, extract, REVISION)
+        validator.unlink()
+        with self.assertRaisesRegex(ValueError, '不完整'):
+            verify_file(self.file, extract, REVISION)
+
+    @unittest.skipUnless(OLD_REPO.is_dir(), '另设 BUMI_LEGACY_PLATFORM_REPO 可同时核验旧版')
+    def test_explicit_old_checkout(self):
+        self.file.write_text(json.dumps(fixture()), encoding='utf-8')
+        receipt = verify_file(self.file, OLD_REPO, LEGACY[:7])
+        self.assertEqual(receipt['revision'], LEGACY)
+        self.assertNotIn('point_scoring', receipt)
+        with self.assertRaisesRegex(ValueError, '平台源码版本不符|平台归档不完整|固定摘要'):
+            verify_file(self.file, OLD_REPO, REVISION)
 
     def test_turn_limit(self):
         self.check(fixture(32))

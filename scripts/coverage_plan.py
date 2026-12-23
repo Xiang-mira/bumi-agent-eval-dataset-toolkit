@@ -2,9 +2,8 @@
 from collections import Counter
 import ability_mix
 import session_plan
-from dataset_io import CTX, DIM, SCENES, PARENT
+from dataset_io import CTX, DIM, SCENES, PARENT, TOOLS
 
-MEMORY = PARENT['记忆检索']
 ACTION = PARENT['设备管理']
 
 
@@ -52,18 +51,24 @@ def validate_parts(parts):
             raise ValueError(f'第{i}组 session_lengths 须为按会话顺序的正整数列表，合计等于本组轮数')
         if 'quality' in p and (p['quality']!='integrated' or not sizes):
             raise ValueError(f'第{i}组 quality 仅支持 integrated 且须指定 session_lengths')
+        if ('features' in p and (not isinstance(p['features'],list)
+                or any(not isinstance(k,str) or not k.strip() for k in p['features'])
+                or len(set(p['features']))!=len(p['features']))):
+            raise ValueError('功能提示须为不重复的标识数组')
+        if 'challenge_hint' in p and (type(p['challenge_hint']) is not int or not 0<=p['challenge_hint']<=p['turns']):
+            raise ValueError('高难建议须为组内轮数范围内的整数')
         session_plan.validate(p)
         ability_mix.validate(p)
         if 'coverage' not in p:
             continue
         cov = p['coverage']
-        if not sizes or not isinstance(cov,dict) or set(cov)!={'intent_min','multi_min'}:
-            raise ValueError(f'第{i}组 coverage 需有 session_lengths、意图分场景下限和多维轮数下限')
-        intent, multi = cov['intent_min'],cov['multi_min']
-        if (not isinstance(intent,dict) or set(intent)-set(SCENES) or MEMORY in intent or
-                any(type(v) is not int or v<0 for v in intent.values()) or
-                sum(intent.values())>p['turns'] or type(multi) is not int or not 0<=multi<=p['turns']):
-            raise ValueError(f'第{i}组 coverage 的非记忆场景或轮数下限无效')
+        if not sizes or not isinstance(cov,dict) or set(cov)!={'memory_min','multi_min'}:
+            raise ValueError(f'第{i}组 coverage 需有 session_lengths、记忆分场景下限和多维轮数下限')
+        memory, multi = cov['memory_min'],cov['multi_min']
+        if (not isinstance(memory,dict) or set(memory)-set(SCENES) or
+                any(type(v) is not int or v<0 for v in memory.values()) or
+                sum(memory.values())>p['turns'] or type(multi) is not int or not 0<=multi<=p['turns']):
+            raise ValueError(f'第{i}组 coverage 的场景或轮数下限无效')
     return parts
 
 
@@ -73,30 +78,17 @@ def check_design(plans, part, quotas):
         return
     session_plan.align(part,plans)
     offset = 0
-    tail = False
-    same_only = cross_only = targets = 0
     for size in part['session_lengths']:
         rows = plans[offset:offset+size]
-        memory = [PARENT[r['task']]==MEMORY for r in rows]
-        if tail and not any(memory):
-            raise ValueError('记忆会话后不能另起无记忆会话')
-        if not offset and memory[0]:
-            raise ValueError('本组第一轮没有更早的记忆来源')
-        targets += sum(memory)
-        if offset:
-            cross_only += int(memory[0])
-        else:
-            same_only += sum(memory)
-        tail |= any(memory)
+        outline = part.get('outline',[])[offset:offset+size]
+        memory = [bool(outline and outline[i]['link']=='memory') for i,_ in enumerate(rows)]
         strict = part.get('quality')=='integrated'
-        if size>1 and (strict or ('coverage' in part and not any(memory))):
+        if size>1 and (strict or 'coverage' in part):
             linked = False
             for slot,entry in enumerate(rows,offset+1):
                 if strict and slot>offset+1 and 'continues' not in entry and not memory[slot-offset-1]:
                     raise ValueError(f'第{slot}轮需用 continues 标明真实承接，不能拼接独立题')
                 if 'continues' in entry:
-                    if memory[slot-offset-1]:
-                        raise ValueError('记忆任务请使用 sources，不填 continues')
                     origin=entry['continues']
                     if type(origin) is not int or not 1 <= origin < slot-offset:
                         raise ValueError(f'第{slot}轮 continues 须指向本会话内更早的轮号（从 1 起）')
@@ -109,11 +101,6 @@ def check_design(plans, part, quotas):
         elif any('continues' in r for r in rows):
             raise ValueError('continues 只用于有覆盖要求的普通多轮会话，记忆来源用 sources')
         offset += size
-    for name, low, high in ((CTX[0],same_only,targets-cross_only),(CTX[1],cross_only,targets-same_only)):
-        value=(quotas or {}).get('context',{}).get(name,[0,targets])
-        a,b=(value,value) if type(value) is int else value
-        if max(a,low)>min(b,high):
-            raise ValueError(f'设计中的记忆位置不能满足{name}配额，请调整来源和目标轮次')
 
 
 def issues(part, cases, index):
@@ -136,36 +123,68 @@ def issues(part, cases, index):
         # single-domain sessions. At least one real transition must survive.
         scene_counts = part.get('quotas',{}).get('scenes',{})
         scenes = {s for s,v in scene_counts.items() if type(v) is int and v>0}
-        if (len(scenes)>=2 and MEMORY not in scenes and sum(scene_counts[s] for s in scenes)==part['turns']
+        possible = not part.get('outline') or bool(session_plan.preview([part])['mixed_dialogues'])
+        if (possible and len(scenes)>=2 and sum(scene_counts[s] for s in scenes)==part['turns']
                 and max(part['session_lengths'])>=2 and not any(
                     len({PARENT[t['task']] for t in c['turns']})>=2 for c in cases)):
             errors.append(f'第{index}组至少一个普通会话要围绕同一事件跨场景推进')
     if 'coverage' in part:
-        intent = Counter()
+        memory = Counter()
         multi = 0
         for case in cases:
             for t in case['turns']:
                 scene = PARENT[t['task']]
-                if scene == MEMORY:
-                    continue
                 active = {d for d in DIM if t['points'].get(d)}
-                intent[scene] += int('intent' in active)
+                memory[scene] += int('context_memory' in active)
                 multi += int(len(active)>=2)
         cov = part['coverage']
-        for scene, floor in cov['intent_min'].items():
-            if intent[scene]<floor:
-                errors.append(f'第{index}组{scene}意图理解实际 {intent[scene]} 轮，至少 {floor} 轮')
+        for scene, floor in cov['memory_min'].items():
+            if memory[scene]<floor:
+                errors.append(f'第{index}组{scene}记忆考点实际 {memory[scene]} 轮，至少 {floor} 轮')
         if multi<cov['multi_min']:
-            errors.append(f"第{index}组非记忆多维轮实际 {multi} 轮，至少 {cov['multi_min']} 轮")
+            errors.append(f"第{index}组多维轮实际 {multi} 轮，至少 {cov['multi_min']} 轮")
     return errors
 
 
-def preview(parts, quotas=None):
+def _feature_budget(parts, features, environment):
+    """Offer a non-binding estimate; composite tasks may share a turn."""
+    if not features:
+        return {}
+    from dataset_insights import DECLARED, MANDATORY
+    requested = set(features)
+    groups = {}
+    for name in sorted(requested):
+        base, sep, _ = name.partition('.')
+        if sep and base in TOOLS:
+            groups.setdefault(base,[]).append(name)
+    # A valid subfeature already exercises its tool. Never budget its parent
+    # twice. Multiple subfeatures may or may not fit a real user instruction.
+    main = len(requested-set(groups))
+    extra = 0
+    if environment.get('coverage_targets',{}).get('full'):
+        tools = requested.intersection(TOOLS)
+        obligatory = tools.intersection(MANDATORY)
+        categories = {DECLARED[k]['category'] for k in tools}
+        covered = {DECLARED[k]['category'] for k in obligatory}
+        extra = len(obligatory)+len(categories-covered)
+    pending = ['web_search'] if 'web_search' in requested and 'web_search' not in environment.get('tools',[]) else []
+    turns = sum(p['turns'] for p in parts)
+    suggestion = max(0,main+extra-turns)
+    return dict(main_targets=main, comparison_targets=extra, available_turns=turns,
+                suggested_extra_turns=suggestion, same_tool=groups,
+                declared_tools=environment.get('tools'), permission_pending=pending,
+                note=(f'按一轮一个主目标估计，含 {main} 个正向目标和 {extra} 个对照目标，'
+                      f'建议补充 {suggestion} 轮。子功能已计其工具，同一轮可按业务需要组合或拆分。'
+                      '仅供规划，工具权限以已确认的声明和当轮授权为准。'
+                      + ('建批前需确认 web_search 联网权限并明确声明工具范围。' if pending else '')))
+
+
+def preview(parts, quotas=None, *, environment=None):
     """Report only verifiable minima. Do not infer unspecified session counts."""
     sizes = [n for p in parts for n in p.get('session_lengths', [])]
-    intent = Counter()
+    memory = Counter()
     for part in parts:
-        intent.update(part.get('coverage',{}).get('intent_min',{}))
+        memory.update(part.get('coverage',{}).get('memory_min',{}))
     fixed = sum(sizes)
     high_min = 0
     for p in parts:
@@ -179,11 +198,13 @@ def preview(parts, quotas=None):
     if isinstance(quotas,dict) and isinstance(quotas.get('difficulty'),dict):
         v=quotas['difficulty'].get('高',0)
         high_min=max(high_min, v if type(v) is int else v[0])
+    features = [k for p in parts for k in p.get('features',[])]
     return dict(**session_plan.preview(parts), **ability_mix.preview(parts),
                 high_min=high_min, integrated_groups=sum(p.get('quality')=='integrated' for p in parts),
                 planned_turns=fixed, flexible_turns=sum(p['turns'] for p in parts)-fixed,
                 sessions=len(sizes), session_lengths={str(k):v for k,v in sorted(Counter(sizes).items())},
-                followups=fixed-len(sizes), intent_min=dict(intent),
+                followups=fixed-len(sizes), memory_min=dict(memory),
+                features=features, feature_budget=_feature_budget(parts,features,environment or {}),
                 multi_min=sum(p.get('coverage',{}).get('multi_min',0) for p in parts))
 
 
@@ -230,10 +251,14 @@ def planning_aid(part):
             end=1 if kind=='memory' else turn-2 if kind=='distant' else turn
             rows.append(dict(slot=len(rows)+1,session=i,turn=turn,allowed_continues=list(range(1,end))))
     goals=[]
-    for scene, floor in part.get('coverage',{}).get('intent_min',{}).items():
+    for scene, floor in part.get('coverage',{}).get('memory_min',{}).items():
         count=part.get('quotas',{}).get('scenes',{}).get(scene)
         if type(count) is int:
-            goals.append(f'{scene}共{count}轮，其中至少{floor}轮必须有独立的意图判断及 points.intent。')
+            goals.append(f'{scene}共{count}轮，其中至少{floor}轮必须有独立的上下文与记忆考点。')
+    for row,slot in zip(rows,part.get('outline',[])):
+        for key in ('context','speaker','memory_source'):
+            if key in slot:
+                row[key]=slot[key]
     session_plan.guide_layout(part, rows)
     return dict(layout=rows,decisions=goals)
 
@@ -241,21 +266,24 @@ def planning_aid(part):
 def guidance(data):
     part = data.get('part', {})
     prompt = (' 不让用户说出测试接口、模拟环境或判题步骤。保留真实限制，但不替被测方指定应追问、'
-              '走哪个接口等解法。情绪陪伴、纠错和创作也要检查有无独立的目标选择，不要一律只评回复。')
+              '走哪个接口等解法。按可观察的交付、记忆取用和工具请求分别立项，允许单维。')
+    if part.get('features'):
+        prompt += (' 本组 part.features 作为功能覆盖目标。每项须有实际判据，正常与禁调、异常或权限边界分开。'
+                   '未获授权或缺少能力声明时明确缺口，不能仅在题面提及或把产品标识当作工具枚举。')
     if 'session_lengths' not in part:
         return prompt
     prompt += (' 严格按 part.session_lengths 顺序组织 cases，每项是一个完整会话的轮数。'
                '普通会话沿同一事件推进，用追问、纠正、变更限制或切换角度改变后续任务。'
-               '不得拼接无关题，不依赖参考答复、不把普通追问算成记忆。含记忆的会话排在末尾。')
+               '不得拼接无关题，不依赖参考答复、不把普通追问算成记忆。记忆按真实业务自然穿插。')
     if part.get('quality')=='integrated':
         if part.get('outline'):
             prompt += session_plan.GUIDE
         prompt += ability_mix.guidance(part, data.get("quotas"))
         prompt += (' 按 planning_aid.layout 的 slot、会话号和轮号设计。continues 只能从对应的 allowed_continues 选，'
-                   '绝不能填组内总序号。动笔前逐场景预留 decisions 要求的意图轮，可设计成从两个可能目标中辨认实际目标。'
+                   '绝不能填组内总序号。动笔前检查 decisions 和记忆间隔。'
                    '每个普通任务的 T02 及以后各轮都要在 blueprint 写 continues=本会话内更早的轮号'
-                   '（整数，每个会话从1起），evidence 写出承接了什么以及改变了何种判断。T01 和记忆任务省略 continues。'
-                   '组内多个非记忆场景且无记忆任务时，至少一个多轮会话沿同一事件切换场景。'
+                   '（整数，每个会话从1起），evidence 写出承接了什么以及改变了何种判断。T01 和 link=memory 可以省略 continues。'
+                   '当排定的场景顺序允许时，至少一个多轮会话沿同一事件切换场景。'
                    '按 part.quotas.difficulty 逐档满足配额，显式配额优先。'
                    '高难先选能区分正确推理和捷径的输入。分别代入原规则与例外，若两者结论相同就换边界值。'
                    'basis 写清冲突取舍，不能把明确列出的撤回事项原样确认就算高难。'
@@ -269,7 +297,7 @@ def guidance(data):
                    '逐条覆盖只给、禁用、材料范围、数量、先后与撤回。先后确有依赖才验顺序，反例检查倒序是否会误过。'
                    '只陪伴或只告知时，负向排除长篇转题、继续被撤回的任务或声称额外代办。'
                    '完成题稿后反查 blueprint 与题面中每项次序和数量。多个候选需联合筛选时，单一限制不能直接排除全部干扰项。'
-                   '多维先构造两种能分别判错的回答。意图只判选错目标、对象、权限；回复判交付是否缺漏，'
+                   '多维先构造两种能分别判错的行为。只改变回复时工具判断保持不变，'
                    '不能用同一次漏答在两维扣分。范围终点与恢复时间描述同一失误时合成一项。'
                    '跨任务时不要顺带发出新指令；确需撤回写入时按真实授权核对当轮工具记录，不能只查口头回应。')
         q=part.get('quotas') or data.get('quotas') or {}
@@ -297,20 +325,16 @@ def guidance(data):
                          '若澄清不需要且未获准调用任何工具，在设计里说明原因，策略用 forbidden 和空 calls，'
                          '不能在题面提示先追问或禁用工具。显式可选查询也必须在正项写获准的工具英文名与限制。'
                          '给出相对时长时让数值和基准可唯一确定，不凭空另选时长。')
-        if permitted('scenes',MEMORY):
-            prompt+=(' 每个记忆轮须单独给 turn.sources 与 turn.evidence。后者写明哪轮用户送达的哪项事实决定当前答案。'
-                     '不能仅在 blueprint 写。每轮的记忆项共用同一组必要来源，来源不同则分开考。'
-                     '可仅凭当前话语判断的新提案状态、格式要求放在意图或回复，不能绑到旧记忆。'
-                     '题面点明要回顾的属性范围，避免“之前的安排”不清。'
-                     '同会话 points.context_memory 用正负二元组，省略 contextScope。both 只指跨会话和同会话两类证据，'
-                     '绝不表示本次与平时、新旧两个值。更正或例外不在提问里给齐答案，至少一项必须依赖独立的早先原话。')
+        if permitted('dimensions',DIM['context_memory']):
+            prompt+=(' 回查需要独立证据，不能只写在 blueprint。不同事实分别绑定 owner、fact 和最新 source。'
+                     '普通任务随时可引入记忆，题面只点出属性，避免泄露答案。both 仅指同时使用跨会话记忆和可见前文。')
     elif 'coverage' in part:
         prompt += (' 普通多轮会话至少一个后续轮在 blueprint 写 continues=本会话更早轮号（从1起），'
-                   'evidence 写明处理变化。记忆会话不填 continues。')
+                   'evidence 写明处理变化。记忆回查另标来源。')
     if 'coverage' in part:
         focus = _FOCUS[(data.get('group',1)-1)%len(_FOCUS)]
-        prompt += (' part.coverage.intent_min 是各一级场景的意图理解最低轮数，multi_min 是非记忆轮中'
+        prompt += (' part.coverage.memory_min 是各场景的记忆考察最低轮数，multi_min 是全组'
                    '同时评至少两维的最低轮数。先设计能独立判错的决策和交付，再为其写相应 points。'
-                   '可只评意图或工具，另有独立交付才评回复。允许范围内轮换二级任务及难度，不强行加工具。'
+                   '可只评记忆或工具，另有独立交付才评回复。允许范围内轮换二级任务及难度，不强行加工具。'
                    + ('' if 'outline' in part else f'与委托相容时本组可侧重{focus}，避免换物复用同一解法。'))
     return prompt

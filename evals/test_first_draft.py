@@ -98,12 +98,12 @@ class Commission(unittest.TestCase):
 
     def test_memory_citation_must_come_from_the_actual_source(self):
         source='最常用的那本图册放在窗边书柜。'
-        target=dict(context=CTX[0],task='记忆检索',sources=['Session-001/T01'])
+        target=dict(context=CTX[0],task='日常交流',points={'context_memory':[['记住存放处','记错地点']]},sources=['Session-001/T01'])
         def bind(text, turn, cite):
             original=dict(cases=[dict(sample_id='Session-001',turns=[dict(text=text),turn])])
-            design=[{},dict(task='记忆检索',evidence=cite)]
+            design=[{},dict(task='日常交流',evidence=cite)]
             return author_retry.bind_memory_proof(original,design)
-        for modified in [dict(context=CTX[1]),dict(sources=[]),dict(sources=['Session-001/T02']),
+        for modified in [dict(context=CTX[1]),dict(speaker='B'),dict(sources=[]),dict(sources=['Session-001/T02']),
                          dict(sources=['Session-001/T01','Session-002/T01']),dict(evidence='')]:
             self.assertEqual(bind(source,dict(target,**modified),source),0)
         self.assertEqual(bind(source,target,'有一个很长的书名，具体看之前的对话'),0)

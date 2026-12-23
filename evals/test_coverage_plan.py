@@ -18,7 +18,7 @@ import launch
 
 
 def quotas(n=30):
-    return dict(scenes=dict.fromkeys(SCENES,n//5), context={'同一会话':n//5,'跨会话记忆':0})
+    return dict(scenes={k:n//4+(i<n%4) for i,k in enumerate(SCENES)}, context={'同一会话':n//5,'跨会话记忆':0})
 
 
 class Plans(unittest.TestCase):
@@ -28,10 +28,11 @@ class Plans(unittest.TestCase):
             save(path,quotas())
             data = launch.run(launch.parse(['--config',str(Path(tmp)/'no-config'),'check-plan','--turns','30','--workers','8','--quotas',str(path)]))
             stats, parts = data['coverage'], data['plan']
-            self.assertEqual((stats['sessions'], stats['followups'], stats['multi_min']), (7,23,13))
-            self.assertEqual(stats['session_lengths'],{'2':1,'3':2,'4':1,'5':2,'8':1})
-            self.assertEqual(stats['intent_min'],{'知识与学习':4,'闲聊与陪伴':4,'玩乐与互动':4,'行动与办事':2})
-            self.assertEqual([p['session_lengths'] for p in parts[-2:]], [[3],[5]])
+            self.assertEqual(stats['sessions']+stats['followups'],30)
+            self.assertEqual(stats['multi_min'],0)
+            self.assertEqual(stats['memory_min'],{})
+            self.assertEqual(sum(p['quotas']['context']['同一会话'] for p in parts),6)
+            self.assertEqual(stats['session_lengths'],coverage_plan.preview(parts)['session_lengths'])
             self.assertEqual(data['model_requests_sent'],0)
             check_plan(parts,30,quotas(),workers=8)
             self.assertEqual(batch_plan.plan(30,10,deepcopy(parts),workers=8,quotas=quotas()),parts)
@@ -49,41 +50,44 @@ class Plans(unittest.TestCase):
                 for cross in (0,turns//10):
                     q=quotas(turns)
                     q['context']={'同一会话':turns//5-cross,'跨会话记忆':cross}
-                    parts=batch_plan.plan(turns,10,None,workers=width,quotas=q)
+                    if cross and turns<11+cross:
+                        with self.assertRaises(ValueError):
+                            check_plan(None,turns,q,workers=width,limit=20)
+                        continue
+                    parts=batch_plan.plan(turns,20,None,workers=width,quotas=q)
                     self.assertEqual(coverage_plan.preview(parts)['planned_turns'],turns)
-                    check_plan(None,turns,q,workers=width)
-                    check_plan(parts,turns,q,workers=width)
+                    check_plan(None,turns,q,workers=width,limit=20)
+                    check_plan(parts,turns,q,workers=width,limit=20)
 
     def test_no_override_of_explicit_plans_narrow_briefs_or_dimensions(self):
         parts=[dict(turns=5)]*6
         self.assertEqual(batch_plan.plan(30,10,parts,quotas=quotas()),parts)
         for q in (None,{'scenes':{'知识与学习':30}}, {'tasks':{'知识问答':30}}):
             self.assertTrue(all('session_lengths' not in p for p in batch_plan.plan(30,10,None,quotas=q)))
-        q=dict(quotas(),dimensions={'意图理解':0})
+        q=dict(quotas(),dimensions={'工具调用':0})
         parts=batch_plan.plan(30,10,None,quotas=q)
         self.assertTrue(all('coverage' not in p and 'session_lengths' in p for p in parts))
         check_plan(parts,30,q)
         q=dict(quotas(),context={'同一会话':[2,6],'跨会话记忆':[0,4]})
         parts=batch_plan.plan(30,10,None,quotas=q)
         self.assertEqual(coverage_plan.preview(parts)['planned_turns'],30)
-        self.assertEqual(sum(p['quotas']['context']['跨会话记忆'] for p in parts),0)
+        self.assertEqual(sum(r.get('context')=='跨会话记忆' for p in parts for r in p['outline']),0)
         self.assertTrue(all(p.get('quality')=='integrated' for p in parts))
         check_plan(parts,30,q)
 
     def test_memory_quota_only_keeps_ordinary_minima_and_short_source_dialogues(self):
         q=dict(quotas(),dimensions={'上下文与记忆':6},context={'同一会话':3,'跨会话记忆':3})
         p=batch_plan.plan(30,32,None,quotas=q)
-        self.assertIn('coverage',p[0])
-        self.assertLessEqual(max(p[0]['session_lengths']),8)
-        self.assertEqual(p[0]['session_lengths'][-2:],[4,3])
+        self.assertEqual(p[0]['session_lengths'][:2],[1,13])
+        self.assertEqual([r.get('context') for r in p[0]['outline'][11:14]],['跨会话记忆']*3)
         check_plan(None,30,q,limit=32)
 
     def test_bad_session_lengths_and_coverage(self):
         for lengths in (None,'2',[],[True,1],[0,2],[1.0,1],[-1,3],[1], [2,1]):
             with self.assertRaises(ValueError):
                 batch_plan.plan(2,10,[dict(turns=2,session_lengths=lengths)])
-        for cov in (None,{},dict(intent_min={'个性化记忆':1},multi_min=1),
-                    dict(intent_min={},multi_min=True),dict(intent_min={'知识与学习':3},multi_min=1)):
+        for cov in (None,{},dict(memory_min={'个性化记忆':1},multi_min=1),
+                    dict(memory_min={},multi_min=True),dict(memory_min={'知识与学习':3},multi_min=1)):
             with self.assertRaises(ValueError):
                 batch_plan.plan(2,10,[dict(turns=2,session_lengths=[2],coverage=cov)])
 
@@ -93,29 +97,33 @@ class Plans(unittest.TestCase):
         part=dict(turns=3,session_lengths=[2,1])
         self.assertEqual(batch_plan.group_failures(doc,[part]),[])
         self.assertTrue(batch_plan.group_failures(doc,[dict(part,session_lengths=[1,2])]))
-        part['coverage']=dict(intent_min={'知识与学习':3},multi_min=3)
+        for c in doc['cases']:
+            for t in c['turns']:
+                t['points']['context_memory']=[['记住本人的配额。','混淆其他用户配额。']]
+                t['context']='同一会话'
+        part['coverage']=dict(memory_min={'知识与学习':3},multi_min=3)
         self.assertEqual(batch_plan.group_failures(doc,[part]),[])
         doc['cases'][0]['turns'][0]['points']={'reply':[['合理回答问题。','内容错误。']]}
         self.assertEqual(len(batch_plan.group_failures(doc,[part])),2)
 
     def test_coverage_counts_do_not_bleed_across_scenes_or_memory(self):
-        part=dict(coverage=dict(intent_min={'知识与学习':1,'闲聊与陪伴':1},multi_min=2))
-        points={'intent':[1],'reply':[2]}
+        part=dict(coverage=dict(memory_min={'知识与学习':1,'闲聊与陪伴':1},multi_min=2))
+        points={'context_memory':[1],'reply':[2]}
         turns=[dict(task='知识问答',points=points),dict(task='日常交流',points={'reply':[1]}),
-               dict(task='记忆检索',points=dict(points,context_memory=[3]))]
+               dict(task='提醒管理',points={'reply':[3]})]
         self.assertEqual(len(coverage_plan.issues(part,[dict(turns=turns)],1)),2)
 
     def test_continuations_are_local_and_memory_needs_a_source(self):
-        part=dict(session_lengths=[2,2],coverage=dict(intent_min={},multi_min=1))
+        part=dict(session_lengths=[2,2],coverage=dict(memory_min={},multi_min=1))
         t=dict(task='知识问答')
         linked=dict(t,continues=1)
-        mem=dict(task='记忆检索')
+        mem=dict(task='设备管理',continues=1)
         coverage_plan.check_design([t,linked,t,linked],part,{})
         coverage_plan.check_design([t,linked,t,mem],part,dict(context={'同一会话':1}))
         for bad in (None,0,True,2,3,4,'1'):
             with self.assertRaises(ValueError):
                 coverage_plan.check_design([t,linked,t,t if bad is None else dict(t,continues=bad)],part,{})
-        for rows in ([mem,t,t,mem],[t,mem,t,linked],[t,linked,mem,t]):
+        for rows in ([mem,t,t,mem],[t,t,t,linked],[t,linked,mem,t]):
             with self.assertRaises(ValueError):
                 coverage_plan.check_design(rows,part,dict(context={'同一会话':1,'跨会话记忆':0}))
 
@@ -144,7 +152,7 @@ class Dialogue(Fixture):
             if self.fault!='disconnected':
                 result['blueprint'][1]['continues']=1
             if self.fault=='missing':
-                c['turns'][1]['points'].pop('intent')
+                c['turns'][1]['task']='设备管理'
             result['draft']=doc
             receipt['output']=digest(result)
         return result,receipt
@@ -153,7 +161,7 @@ class Dialogue(Fixture):
 class Submission(unittest.TestCase):
     def run_job(self,tmp,provider):
         store=Store(tmp,'test')
-        part=dict(turns=2,session_lengths=[2],coverage=dict(intent_min={'知识与学习':2},multi_min=2))
+        part=dict(turns=2,session_lengths=[2],coverage=dict(memory_min={},multi_min=0))
         s=job(store,'普通追问',provider,request='知识问答',mode='create',turns=2,
               purpose='development',parts=[part])
         return store,Engine(store,provider).run(s['id'])
@@ -166,6 +174,31 @@ class Submission(unittest.TestCase):
                 self.assertEqual(s['status'],'author_rejected')
                 self.assertFalse(s['blueprints'])
                 self.assertEqual(set(r for r,_ in provider.calls),{'author'})
+
+    def test_speaker_order_survives_blind_review_and_initial_tables(self):
+        class Pair(Dialogue):
+            def call(self,role,prompt,data):
+                raw,receipt=super().call(role,prompt,data)
+                if role=='author' and 'draft' in raw:
+                    turns=raw['draft']['cases'][0]['turns']
+                    turns[0]['speaker']='A'
+                    turns[1]['speaker']='B'
+                    receipt['output']=digest(raw)
+                return raw,receipt
+        with tempfile.TemporaryDirectory() as tmp:
+            provider=Pair()
+            store=Store(tmp,'two')
+            parts=[dict(turns=2,session_lengths=[2],coverage=dict(memory_min={},multi_min=0))]
+            s=job(store,'两位管理员',provider,request='A 和 B 分别提出一个借阅额度计算问题。B 按 A 提到的公共规则继续发问。',
+                  mode='create',turns=2,purpose='development',parts=parts)
+            state=Engine(store,provider).run(s['id'])
+            self.assertEqual(state['status'],'passed')
+            views=sorted((r['speaker'],r['history_speakers']) for role,data in provider.calls
+                         if role=='blind' for r in data)
+            self.assertEqual(views,[('A',[]),('B',['A'])])
+            with ZipFile(BytesIO(initial_report.download(store,state))) as z:
+                self.assertEqual([r[5] for r in json.loads(z.read('dataset.json'))[1:]],['A','B'])
+                self.assertEqual(json.loads(z.read('report.json'))['coverage']['speakers'],{'A':1,'B':1})
 
     def test_passed_dialogue_has_isolated_blinds_and_auditable_report(self):
         with tempfile.TemporaryDirectory() as tmp:

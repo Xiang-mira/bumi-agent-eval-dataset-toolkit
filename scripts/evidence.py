@@ -111,7 +111,7 @@ def blind_components(doc, visible=None, *, skip=()):
                 facts=visible.get(key,[])
                 if not isinstance(facts,list) or not all(isinstance(s,str) and 0<len(s)<=2000 for s in facts):
                     raise ValueError('可见事实须为已授权的文本数组')
-                item=dict(user=t['text'],clauses=qa_contract.clauses(t['text']),history=list(prior),facts=list(facts),
+                item=dict(user=t['text'],speaker=t.get('speaker','A'),history_speakers=[q.get('speaker','A') for q in c['turns'][:i-1]],clauses=qa_contract.clauses(t['text']),history=list(prior),facts=list(facts),
                           tools={name:spec for name,spec in tools.items()
                                  if name!='web_search' or c.get('allow_web_search') is True},
                           timezone=tz, memory_enabled=cfg.get('memory') is True)
@@ -178,12 +178,15 @@ def bundles(doc,custom=None):
                 elif dim=='context_memory':
                     chain=t.get('sources',[])
                 refs[f'{dim}.{j}']=dict(positive=q['yes'],negative=q['no'],
-                    evidence=chain or ('用户原话及可见事实' if dim=='intent' or not calls else '需核实取证依据'))
+                    evidence=chain or ('用户原话及可见事实' if not calls else '需核实取证依据'))
         cfg=doc.get('batch',{})
         context={f:cfg[f] for f in ('execution','environment','memory','identity','timezone','date','initial_state') if f in cfg}
         controls={}
         if t.get('tool_policy',{}).get('mode') in ('required','optional','forbidden'):
             controls['tool_policy']=t['tool_policy']
+        context.update({k:doc[k] for k in ('short_term_window','history_isolation_plan','speaker_c_reason') if k in doc})
+        ids={item.get('fact') for item in t.get('memory',[]) if isinstance(item,dict)}
+        context['memory_preload']=[x for x in doc.get('memory_preload',[]) if x.get('id') in ids]
         result[key]=dict(turn=t,environment=context,controls=controls,
                          contract=qa_contract.contract(cfg,c,t,custom),goal=c.get('task_goal'),case_outline=outlines[c['sample_id']],
                          expected_behavior=c.get('expected_behavior'),preconditions=c.get('preconditions'),

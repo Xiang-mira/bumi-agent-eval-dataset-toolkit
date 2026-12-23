@@ -97,7 +97,7 @@ def point_risks(turn):
         return
     if not numeric_only(turn['text']) or re.search('解释|算式|步骤|怎么计算|推导',turn['text'].replace('不用解释','')):
         return
-    for dim in ('intent','reply'):
+    for dim in ('reply',):
         pts=turn['points'].get(dim)
         if not isinstance(pts,list):
             continue
@@ -155,7 +155,7 @@ def scope(text):
         return tasks
     for task,terms in [('提醒管理','提醒|改期|闹钟'),('设备管理','电量|音量|设备|音色'),
                        ('知识问答','借书|图书馆|心算|减法|知识题'),('实时查询','实时|当前时间'),
-                       ('记忆管理','偏好|记住|撤回'),('记忆检索','回忆|记得|记忆检索')]:
+                       ('日常交流','偏好|记住|回忆|记得')]:
         if re.search(terms,text):
             tasks.add(task)
     return tasks or {t for t,parent in PARENT.items() if parent in text}

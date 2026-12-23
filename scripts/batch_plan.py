@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import coverage_plan
 
-from dataset_io import make_grid, point, CTX, DIM, LEVELS, PARENT, REV, SCENES, TOOLS
+from dataset_io import make_grid, point, CTX, DIM, LEVELS, PARENT, REV, LEGACY_REV, REVISIONS, SCENES, TOOLS
 from review_state import digest, flatten
 from sample_cases import mapped_case, remap_batch, _REF
 
@@ -21,21 +21,24 @@ _SHARED = re.compile(
     r'(?<![A-Za-z0-9_.])(?:batch\.)?(identity|timezone|memory|schema|revision)\s*=(?!=)\s*')
 # Free-form metadata belongs to the commission, never to the first author
 # that happens to finish. Require a qualified name for these common words.
-_METADATA = re.compile(r'(?<![A-Za-z0-9_.])batch\.(environment|profile|date|initial_state)\s*=(?!=)\s*')
+_METADATA = re.compile(r'(?<![A-Za-z0-9_.])batch\.(environment|profile|date|initial_state|short_term_window|memory_preload|history_isolation_plan|speaker_c_reason|coverage_targets)\s*=(?!=)\s*')
 _LITERAL = re.compile(
     r'(?s:```.*?(?:```|$)|~~~.*?(?:~~~|$)|`[^`]*`)|'
     r'''"(?:[^"\\]|\\.)*"|(?<![A-Za-z0-9])'(?:[^'\\]|\\.)*'|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』''')
 _BARE = re.compile(r'[A-Za-z0-9_+./:@-]+')
 _SHARED_FIELDS = ('identity','profile','timezone','memory','initial_state','date','environment',
-                  'tools','schema','revision')
+                  'tools','schema','revision','coverage_targets')
+ROOT_FIELDS = ('short_term_window','memory_preload','history_isolation_plan','speaker_c_reason','preload_confirmation')
 
 
 def blind_context(doc):
     """Separate private queues when authors disagree about grants or shared facts."""
     cfg = doc['batch']
     fields = {k:cfg[k] for k in _SHARED_FIELDS if k in cfg}
-    if fields.get('revision') == REV[:7]:
-        fields['revision'] = REV
+    fields.update({k:doc[k] for k in ROOT_FIELDS if k in doc})
+    for version in (REV,LEGACY_REV):
+        if fields.get('revision') == version[:7]:
+            fields['revision'] = version
     return digest(fields)
 
 
@@ -60,8 +63,8 @@ def _unique_metadata(pairs):
 def _declared_value(text, match, label):
     key = match[1]
     start = match.end()
-    if text.startswith('"', start) or (
-            key in ('profile','initial_state') and text.startswith(('{','['),start)):
+    if text.startswith('"', start) or key=='short_term_window' or (
+            key in ('profile','initial_state','memory_preload','coverage_targets') and text.startswith(('{','['),start)):
         try:
             value, end = json.JSONDecoder(object_pairs_hook=_unique_metadata).raw_decode(text,start)
             json.dumps(value,ensure_ascii=False,allow_nan=False).encode('utf8')
@@ -81,7 +84,20 @@ def _declared_value(text, match, label):
         raise ValueError(f'{label} batch.{key} 声明不完整')
     if end < len(text) and re.match(r'[A-Za-z0-9_@=+"%]', text[end]):
         raise ValueError(f'{label} batch.{key} 声明不完整')
-    if key == 'memory':
+    if key=='short_term_window':
+        if type(value) is not int or value<1:
+            raise ValueError(f'{label} batch.short_term_window 需要实际确认的正整数轮数')
+    elif key=='memory_preload':
+        if not isinstance(value,list) or not value or any(not isinstance(x,dict) for x in value):
+            raise ValueError(f'{label} batch.memory_preload 要求非空的合成身份事实数组')
+    elif key=='coverage_targets':
+        if (not isinstance(value,dict) or set(value)-{'features','full'}
+                or type(value.get('full',False)) is not bool or not isinstance(value.get('features',[]),list)
+                or any(not isinstance(x,str) or not x.strip() for x in value.get('features',[]))
+                or len(set(value.get('features',[])))!=len(value.get('features',[]))
+                or not (value.get('features') or value.get('full'))):
+            raise ValueError(f'{label} batch.coverage_targets 需要 features 非重复功能名数组或 full=true')
+    elif key == 'memory':
         if type(value) is not bool:
             raise ValueError(f'{label} batch.memory 请使用布尔值 true 或 false')
     elif isinstance(value,(dict,list)):
@@ -98,14 +114,14 @@ def _declared_value(text, match, label):
 
 
 def _agrees(field, a, b):
-    if field == 'revision' and a in (REV, REV[:7]) and b in (REV, REV[:7]):
+    if field == 'revision' and a in REVISIONS and b in REVISIONS and a[:7]==b[:7]:
         return True
     return digest(a) == digest(b)  # bool and int are distinct in a JSON contract.
 
 
 def shared_context(parts, request, tool_scope):
     """Freeze explicit batch conditions before dispatch. Never guess a grant."""
-    context = dict(schema='v3', revision=REV[:7])
+    context = dict(schema='v3')
     parts = parts or []
     declarations = [('整批', request)] + [
         (f'第{i}组', part.get('request', '')) for i, part in enumerate(parts, 1)]
@@ -113,10 +129,20 @@ def shared_context(parts, request, tool_scope):
         for match in (*_assignments(text, _SHARED), *_assignments(text, _METADATA)):
             key = match[1]
             value = _declared_value(text, match, label)
+            if key=='revision' and value not in REVISIONS:
+                raise ValueError(f'{label} batch.revision 不在已核验版本中')
             if key in context and not _agrees(key, context[key], value):
                 raise ValueError(f'{label} batch.{key} 与整批声明或平台版本不一致')
-            if key != 'revision' or value == REV:
+            if key != 'revision' or key not in context or len(value)>7:
                 context[key] = value
+    context.setdefault('revision',REV[:7])
+    if context.get('memory_preload'):
+        if context.get('memory') is False:
+            raise ValueError('已关闭长期记忆，不能同时设置预置记忆')
+        from identity_memory import memory_report
+        for issue in memory_report(context)['issues']:
+            if issue['code']!='MEM-44':  # There are no associated turns until authoring.
+                raise ValueError('预置声明不合法 '+issue['code']+' '+issue['reason'])
     scope = declared_tools(parts, request)
     if tool_scope is not None:
         frozen = declared_tools([dict(tools=tool_scope)])
@@ -125,7 +151,43 @@ def shared_context(parts, request, tool_scope):
         scope = frozen
     if scope is not None:
         context['tools'] = scope
+    elif context.get('coverage_targets',{}).get('full'):
+        # Freeze targets even without grants. An author must not narrow the
+        # evaluation scope by omitting capabilities from their batch.tools.
+        from dataset_insights import full_features
+        goals = context['coverage_targets']
+        goals['features'] = sorted(set(goals.get('features',[])).union(full_features(TOOLS)))
+    assigned = [k for part in parts for k in part.get('features',[]) if isinstance(k,str)]
+    if assigned:
+        goals=context.setdefault('coverage_targets',{})
+        already=set(goals.get('features',[]))
+        for k in assigned:
+            if k not in already:
+                goals.setdefault('features',[]).append(k)
+                already.add(k)
     return context
+
+
+def include_actions(parts,request,contract):
+    """Freeze explicitly available actions before generation, including per-group routing."""
+    if not contract:
+        return parts
+    env=shared_context(parts,request,None)
+    target=env.get('coverage_targets',{})
+    if not target.get('full'):
+        return parts
+    from dataset_insights import declared_actions
+    actions=declared_actions(env.get('tools',TOOLS),contract)
+    if actions:
+        target['features']=list(dict.fromkeys(target.get('features',[])+actions))
+        _features(parts,env)
+    return parts
+
+
+def require_authorization(context):
+    targets = context.get('coverage_targets',{}).get('features',[])
+    if 'web_search' in targets and 'web_search' not in context.get('tools',[]):
+        raise ValueError('覆盖计划含 web_search。请先确认联网权限并在 batch.tools 明确声明可用工具，或限于已开启的范围')
 
 
 def context_failures(doc, context, *, planned=False):
@@ -134,19 +196,30 @@ def context_failures(doc, context, *, planned=False):
     if not isinstance(batch, dict):
         return ['需要完整的 batch、cases 底稿']
     problems = []
+    try:
+        require_authorization(context)
+    except ValueError as exc:
+        problems.append(str(exc))
+    if 'preload_confirmation' in doc:
+        problems.append('出题稿不得自行确认预置导入，须由目标环境提供真实回执')
+    for field in ('short_term_window','history_isolation_plan'):
+        if field in doc and field not in context:
+            problems.append(f'{field} 需在委托中声明，不能从示例猜测本次运行条件')
     if planned:
         for field in ('environment','date','profile','initial_state'):
             if field in batch and field not in context:
                 problems.append(f'batch.{field} 未由整批声明。不得自设共享条件，将本会话的执行步骤放到 execution')
     for key, value in context.items():
-        if key in batch and not _agrees(key, batch[key], value):
+        target = doc if key in ROOT_FIELDS else batch
+        if key in target and not _agrees(key, target[key], value):
             prefix = 'MAP-01 ' if key in ('schema','revision') else ''
             problems.append(f'{prefix}batch.{key} 与冻结声明不符，须保持 ' +
                             json.dumps(value, ensure_ascii=False))
     if not problems:
         for key, value in context.items():
-            if key not in batch:
-                batch[key] = deepcopy(value)
+            target = doc if key in ROOT_FIELDS else batch
+            if key not in target:
+                target[key] = deepcopy(value)
     return problems
 
 
@@ -239,83 +312,29 @@ def _take(slots, count, *, tail=False, spread=False):
     return result
 
 
-def _memory_sizes(sizes, total, maximum, low, high, same_cap, cross_min):
-    """Fit source turns and reserve a same-session target in each later memory group."""
-    minimum = (total + maximum - 1) // maximum
-    fallback = None
-    for groups in range(min(len(sizes), total-low), minimum-1, -1):
-        base, extra = divmod(total, groups)
-        balanced = [base+1] * extra + [base] * (groups-extra)
-        for width in range(1, min(groups, same_cap+1)+1):
-            # Cross-session quotas alone do not prohibit additional same-session targets.
-            count = max(low, cross_min + width - 1)
-            if count > min(high, total-groups):
-                break
-            if count > width * (maximum-1):
-                continue
-            small = (base-1)*width
-            if (balanced[-1] > 1 and small + max(0, width+extra-groups) >= count):
-                return balanced, count
-            if small + min(width, extra) >= count:
-                return balanced[::-1], count
-            # A strict cross-session tail may fit only with an uneven layout.
-            # Prefer a balanced solution if any lower concurrency permits one.
-            if fallback is None and width < groups:
-                tail = count + width
-                head = total - tail
-                if groups-width <= head <= (groups-width)*maximum:
-                    a,b = divmod(head, groups-width)
-                    c,d = divmod(tail, width)
-                    split = [a+1]*b + [a]*(groups-width-b) + [c]*(width-d) + [c+1]*d
-                    fallback = split, count
-    if fallback:
-        return fallback
-    raise ValueError('自动分组无法为记忆配额保留组内来源轮，请调整分组上限或明确指定 --plan')
-
-
-def _auto_parts(total, maximum, workers, quotas):
+def _auto_parts(total, maximum, workers, quotas, environment):
+    """Partition independently constrained axes while retaining complete memory chains."""
+    import session_plan
     sizes = list(volumes(total, maximum, workers=workers))
-    plain = [dict(turns=n, request='') for n in sizes]
-    if len(sizes) == 1 or not isinstance(quotas, dict) or not quotas:
-        return plain
+    if not isinstance(quotas,dict) or not quotas:
+        return [dict(turns=n,request='') for n in sizes]
     scenes = _exact(quotas, 'scenes', SCENES)
     tasks = _exact(quotas, 'tasks', PARENT)
     context = _exact(quotas, 'context', CTX)
     dimensions = _exact(quotas, 'dimensions', DIM.values())
     difficulty = _exact(quotas, 'difficulty', LEVELS)
-    memory = PARENT['记忆检索']
-    memory_dim = DIM['context_memory']
-    # Scene, task, context and the memory dimension constrain the same slots.
-    # Do not turn an interval or an unspecified label into a new hard quota.
     linked = None not in (scenes, tasks, context, dimensions)
+    chains = []
     if linked:
-        fixed = {scene: sum(tasks[t] for t in children) for scene, children in SCENES.items()
-                 if all(t in tasks for t in children)}
-        fixed.update(scenes)
-        if set(SCENES) - set(fixed) == {memory}:
-            fixed[memory] = total - sum(fixed.values())
-        def limits(axis, key):
-            value = quotas.get(axis, {}).get(key, [0,total])
-            return (value,value) if type(value) is int else value
-
-        def axis_bounds(axis, keys):
-            pairs = [limits(axis,key) for key in keys]
-            return sum(a for a,_ in pairs), sum(b for _,b in pairs)
-
-        # Reserve only what is necessary. Ranges stay whole-batch constraints.
-        ordinary = [label for label in DIM.values() if label != memory_dim]
-        bounds = [limits('scenes',memory), limits('dimensions',memory_dim),
-                  axis_bounds('tasks',SCENES[memory]), axis_bounds('context',CTX),
-                  (max(0,total-axis_bounds('dimensions',ordinary)[1]),total)]
-        if memory in fixed:
-            bounds.append((fixed[memory],fixed[memory]))
-        required = max(low for low,_ in bounds)
-        ceiling = min(high for _,high in bounds)
-        if required > ceiling:
-            raise ValueError('记忆场景、任务、上下文与维度配额冲突，请核对 --quotas 或明确指定 --plan')
-        if required:
-            sizes, required = _memory_sizes(sizes, total, maximum, required, ceiling,
-                                            limits('context',CTX[0])[1], limits('context',CTX[1])[0])
+        same,cross = session_plan.memory_targets(quotas,total)
+        chains = session_plan.memory_groups(total,cross,min(maximum,32),environment)
+        if chains:
+            remaining = total-sum(sum(lengths) for lengths,_ in chains)
+            sizes = [sum(lengths) for lengths,_ in chains]
+            if remaining:
+                sizes.extend(volumes(remaining,maximum,workers=workers))
+    if len(sizes)==1 and not chains:
+        return [dict(turns=total,request='')]
     assigned = [{} for _ in sizes]
 
     def set_counts(axis, label, values):
@@ -324,82 +343,123 @@ def _auto_parts(total, maximum, workers, quotas):
 
     if linked:
         available = list(sizes)
-        reserved = _take([n-1 for n in sizes], required, tail=True)
-        for i, n in enumerate(reserved):
-            available[i] -= n
-        # Keep related tasks together. Leave conversation turns near the end for
-        # memory sources, without manufacturing an extra user requirement.
-        order = [s for s in SCENES if s not in (memory,'闲聊与陪伴')] + ['闲聊与陪伴',memory]
-        for scene in order:
+        for scene in SCENES:
             children = [t for t in SCENES[scene] if t in tasks]
-            if scene=='闲聊与陪伴' and '日常交流' in children and any(reserved):
-                # Keep natural fact providers available when memory sessions start.
-                children.sort(key=lambda t:t=='日常交流')
-            if scene == memory:
-                slots = list(reserved)
-            else:
-                need = scenes.get(scene, sum(tasks[t] for t in children))
-                slots = _take(available, need)
+            slots = _take(available,scenes.get(scene,sum(tasks[t] for t in children)))
             if scene in scenes:
                 set_counts('scenes', scene, slots)
             for task in children:
-                set_counts('tasks', task, _take(slots, tasks[task]))
-        if context:
-            # Each memory group after the first must begin with a session that
-            # supplies its own fact and uses it in that same session (MEM-04).
-            start = next((i for i,n in enumerate(reserved) if n), len(sizes))
-            minimum = [int(i > start) for i in range(len(sizes))]
-            slots = [n-m for n,m in zip(reserved, minimum, strict=True)]
-            if CTX[0] in context:
-                extra = _take(slots, context[CTX[0]] - sum(minimum), tail=True)
-                set_counts('context', CTX[0], [a+b for a,b in zip(minimum, extra, strict=True)])
-            if CTX[1] in context:
-                set_counts('context', CTX[1], _take(slots, context[CTX[1]]))
-        free = [n-m for n,m in zip(sizes, reserved, strict=True)]
+                set_counts('tasks', task, _take(slots,tasks[task]))
+        reserved = [c for _,c in chains]+[0]*(len(sizes)-len(chains))
+        short = _take([n-k for n,k in zip(sizes,reserved)],same,spread=True)
+        if CTX[0] in context:
+            set_counts('context',CTX[0],short)
+        if CTX[1] in context or cross:
+            set_counts('context',CTX[1],reserved)
+        memory = [a+b for a,b in zip(short,reserved)]
+        free = [n-m for n,m in zip(sizes,memory)]
         for label in DIM.values():
             if label not in dimensions:
                 continue
             count = dimensions[label]
-            # Cover non-memory turns first when every ordinary dimension is
-            # bounded. Additional scoring dimensions may overlap on a turn.
-            if label == memory_dim:
-                values = reserved
-            elif set(DIM.values()) - set(quotas.get('dimensions',{})) <= {memory_dim}:
-                first = _take(free, min(count, sum(free)), spread=True)
-                remaining = [n-a for n,a in zip(sizes, first, strict=True)]
-                extra = _take(remaining, count-sum(first), spread=True)
-                values = [a+b for a,b in zip(first, extra, strict=True)]
+            if label == DIM['context_memory']:
+                values = memory
+            elif set(DIM.values()) - set(quotas.get('dimensions',{})) <= {DIM['context_memory']}:
+                first = _take(free, min(count,sum(free)),spread=True)
+                extra = _take([n-a for n,a in zip(sizes,first)],count-sum(first),spread=True)
+                values = [a+b for a,b in zip(first,extra)]
             else:
-                values = _take(list(sizes), count, spread=True)
-            set_counts('dimensions', label, values)
+                values = _take(list(sizes),count,spread=True)
+            set_counts('dimensions',label,values)
     if difficulty:
         free = list(sizes)
         for label in LEVELS:
             if label in difficulty:
-                set_counts('difficulty', label, _take(free, difficulty[label], spread=True))
-    # Tool counts are not turn counts and never grant tool use.
-    return [dict(turns=n, request='', **({'quotas': q} if q else {}))
-            for n, q in zip(sizes, assigned, strict=True)]
+                set_counts('difficulty',label,_take(free,difficulty[label],spread=True))
+    parts = [dict(turns=n, request='', **({'quotas': q} if q else {}))
+             for n,q in zip(sizes,assigned,strict=True)]
+    for p,(lengths,_) in zip(parts,chains):
+        p['session_lengths']=lengths
+    return parts
 
 
-def plan(total, maximum, parts, *, workers=1, quotas=None, offset=0):
+def _features(parts, environment):
+    """Route commissioned capabilities to relevant groups, without granting tool access."""
+    targets = environment.get('coverage_targets',{})
+    if not targets and not any(p.get('features') for p in parts):
+        return
+    from dataset_insights import ACTIONS, feature_catalog
+    catalog = feature_catalog()
+    requested = list(targets.get('features',[]))
+    scope = environment.get('tools')
+    if targets.get('full'):
+        from dataset_insights import full_features
+        requested.extend(sorted(set(full_features(scope if scope is not None else TOOLS))-set(requested)))
+    assigned = {name for p in parts for name in p.get('features',[])}
+    for name in sorted(assigned) + [k for k in requested if k not in assigned]:
+        if name not in catalog:
+            raise ValueError('未知功能标识 '+name)
+        base = name.split('.')[0]
+        if base in TOOLS and scope is not None and base not in scope:
+            raise ValueError('指定功能缺少可用工具 '+name)
+        if base=='action':
+            action = ACTIONS[name[7:]]
+            if not action['active'] or action.get('ambiguous'):
+                raise ValueError('动作未开启或含义待核对，不能设为正向覆盖目标 '+name)
+            if scope is not None and not set(scope).intersection({'perform_robot_action','execute_robot_plan','render_output'}):
+                raise ValueError('指定动作缺少已声明的动作入口 '+name)
+        if name in assigned:
+            continue
+        # A theme (especially home automation) is not a fixed business scene.
+        # Prefer relevant groups without creating a score item, task or grant.
+        def priority(p):
+            tasks = {r.get('task') for r in p.get('outline',[]) if r.get('task')}
+            relevant = set()
+            if base in ('get_reminder_clock','web_search'):
+                relevant = {'实时查询','提醒管理','知识问答'}
+            elif 'reminder' in base:
+                relevant = {'提醒管理'}
+            elif base in ('capture_robot_camera','locate_target','identify_visible_people'):
+                relevant = {'看图识物'}
+            elif base in ('get_robot_status','adjust_volume','set_tts_voice'):
+                relevant = {'设备管理'}
+            elif base=='sleep_conversation':
+                relevant = {'交互控制'}
+            elif base!='home':
+                relevant = {'设备管理','表演互动'}
+            return (bool(relevant and tasks and not tasks.intersection(relevant)),
+                    len(p.get('features',[]))/p['turns'])
+        target = min(parts,key=priority)
+        target.setdefault('features',[]).append(name)
+
+
+def plan(total, maximum, parts, *, workers=1, quotas=None, offset=0, request=''):
     if type(total)!=int or total<1 or type(maximum)!=int or maximum<1:
         raise ValueError('轮数和分组大小应为正整数')
     if type(workers)!=int or not 1<=workers<=8:
         raise ValueError('出题并发数应在 1 到 8 之间')
     if parts is None:
         import session_plan
-        parts = session_plan.compose(total, maximum, quotas, offset)
+        environment = shared_context([],request,None)
+        parts = session_plan.compose(total, maximum, quotas, offset, environment=environment)
         if parts is None:
             # No complete scene inventory. Preserve specialist and flexible briefs.
-            parts = _auto_parts(total, maximum, workers, quotas)
+            parts = _auto_parts(total, maximum, workers, quotas, environment)
     if (not isinstance(parts,list) or not parts or
-        any(not isinstance(p,dict) or set(p)-{'request','turns','quotas','tools','session_lengths','coverage','quality','mix','outline'} or
+        any(not isinstance(p,dict) or set(p)-{'request','turns','quotas','tools','session_lengths','coverage','quality','mix','outline','features','challenge_hint'} or
             type(p.get('turns'))!=int or not 1<=p['turns']<=32 or
             not isinstance(p.get('request',''),str) for p in parts)
         or sum(p['turns'] for p in parts)!=total):
         raise ValueError('计划的各组需要完整依赖且轮数之和须等于目标')
-    return coverage_plan.validate_parts(parts)
+    coverage_plan.validate_parts(parts)
+    environment = shared_context(parts,request,None)
+    if environment.get('coverage_targets') or any(p.get('features') for p in parts):
+        parts = deepcopy(parts)
+        _features(parts,environment)
+    if not environment.get('speaker_c_reason') and any(
+            r.get('speaker')=='C' for p in parts for r in p.get('outline',[])):
+        raise ValueError('第三位说话人须在委托中给出 batch.speaker_c_reason')
+    return parts
 
 
 def merge(parts,quotas=None):
@@ -408,9 +468,17 @@ def merge(parts,quotas=None):
     batch={}
     cases=[]
     reference=None
+    extras={}
     rows=0
     for doc in parts:
         config=doc['batch']
+        if reference is not None and set(extras)!=(set(doc)&set(ROOT_FIELDS)):
+            raise ValueError('合并不能替其他分组增加记忆或身份条件')
+        for key in ROOT_FIELDS:
+            if key in doc:
+                if key in extras and not _agrees(key, extras[key], doc[key]):
+                    raise ValueError('分组间记忆、身份环境或预置版本不一致 '+key)
+                extras[key]=deepcopy(doc[key])
         # Never merge unrelated identities, tool grants, clocks or execution contexts.
         for k,v in config.items():
             if k in ('sessions','turns','execution','quotas','purpose','notes'):
@@ -438,7 +506,7 @@ def merge(parts,quotas=None):
     batch.update(sessions=len(cases),turns=rows)
     if quotas:
         batch['quotas']=quotas
-    return dict(batch=batch,cases=cases)
+    return dict(batch=batch,cases=cases,**extras)
 
 
 def _verified_turn(before, after, mapping):
@@ -458,6 +526,18 @@ def _verified_turn(before, after, mapping):
             start=token.end(2)
         chunks.append(original[start:])
         return ''.join(chunks)==current
+    if before.get('speaker','A')!=after.get('speaker','A'):
+        return False
+    if not matches(before.get('special_rules',''),after.get('special_rules',''),False):
+        return False
+    events,new_events=before.get('memory',[]),after.get('memory',[])
+    if len(events)!=len(new_events):
+        return False
+    for a,b in zip(events,new_events):
+        if any(a.get(k)!=b.get(k) for k in ('owner','kind','fact','version','authorized')):
+            return False
+        if any(not matches(a.get(k,''),b.get(k,''),False) for k in ('source','last_mention')):
+            return False
     if any(not matches(before.get(k,''),after.get(k,''),True) for k in ('text','reply')):
         return False
     left,right=before.get('points',{}),after.get('points',{})
@@ -513,6 +593,12 @@ def group_failures(doc, parts, tool_scope=None, *, first_group=1, designs=None, 
         return failures
     if not parts:
         return []
+    if request:
+        shared=shared_context(parts,request,tool_scope)
+        for field in (*ROOT_FIELDS,'coverage_targets'):
+            target=doc if field in ROOT_FIELDS else doc['batch']
+            if field in shared and not _agrees(field,shared[field],target.get(field)):
+                return [f'{field} 与冻结的整批委托不一致']
     from bumi import check_targets
     rows = make_grid(doc)
     if designs is not None and len(designs)!=len(rows):
@@ -553,6 +639,8 @@ def classify(old,updated,problems,approved=False):
     """Prohibit weakening an objective as a way of 'fixing' a rubric."""
     if approved:
         return
+    if old.get('speaker','A')!=updated.get('speaker','A'):
+        raise ValueError('不得在修订时更换原说话人身份')
     if old.get('text')!=updated.get('text') or old.get('task')!=updated.get('task'):
         raise ValueError('改动用户原话或考查任务需要明确授权')
     if set(old.get('points',{}))-set(updated.get('points',{})):
@@ -576,4 +664,5 @@ def summary(doc,issues,changed):
                 changed=len(set(changed)&keys),difficulty=dict(Counter(r[3] for _,r in rows)),
                 scenes=dict(Counter(r[1] for _,r in rows)),
                 tasks=dict(Counter(r[2] for _,r in rows)),
+                speakers=dict(Counter(t.get('speaker','A') for t in flatten(doc).values())),
                 quotas=doc['batch'].get('quotas',{}))

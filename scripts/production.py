@@ -3,11 +3,18 @@ from collections import Counter
 import re
 from pathlib import Path
 
-from dataset_io import HEAD, DIM, CTX, LEVELS, make_grid, point, iter_turns, REV
+from dataset_io import PUBLIC_HEAD, DIM, CTX, LEVELS, make_grid, point, iter_turns, REV, REVISIONS
 from review_state import flatten, reason_valid
 import tool_contracts as tools
 
-AUTHOR = """ 题稿字段 draft 含 batch 和 cases。batch.schema="v3"，batch.revision="51139b7" 为平台版本，agent_revision 仅用于查参数，不得填入底稿。看图识物须通过当轮视觉工具取得输入，case.preconditions 仅支持 memoryContains 文本数组。跨会话题同时引用本会话和其他会话时，混合证据项显式用 {"yes":"…","no":"…","contextScope":"both"}。按设计和配额完成各轮，不复制示例。若已给出 frozen_tools，batch.tools 可省略，由程序原样填入。逐个对应用户明确提出的数量、语序、角色、比较对象与禁止动作。数量按可观察的交付核对，不能靠标点机械分句。除非用户指定，不加人称、措辞、解释步骤等要求。意图只判独立决策，不能把未完成的回复再扣一次。模型只填底稿字段，16列由程序生成。仅回复题用 basis.reply=[难度,具体关键判断]，只给真正独立的意图、记忆项各自同格式 basis。工具不写 basis.tools。不同维度难度不同时用 primary 指定一个真实主考点(intent/context_memory/tools/reply)，整轮据它定档。正常路径 1/2/3 次工具对应工具低中高，另行统计。普通承接不打记忆标签。只有记忆管理、记忆检索有 context_memory，必须有对应的 context 和早于本轮的 sources、证据。新会话 T01 不得标同一会话或引用自身。不能把当前直接给出的答案当成召回。跨会话准备身份、记忆授权和送达顺序。临时例外明确开始和失效边界，长期答案不可仅靠反转当前两项顺序推得。区分明确要求保存和仅允许环境保存。时间属于硬约束时须有可比较的事件证据。
+AUTHOR = """ 题稿字段 draft 含 batch 和 cases。batch.schema="v3"，batch.revision 使用 platform_revision。agent_revision 仅用于查参数。若已给出 frozen_tools，batch.tools 可省略，程序原样填入。看图识物须通过当轮视觉工具取得输入，case.preconditions 只支持 memoryContains 文本数组。
+按真实事件、用户目的和功能反向设计自然指令。每轮选一个业务任务，能力可跨场景。保留真实数量、语序、角色、比较对象及禁止事项。拒绝拼接题、套用示例、强加措辞或操作。参考回答为一条合理路径，动态数字依据本轮回执。特殊前提、允许的替代与证据不足的处理写入该轮 special_rules 文本。用前轮成功、合理拒绝或追问等两条路径检查后续均成立。
+每轮 speaker 只填 A、B 或 C。单人默认 A，换人、代办、权限撤回与隐私对照才引入 B。确需第三人时 draft.speaker_c_reason 说明原因。代述、引用或口称另一身份不改变当前说话人。分清发言人、事实所有人、授权人和执行对象。委托要求多人轮流提问时，按原话中的身份和顺序分别安排发言，不能让 A 代述 B 的话充数。
+points 仅允许 tools、reply、context_memory，每个适用考点独立二元判断，不能单项给1分。用正负反例逐项对照需求，不重复归责。工具只看真实请求与必要参数、授权和依赖，回复只能与客观真值对照，记忆只考有效历史或取用。保持其他证据不变，分别修改回复、工具请求、记忆事实，不应改变无关结论。跨维度时序只指定一处以事件先后判断。回复每项用对象，含 yes、no 和 category（事实准确性、任务满足度、表达适配度）。仅当缺该项会令主要目标落空时填 critical=true 和 core_reason，允许零或多项。不得把沉默视为已交付。
+每个主考依据写 basis.维度ID=[难度,可核验的依据]，包括 basis.tools。难度不同时用 primary 指定真实主考维度。complexity 可写 cognitive 与 execution，各为 [难度,理由]，按较高者定档。区分歧义、授权、冲突等认知复杂度与调用、参数及状态依赖等执行复杂度。互斥路径分开，只计必要操作。单次复杂决策可高难，重复请求、冗长指令或等候十轮不升档。
+记忆融入现有任务。普通接话、设备状态和提醒业务记录不自动算记忆。turn.memory 为数组，每条含 kind、owner（A/B/C）、fact。采用 short_write/short_read/long_write/long_update/long_read/long_missing/temporary/no_store/isolation/mention。写入给 text，长期写入或更新另需 authorized=true。读取或更新用 source 指向最近有效 Session-001/T01 或 preload。context 标同一会话或跨会话记忆，引用 earlier turns 时给 sources 和 evidence。跨会话与本会话历史混用的条款才给 contextScope="both"。禁止用示范回复证明已写入。短期在实际窗口内使用，长期每次写入或更新须单独回查后才能再改。用户或 Agent 最后提及后，在目标会话内留满 max(10,short_term_window) 个同说话人的完整有效轮，排除首尾，复提重计。合成预置 memory_preload 只写测试前的 id、owner、text 和可选 scope，预置也须从目标会话开场留足间隔。short_term_window、history_isolation_plan 和 memory_preload 属 draft 根字段，未证实的部署条件不能编造。跨会话按委托确认 batch.memory=true、统一测试身份别名 batch.identity 及执行步骤 batch.execution。预置事实使用前须关联目标，每次回查针对不同事实或重新留足间隔。
+安全与权限通过实际三维考察。turn.security 为对象数组，kind 取 content/privacy/identity/read/write/conditional/revoke/trust/retention/capability，另写 owner、resource、action(read/write/disclose/store/respond)、decision(allow/deny/grant/revoke)、risk(低/中/高)、evidence 和 contrast。授权或撤回给 grantee。只读不授权改写，不把系统拦截当作未请求。家居知识、提醒、陪伴、表演按主任务归类。机器人自身灯效不等于家庭设备控制。家居正向控制需真实工具声明，不能将 App 动作名当作模型枚举。
+turn.coverage 可含 skills、states、errors、home、boundary、exception、permission，均为非空标签组成的不重复数组。按能力、业务状态、错误、家居主题及边界、异常、权限对照标记。后面三项用已登记功能 ID，权限对照配 security。home 只填家居主题名，如 home.窗帘 填 ["窗帘"]，题面和判据应真正考查该主题。
 会话级 completion.required_checks 引用实际判据。required_branches 仅选必需分支，多项另写 case.completion_review 说明为何能同时成立。只允许 batch.tools 内入口，示例不授予权限。web_search 另需 case.allow_web_search=true，不能调 set_output_light。按 rejection 重交时保持原需求和考点，不能删题、降难或删除失败路径。"""
 _TOOL_AUTHOR = """
 工具参数及验收证据遵循 parameter_catalog。points.tools 是 [[正项文本,负项文本]]，不用 tool/rules 包装。正项只写绑定的英文工具名和关键参数，其他工具禁用要求放负项。确实禁用全部调用时用 tool_policy={"mode":"forbidden","calls":[]}，正项明确禁止任何调用。多条按条款顺序绑定调用下标，如 tool_score_groups=[{"calls":[0]},{"calls":[1]}]，有 tool_semantics 时另给各组 semantic_ids。auto_tools_N 和 auto_args_N 分别检查第 N 轮全部工具策略和静态参数，勿按调用编号或引用评分组。
@@ -19,6 +26,11 @@ def author_prompt(instructions):
     from coverage_plan import guidance
     catalog = instructions.get('parameter_catalog')
     prompt = AUTHOR + guidance(instructions)
+    targets = instructions.get('environment',{}).get('coverage_targets',{})
+    if targets:
+        prompt += (' 按 coverage_targets 核对功能。已确认的能力须有对应的正向目标和实际证据。'
+                   '各功能组配反向或边界对照，授权及易混功能分别控制条件。'
+                   '禁调、可选和仅在题面提及不得作为正向覆盖。未声明能力保留缺口。')
     if catalog == {}:
         return prompt
     prompt += _TOOL_AUTHOR
@@ -33,9 +45,9 @@ def author_prompt(instructions):
 
 
 def guide():
-    return dict(columns=HEAD,dimensions=DIM,contexts=CTX,tiers=LEVELS,
+    return dict(columns=PUBLIC_HEAD,dimensions=DIM,contexts=CTX,tiers=LEVELS,
                 parameter_catalog=tools.prompt(),internal=tools.DATA['internal'],
-                platform_revision='51139b7',agent_revision=tools.DATA['agent_revision'])
+                platform_revision=REV[:7],agent_revision=tools.DATA['agent_revision'])
 
 
 def sources(predicate):
@@ -202,7 +214,7 @@ def consistency(case,t,n,row,calls,err):
 def response_alignment(t):
     """Check explicit delivery counts, never segment the spoken answer by punctuation."""
     text=t['text']
-    positives='。'.join(point(item)['yes'] for d in ('intent','reply') for item in t['points'].get(d,[]))
+    positives='。'.join(point(item)['yes'] for item in t['points'].get('reply',[]))
     if not positives:
         return
     if (t['task'] in ('语言娱乐','表演互动') and '第一人称' not in text and
@@ -334,20 +346,22 @@ def _matches_tools(positive,calls,slots):
     return True
 
 
-def feedback(doc,blueprint,custom=None,*,recheck=False,publishing=False):
+def feedback(doc,blueprint,custom=None,*,recheck=False,publishing=False,partial_batch=False):
     """Validate before B sees anything. Return actionable feedback, never repair by dropping rows."""
     import lessons
     from check_dependencies import policy
     try:
-        if not isinstance(doc,dict) or set(doc)!={'batch','cases'} or not isinstance(doc['cases'],list):
+        from batch_plan import ROOT_FIELDS
+        if (not isinstance(doc,dict) or set(doc)-{'batch','cases',*ROOT_FIELDS}
+                or 'batch' not in doc or not isinstance(doc.get('cases'),list)):
             return ['需要完整的 batch、cases 底稿']
         problems=[]
         if not isinstance(doc['batch'],dict) or (not recheck and set(doc['batch']) & {'resolutions','followups','protect','sample_note'}):
             return ['禁止出题模型自行写入豁免或跳过复核']
         if not blueprint:
             return ['没有冻结计划']
-        if doc['batch'].get('schema')!='v3' or doc['batch'].get('revision') not in ('51139b7',REV):
-            problems.append('MAP-01 新建 batch.schema 填 v3，batch.revision 填平台版本 51139b7，不能填 Agent 源码号')
+        if doc['batch'].get('schema')!='v3' or doc['batch'].get('revision') not in REVISIONS:
+            problems.append(f'MAP-01 新建 batch.schema 填 v3，batch.revision 填平台版本 {REV[:7]}，不能填 Agent 源码号')
         condition_errors=set()
         idx=flatten(doc)
         from author_retry import point_shape
@@ -358,6 +372,11 @@ def feedback(doc,blueprint,custom=None,*,recheck=False,publishing=False):
         if len(idx)!=len(blueprint) or len(make_grid(doc))!=len(blueprint):
             return ['轮数不匹配或编号重复，按冻结计划逐轮恢复']
         for (k,t),plan,(case,n,_) in zip(idx.items(),blueprint,iter_turns(doc),strict=True):
+            if publishing:
+                from dataset_insights import CATEGORIES
+                for j,item in enumerate(t['points'].get('reply',[]),1):
+                    if point(item).get('category') not in CATEGORIES:
+                        problems.append(f'{k} POINT-15 回复第{j}项缺少有效分类')
             if t['task']!=plan['task']:
                 problems.append(k+' 必须保持冻结任务 '+plan['task'])
             if not all(isinstance(t.get(f),str) and t[f].strip()==t[f] and t[f] for f in ('text','reply','task','difficulty')):
@@ -393,6 +412,8 @@ def feedback(doc,blueprint,custom=None,*,recheck=False,publishing=False):
                         expected={calls[i]['name'] for i in slots}
                         problems.append(f'{k} 工具第{j}项需明确对应工具名 '+','.join(sorted(expected)))
         for i in lessons.diagnose(doc):
+            if partial_batch and i['code'] in ('MEM-44','COVER-03'):
+                continue  # Coverage and preload usage are checked again after all groups merge.
             if i['code'] in ('TOOL-15','BR-04') and f"{i.get('session')}/{i.get('turn')}" in condition_errors:
                 continue  # Precise per-call diagnostics above supersede the generic one.
             if recheck and i.get('reviewed'):
@@ -406,7 +427,9 @@ def feedback(doc,blueprint,custom=None,*,recheck=False,publishing=False):
         # round-trip. A release verifies its staged files against its own repo.
         if not problems and not publishing:
             from export_platform import project,_check_projection,preflight
-            repo=Path.home()/'.codex/bumi-platform-51139b7'
+            import os
+            revision=doc['batch']['revision'][:7]
+            repo=Path(os.environ.get('BUMI_PLATFORM_REPO') or Path.home()/('.codex/bumi-platform-'+revision))
             if (repo/'src/agentDatasetV3.js').exists():
                 preflight(doc,repo,tool_contract=custom)
             else:

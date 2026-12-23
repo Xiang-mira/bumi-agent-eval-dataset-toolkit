@@ -139,11 +139,14 @@ class LocalAuthorTests(unittest.TestCase):
         plan = [dict(task=t['task'],ref=str(i)) for i,t in enumerate(
             t for c in doc['cases'] for t in c['turns'])]
         key = 'Session-005/T01'
+        doc['cases'][-1]['turns'][0]['sources']=['Session-002/T01']
         data = author_retry.prepare({},doc,plan,dict(errors=[key+' MEM-01 缺少证据']))
         target = data['targets'][0]
         self.assertEqual(target['key'],key)
         self.assertEqual(set(data['context']['Session-005']['read_only']),
                          {'Session-002/T01','Session-005/T02'})
+        self.assertEqual(data['short_term_window'],10)
+        self.assertNotIn('speaker',target['fields'])
         self.assertNotIn('task',target['fields'])
         self.assertNotIn('text',target['fields'])
 
@@ -164,18 +167,20 @@ class LocalAuthorTests(unittest.TestCase):
               patch.object(export_platform, '_check_projection', wraps=export_platform._check_projection) as check):
             self.assertFalse(production.feedback(doc, [dict(task='提醒管理')] * 2))
             self.assertEqual(project.call_count, 1)
-            self.assertEqual(check.call_count, 2 if (production.Path.home()/'.codex/bumi-platform-51139b7/src/agentDatasetV3.js').exists() else 1)
+            import os
+            repo=production.Path(os.environ.get('BUMI_PLATFORM_REPO') or production.Path.home()/('.codex/bumi-platform-'+doc['batch']['revision'][:7]))
+            self.assertEqual(check.call_count, 2 if (repo/'src/agentDatasetV3.js').exists() else 1)
 
     def test_full_mixed_quota_selects_bounded_examples_and_tools(self):
         tools = ['get_robot_status','adjust_volume','get_reminder_clock','get_reminders','create_reminder']
-        data = dict(request='按分组出题', part=dict(request='提醒管理、记忆检索、记忆管理',turns=6,
-                    quotas={'scenes':{'行动与办事':1,'个性化记忆':5}}), groups=2,
+        data = dict(request='按分组出题', part=dict(request='提醒管理、日常交流',turns=6,
+                    quotas={'scenes':{'行动与办事':1,'闲聊与陪伴':5}}), groups=2,
                     environment={'tools':tools}, examples=[read_json(ROOT/'assets/example.json')],
                     baseline=qa_contract.FACTS, **production.guide())
         author_payload.prepare(data, {'compact_input':True})
         self.assertEqual(set(data['parameter_catalog']), set(tools[2:]))
         self.assertIn('get_reminders', str(data['examples']))
-        self.assertIn('记忆检索', str(data['examples']))
+        self.assertIn('context_memory', str(data['examples']))
         self.assertNotIn('modify_reminder', str(data['examples']))
         self.assertNotIn('知识问答', str(data['examples']))
         self.assertEqual(data['environment']['tools'], tools)

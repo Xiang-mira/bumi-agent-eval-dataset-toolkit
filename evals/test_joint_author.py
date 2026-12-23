@@ -116,7 +116,7 @@ class JointAuthor(unittest.TestCase):
                 self.assertEqual(len(review_reuse.unpack(rows)),len(rows))
         first_zip=initial_report.download(self.store,result)
         t=deepcopy(result['doc']['cases'][0]['turns'][0])
-        t['points']['reply'][0][0]+='接受同义的数量表达。'
+        t['points']['reply'][0]['yes']+='接受同义的数量表达。'
         review_queue.mutate(self.store,key,result['version'],'edit',key='Session-001/T01',
                             turn=t,reason='核实同义表达不应失分，保持原数量。')
         prior_count=len(provider.calls)

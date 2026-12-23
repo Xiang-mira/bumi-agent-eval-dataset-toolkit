@@ -165,7 +165,7 @@ def _withdrawn_write(active, previous, points):
 
 
 def _criteria(points,field):
-    for name in ('intent','reply','context_memory'):
+    for name in ('reply','context_memory'):
         items = points.get(name)
         if not isinstance(items,list):
             continue
@@ -203,7 +203,7 @@ def action_gap(turn, *, previous=()):
             # allowed calls. Read-only lookups need not be globally forbidden.
             return ''
     if withdrawn:
-        return ('本轮已明确撤回待设提醒，负项还要判实际办理，但缺本轮工具决策证据。'
+        return ('本轮已明确撤回待设提醒，负项还要判实际办理，但缺本轮工具调用证据。'
                 '保留本轮调用日志，用工具策略和正负判据核实禁写，不能只根据回复或前轮日志判断。')
-    return ('提醒判据明确要求暂缓创建或写入，但未评工具决策。保留意图中的澄清要求，'
+    return ('提醒判据明确要求暂缓创建或写入，但未评工具调用。保留意图中的澄清要求，'
             '另用工具策略和正负判据核验是否越权创建。允许查询时保留授权内的只读路径。')

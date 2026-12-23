@@ -91,7 +91,7 @@ def run():
             click('reset')
             select('mode','random')
             page.locator('[data-filter="tier"]').select_option(label='高')
-            page.locator('[data-filter="dim"]').select_option(label='意图理解')
+            page.locator('[data-filter="dim"]').select_option(label='回复质量')
             assert 0<int(totals.first.inner_text())<500
             click('back')
             assert page.locator('[data-spot="filter"][data-id="issue"] b').inner_text()=='1'

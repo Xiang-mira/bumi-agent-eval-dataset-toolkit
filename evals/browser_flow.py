@@ -114,7 +114,7 @@ def main(args):
         click('nav:export')
         assert page.locator('[data-a="download:formal"]').is_disabled()
         click('nav:issues')
-        click('setTier:中')
+        page.locator('[data-k="difficulty"]').select_option('中')
         click('save')
         click('retain')
         click('commit')
@@ -158,9 +158,10 @@ def main(args):
         click('save')
         click('retain')
         click('commit')
-        assert inspect('S.doc.cases[0].turns[0].points.reply[0][1]').startswith('报错')
+        assert inspect('S.doc.cases[0].turns[0].points.reply[0].no').startswith('报错')
         print('OK: tool permissions, completion fields, paired criteria')
-        upload(ROOT / 'assets' / 'example.json')
+        save(fixture, example(False))
+        upload(fixture)
         assert inspect('S.blocked') == 0
         click('nav:data')
         click('row:1')
@@ -184,11 +185,11 @@ def main(args):
         assert inspect('S.ready'), inspect('S.report.issues')
         package = download('download:formal')
         with zipfile.ZipFile(package) as z:
-            assert len(json.loads(z.read('platform/agent-001.json'))['cases']) == 5
+            assert len(json.loads(z.read('platform/agent-001.json'))['cases']) == 6
         upload(package)
         assert not inspect('S.mismatch') and not inspect('S.ready')
         print('OK: review dependencies, reload, preflight, whole-batch export, import')
-        d = read_json(ROOT / 'assets' / 'example.json')
+        d = example(False)
         d['cases'][1]['turns'][0]['review'] = '提醒位置固定，用户分享喜悦，应自然接话。'
         file = scratch / 'revised.json'
         save(file, d)
@@ -212,7 +213,7 @@ def main(args):
             save(scratch/'lesson-input.json', bad)
             upload(scratch/'lesson-input.json')
             click('nav:issues')
-            click('setTier:高')
+            page.locator('[data-k="difficulty"]').select_option('高')
             click('save')
             click('retain')
             click('commit')

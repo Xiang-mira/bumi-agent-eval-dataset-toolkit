@@ -20,7 +20,7 @@ import initial_report
 import launch
 import performance
 import review_queue
-from dataset_io import HEAD, make_grid
+from dataset_io import PUBLIC_HEAD, public_row, make_grid
 from inspector import Handler, Server
 
 
@@ -63,11 +63,11 @@ class InitialReportTests(unittest.TestCase):
             self.assertEqual(draft.pop('quality_pending')['status'], 'reviewed')
             self.assertEqual(draft, s['source'])
             table = json.loads(files.read('dataset.json'))
-            self.assertEqual(table, [HEAD] + [row for _, row in make_grid(draft)])
+            self.assertEqual(table, [PUBLIC_HEAD] + [public_row(row) for _, row in make_grid(draft)])
             book = load_workbook(BytesIO(files.read('dataset.xlsx')))
             try:
                 self.assertTrue(book.active.protection.sheet)
-                self.assertIn('待修订', book.active['P2'].comment.text)
+                self.assertIn('待修订', book.active['L2'].comment.text)
                 self.assertEqual([[v or '' for v in row] for row in book.active.values], table)
             finally:
                 book.close()

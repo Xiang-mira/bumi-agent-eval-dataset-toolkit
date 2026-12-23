@@ -19,13 +19,20 @@ def derived_tier(turn):
     if not isinstance(points, dict) or not isinstance(basis, dict):
         return None
     active = [name for name in DIM if points.get(name)]
-    if primary is not None:
-        if primary not in active:
+    if not active or (primary is not None and primary not in active):
+        return None
+    if 'complexity' in turn:
+        profile = turn['complexity']
+        if (not isinstance(profile,dict) or set(profile)!={'cognitive','execution'}
+                or any(not isinstance(v,list) or len(v)!=2 or v[0] not in LEVELS
+                       or not reason_valid(v[1]) for v in profile.values())):
             return None
+        return max((v[0] for v in profile.values()),key=LEVELS.index)
+    if primary is not None:
         active = [primary]
     tiers = set()
     for name in active:
-        if name == 'tools':
+        if name == 'tools' and name not in basis:
             policy = turn.get('tool_policy', {})
             if not isinstance(policy, dict):
                 return None
@@ -33,12 +40,12 @@ def derived_tier(turn):
                 continue
             calls = policy.get('calls')
             if (policy.get('mode') != 'required' or not isinstance(calls, list) or
-                    not 1 <= len(calls) <= 3 or
+                    not calls or
                     any(not isinstance(c, dict) or c.get('condition') or c.get('optional') or
                         c.get('max_calls',1) != 1 for c in calls) or
                     turn.get('normal', list(range(len(calls)))) != list(range(len(calls)))):
                 return None
-            tiers.add(LEVELS[len(calls)-1])
+            tiers.add(LEVELS[min(2,len(calls)-1)])  # Legacy uncomplicated requests only.
         else:
             value = basis.get(name)
             if (not isinstance(value, list) or len(value) != 2 or value[0] not in LEVELS
@@ -139,49 +146,33 @@ def canonical_draft(raw):
     return doc, dict(counts)
 
 
-def _session_limits(plan, groups, overall, memory, contexts):
-    """Check feasible memory counts, including the order of the sessions (MEM-04)."""
-    same, cross = contexts
-
-    def options(part, bounds, in_tail):
-        if 'session_lengths' not in part:
-            # A flexible group can put all local targets in its first session.
-            # Continuing a memory tail requires at least one such local target.
-            n = part['turns']
-            pairs = {(a,b) for a in range(int(in_tail), n) for b in range(n-a)}
-        else:
-            pairs = {(0,0)}
-            for i, size in enumerate(part['session_lengths']):
-                # A local source must precede its target. Cross-session targets
-                # can use any position except those in the group's first session.
-                choices = [(a,b) for a in range(size)
-                           for b in range(size-a+1 if i else 1)]
-                pairs = {(s+a,c+b) for s,c in pairs for a,b in choices
-                         if a or b or not (in_tail or s or c)}
-        return [(a+b,a) for a,b in pairs if bounds[same][0] <= a <= bounds[same][1]
-                and bounds[cross][0] <= b <= bounds[cross][1]
-                and bounds[memory][0] <= a+b <= bounds[memory][1]]
-
-    # At each reachable total of memory turns, bit k marks k same-session
-    # targets. Keep the two counts correlated across independent groups.
-    reachable = {0:1}
-    low, high = overall[memory]
-    for i,(part, bounds) in enumerate(zip(plan,groups,strict=True),1):
-        choices = {tail:options(part,bounds,tail) for tail in {bool(n) for n in reachable}}
-        updated = {}
-        for n, mask in reachable.items():
-            for count, local in choices[bool(n)]:
-                if n+count <= high:
-                    updated[n+count] = updated.get(n+count,0) | (mask << local)
-        if not updated:
-            raise ValueError(f'第{i}组会话长度与记忆来源、配额或记忆会话尾序（MEM-04）冲突')
-        reachable = updated
-    for n, mask in reachable.items():
-        start = max(overall[same][0], n-overall[cross][1])
-        end = min(overall[same][1], n-overall[cross][0])
-        if n >= low and start <= end and (mask >> start) & ((1 << (end-start+1))-1):
-            return
-    raise ValueError('会话长度与整批同一会话、跨会话记忆配额或记忆会话尾序（MEM-04）冲突')
+def _cross_capacity(part, shared):
+    """Only a complete target dialogue contributes to a long recall interval."""
+    window = max(10,shared.get('short_term_window',10))
+    preload = bool(shared.get('memory_preload'))
+    if not part.get('session_lengths'):
+        return max(0,part['turns']-window-int(not preload))
+    total = pos = 0
+    for j,n in enumerate(part['session_lengths']):
+        rows = part.get('outline',[])[pos:pos+n]
+        pos += n
+        if not j and not preload:
+            if any(r.get('context')==CTX[1] for r in rows):
+                raise ValueError('跨会话记忆缺少前一会话来源或预置事实')
+            continue
+        # Only explicitly scheduled speakers constrain planning. At submission
+        # the memory validator additionally excludes empty/repeated intervals.
+        if not rows:
+            total += max(0,n-window)
+            continue
+        for i,row in enumerate(rows):
+            speaker = row.get('speaker')
+            possible = max(sum(r.get('speaker',candidate)==candidate for r in rows[:i])
+                           for candidate in ((speaker,) if speaker else ('A','B','C')))
+            if row.get('context')==CTX[1] and possible<window:
+                raise ValueError(f'跨会话记忆须在目标会话内先留满 {window} 个同身份完整轮次')
+            total += int(possible>=window)
+    return total
 
 
 def check_plan(parts, total, quotas, *, request='', limit=10, workers=1):
@@ -189,12 +180,11 @@ def check_plan(parts, total, quotas, *, request='', limit=10, workers=1):
     import batch_plan
     if type(total) is not int or total < 1:
         raise ValueError('轮数必须为正整数')
-    plan = batch_plan.plan(total, limit, parts, workers=workers, quotas=quotas)
+    plan = batch_plan.plan(total, limit, parts, workers=workers, quotas=quotas, request=request)
     scope = batch_plan.declared_tools(plan, request)
     shared = batch_plan.shared_context(plan, request, scope)
     allowed = dict(scenes=set(PARENT.values()), tasks=set(PARENT), difficulty=set(LEVELS),
                    context=set(CTX), dimensions=set(DIM.values()), tools=set(TOOLS))
-    memory = ('scenes', '个性化记忆')
     memory_dim = ('dimensions', DIM['context_memory'])
     contexts = [('context', name) for name in CTX]
     def bounds(q, n, group, *, coverage=None, lengths=None, batch=None, part=None):
@@ -249,7 +239,7 @@ def check_plan(parts, total, quotas, *, request='', limit=10, workers=1):
                 constrain(('tasks',t),fixed[t],fixed[t]+available[scene])
             context_counts = Counter(r.get('context') for r in rows)
             for name in CTX:
-                constrain(('context',name),context_counts[name],context_counts[name])
+                constrain(('context',name),context_counts[name],context_counts[name]+context_counts[None])
         children = {scene:[('tasks', t) for t,parent in PARENT.items() if parent==scene]
                     for scene in allowed['scenes']}
         for scene, tasks in children.items():
@@ -258,12 +248,12 @@ def check_plan(parts, total, quotas, *, request='', limit=10, workers=1):
         multi = 0
         if coverage:
             multi = coverage['multi_min']
-            floors = coverage['intent_min']
+            floors = coverage['memory_min']
             for scene, minimum in floors.items():
                 constrain(('scenes',scene),minimum,n)
-            constrain(('dimensions',DIM['intent']),sum(floors.values()),n)
+            constrain(memory_dim,sum(floors.values()),n)
         if batch:
-            for key in ordinary:
+            for key in [*ordinary,memory_dim,*contexts]:
                 constrain(key,0,batch[key][1])
         mix = (part or {}).get('mix',{})
         peaks = mix.get('peaks',[])
@@ -273,41 +263,28 @@ def check_plan(parts, total, quotas, *, request='', limit=10, workers=1):
             constrain(('difficulty','中'),peaks.count('中'),n)
             constrain(('difficulty','高'),peaks.count('高'),sum(k for k,v in zip(lengths,peaks) if v=='高'))
         bands = mix.get('scenes',{})
-        memory_extra = 0
         if bands:
             constrain(('dimensions',DIM['reply']),sum(b['reply'][0] for b in bands.values()),
                       sum(b['reply'][1] for b in bands.values()))
-            multi = max(multi,sum(b['multi'][0] for scene,b in bands.items() if scene!=memory[1]))
-            memory_extra = bands.get(memory[1],{}).get('multi',[0])[0]
-        # A memory task needs a preceding source inside its own group, whether
-        # that source is in the same session or in a previous complete session.
+            multi = max(multi,sum(b['multi'][0] for b in bands.values()))
         if shared.get('memory') is False:
             if result[contexts[1]][0]:
                 raise ValueError(f'{group} 已明确关闭记忆，不能要求跨会话记忆配额')
             result[contexts[1]] = (0,0)
-        if lengths:
-            constrain(contexts[0],0,n-len(lengths))
-            constrain(contexts[1],0,n-lengths[0])
-        # Every turn needs at least one scoring dimension, even if several
-        # dimensions may share it. Only a memory turn can cover a shortfall.
-        capacity = sum(result[k][1] for k in ordinary)
-        low = max(n+multi+memory_extra-capacity, result[memory][0], result[memory_dim][0],
-                  sum(result[k][0] for k in contexts))
-        if multi and low+multi > n:
-            raise ValueError(f'{group} 非记忆多维轮下限与记忆或维度配额冲突')
-        if low >= n:
-            raise ValueError(f'{group} 缺少记忆来源轮，请在组内先安排非记忆任务提供事实')
-        constrain(memory,low,min(n-max(1,multi),result[memory_dim][1],sum(result[k][1] for k in contexts)))
+        if part:
+            cap = _cross_capacity(part,shared)
+            constrain(contexts[1],0,cap)
+        # Context is independent of the business scenario. A first-turn
+        # short write or an isolation test can itself be a memory target.
+        constrain(memory_dim,sum(result[k][0] for k in contexts),
+                  sum(result[k][1] for k in contexts))
+        dimensions = [*ordinary,memory_dim]
+        for key in dimensions:
+            other = [result[k][1] for k in dimensions if k!=key]
+            constrain(key, max(n+multi-sum(other),multi-min(other)), n)
+        distribute(contexts,*result[memory_dim])
         for kind in ('scenes','difficulty'):
             distribute([(kind,label) for label in allowed[kind]],n,n)
-        constrain(memory_dim,*result[memory])
-        distribute(contexts,*result[memory])
-        # A multi turn needs two distinct dimensions. A memory multi turn
-        # already has its memory label and needs one ordinary label as well.
-        needed = n-result[memory][1]+multi+memory_extra
-        for key in ordinary:
-            others = [result[k][1] for k in ordinary if k != key]
-            constrain(key,max(needed-sum(others),multi-min(others)),n)
         for scene, tasks in children.items():
             distribute(tasks,*result['scenes',scene])
         return result
@@ -316,34 +293,11 @@ def check_plan(parts, total, quotas, *, request='', limit=10, workers=1):
     overall = bounds(quotas, total, '整批', coverage=coverage)
     groups = [bounds(p.get('quotas'), p['turns'], f'第{i}组', coverage=p.get('coverage'),
                      lengths=p.get('session_lengths'), batch=overall, part=p) for i,p in enumerate(plan,1)]
-    # MEM-04: once a memory session starts, every subsequent session must
-    # contain a memory task. A later independent group starts from scratch.
-    # A group containing only cross-session targets may start the tail, but
-    # cannot follow it: its own first complete session must provide a source.
-    same = contexts[0]
-    earliest = max(0, len(groups)-1-overall[same][1])
-    for i,g in enumerate(groups):
-        if not g[memory][1]:
-            earliest = max(earliest, i+1)
-        elif not g[same][1]:
-            earliest = max(earliest, i)
-    for i,g in enumerate(groups[:earliest]):
-        if g[memory][0]:
-            raise ValueError(f'第{i+1}组后仍需单独的非记忆会话，请将记忆会话排在整批末尾')
-        for key in (memory, memory_dim, *contexts):
-            g[key] = (0,0)
-    tail = False
-    for g in groups[earliest:]:
-        if tail:
-            for key in (memory, memory_dim, same):
-                g[key] = max(g[key][0],1),g[key][1]
-        tail = tail or g[memory][0]>0
+    # Memory can occur in every group. Check aggregate feasibility after
+    # applying per-group windows so extra workers never manufacture capacity.
     for key, (low, high) in overall.items():
         if sum(g[key][0] for g in groups) > high or sum(g[key][1] for g in groups) < low:
             raise ValueError(f'{key[1]} 分组与总配额冲突')
-    if (any('session_lengths' in p for p in plan)
-            and (overall[memory][0] or any(g[memory][0] for g in groups))):
-        _session_limits(plan, groups, overall, memory, contexts)
     return scope
 
 
@@ -401,7 +355,7 @@ def group_plan(state):
         import batch_plan
         return batch_plan.plan(state['target'], state['limit'], None,
                                workers=state.get('frozen', {}).get('author_workers', 1),
-                               quotas=state.get('quotas'))
+                               quotas=state.get('quotas'),request=state.get('request',''))
     # Older automatic jobs had a five-turn starter followed by limit-sized groups.
     total, limit = state['target'], state['limit']
     first = min(total, limit, 5)

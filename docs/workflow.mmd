@@ -1,23 +1,13 @@
-flowchart TB
-    D["用户建集需求"] --> P["整批规划<br/>场景与任务 → 会话与轮次<br/>维度与难度 → 考点与历史去重"]
-    P --> A["模型 A · 按完整会话直接出题<br/>考点说明与题稿一次提交"]
-    A --> V["程序校验<br/>核对覆盖、来源和工具权限"]
-    V -->|通过即可开始| B["模型 B · 逐轮独立盲审<br/>只看当轮可见材料"]
-    B --> S["全批封存<br/>收齐并锁定所有结论"]
-    S --> Q["模型 B · 开卷核验<br/>对照题稿、证据与判据"]
-    Q --> R["交付只读首审包<br/>评测原稿、逐轮报告与修订建议"]
-    R -. 有待办 .-> T["按需修订或人工裁决<br/>确认改稿后复检"]
-    T -->|整批通过| G["核对正式导出条件"]
-    R -->|整批通过| G
-    G -->|满足条件| X["用户正式导出"]
-
-    classDef core fill:#e5f5e9,stroke:#78b999,color:#103e32,stroke-width:1.5px
-    classDef done fill:#074b39,stroke:#074b39,color:#fff,font-weight:bold
-    classDef base fill:#fff,stroke:#98bda9,color:#103e32
-    classDef optional fill:#fff5e6,stroke:#ca8c45,color:#813d03
-    class D,V,S,G base
-    class P,A,B,Q core
-    class R,X done
-    class T optional
-    linkStyle default stroke:#137253,stroke-width:2px
-    linkStyle 7 stroke:#bc741d
+flowchart LR
+    A[建集要求与已确认能力] --> B[规划完整会话和覆盖目标]
+    B --> C[出题模型生成题稿]
+    C --> D[程序检查与独立质检]
+    D --> E{整批通过？}
+    E -->|有待办| F[修订预览或人工裁决]
+    F --> G[用户应用建议或自行修改]
+    G --> D
+    E -->|通过| H[检测器查看与可选抽检]
+    H -->|发现问题| F
+    H -->|用户导出| I[主表、底稿、报告与交接文件]
+    E -.通过复检的修订.-> J[经验和规则候选]
+    J -.下批读取.-> B

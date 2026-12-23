@@ -7,7 +7,7 @@ import sys
 
 from test_dual import ROOT,Fixture
 from dual import Store,job,Engine,Unavailable,adjudicate,deliver,flatten,read_json
-from dataset_io import save,read_grid,make_grid
+from dataset_io import save,read_grid,make_grid,public_row
 from review_state import digest
 from lessons import diagnose
 
@@ -27,6 +27,7 @@ class LargeFixture(Fixture):
 
 def batch(count):
     d=read_json(ROOT/'assets/example.json')
+    d.pop('short_term_window', None)
     d['batch'].pop('quotas')
     d['batch'].update(turns=count,sessions=count,memory=False,protect=['Session-002'])
     template=d['cases'][0]
@@ -37,7 +38,7 @@ def batch(count):
         t=c['turns'][0]
         t['text']=f'图书馆分馆{j}的借阅证最多同时借{j+3}本，已借三本，我还能借几本？只说数量，别再查了。'
         t['reply']=f'还能借{j}本。'
-        t['points']['reply'][0][0]=f'只说明剩余额度为{j}本。'
+        t['points']['reply'][0]['yes']=f'只说明剩余额度为{j}本。'
         t['review']=f'上限扣除三本后为{j}本，允许等义说法。'
         d['cases'].append(c)
     return d
@@ -79,7 +80,7 @@ def execute(root,count,repo):
     meta=read_json(full/'manifest.json')
     assert meta['rows']==meta['sessions']==count
     grid=read_grid(full/'dataset.xlsx')
-    assert [r for _,r in grid]==[r for _,r in make_grid(d)]
+    assert [public_row(r) for _,r in grid]==[public_row(r) for _,r in make_grid(d)]
     ids=[c['sample_id'] for p in (full/'platform').glob('*.json') for c in read_json(p)['cases']]
     assert len(ids)==len(set(ids))==count
     assert set(ids)=={c['sample_id'] for c in d['cases']}
@@ -95,6 +96,6 @@ if __name__=='__main__':
     p=argparse.ArgumentParser()
     p.add_argument('--out',type=Path,required=True)
     p.add_argument('--count',type=int,default=1000)
-    p.add_argument('--repo',type=Path,default=Path.home()/'.codex/bumi-platform-51139b7')
+    p.add_argument('--repo',type=Path,default=Path.home()/'.codex/bumi-platform-a6f88c3')
     opts=p.parse_args()
     execute(opts.out,opts.count,opts.repo)

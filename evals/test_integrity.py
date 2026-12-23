@@ -11,7 +11,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'scripts'))
 import bumi
-from dataset_io import grid_rows, HEAD, read_grid, read_json, save, workbook, make_grid
+from dataset_io import grid_rows, HEAD, public_row, read_grid, read_json, save, workbook, make_grid
 from feedback import run
 from inspector_io import load_inputs
 from inspector_work import Work, archived_report, example
@@ -34,7 +34,7 @@ class Integrity(unittest.TestCase):
 
     def test_stale_dimensions_and_original_rows(self):
         rows = make_grid(self.doc)
-        rows = [(num + 1 if num > 2 else num, r) for num, r in rows]
+        rows = [(num + 1 if num > 2 else num, public_row(r)) for num, r in rows]
         # A workbook can include physical blank lines; write one in with openpyxl.
         from openpyxl import load_workbook
         p = self.folder/'source.xlsx'
@@ -48,11 +48,11 @@ class Integrity(unittest.TestCase):
             for name in src.namelist():
                 raw = src.read(name)
                 if name == 'xl/worksheets/sheet1.xml':
-                    self.assertIn(b'A1:P9', raw)
-                    raw = raw.replace(b'A1:P9', b'A1:P8')
+                    self.assertIn(b'A1:L9', raw)
+                    raw = raw.replace(b'A1:L9', b'A1:L8')
                 dst.writestr(name, raw)
-        self.assertEqual(read_grid(p), rows)
-        self.assertEqual(load_inputs({'x.xlsx': p.read_bytes()})['rows'], rows)
+        for parsed in (read_grid(p), load_inputs({'x.xlsx': p.read_bytes()})['rows']):
+            self.assertEqual([(n, public_row(r)) for n, r in parsed], rows)
 
     def test_short_rows_whitespace_and_notes(self):
         rows = make_grid(self.doc)
@@ -70,8 +70,7 @@ class Integrity(unittest.TestCase):
         doc['batch'].update(schema='v2', timezone='Asia/Tokyo')
         doc['batch'].pop('turns')
         t = doc['cases'][0]['turns'][0]
-        y, n = t['points']['reply'][0]
-        t['points']['reply'][0] = dict(yes=y, no=n, critical=True)
+        t['points']['reply'][0]['critical'] = not t['points']['reply'][0].get('critical')
         found = []
         changes = bumi.changes_from(self.doc, doc, found, 'revise', [], 'G')
         self.assertEqual({f for c in changes for f in c['fields']}, {'schema', 'timezone', 'turns', '配套规则'})
@@ -91,7 +90,7 @@ class Integrity(unittest.TestCase):
         self.assertFalse(issues(self.doc))
 
     def test_sample_execution_and_original_lineage(self):
-        self.doc['batch']['execution'] = ['Session-002', 'Session-005/T01']
+        self.doc['batch']['execution'] = ['Session-003', 'Session-005/T01']
         part = sample(self.doc, 4)
         self.assertEqual(part['batch']['execution'], ['Session-002', 'Session-003/T01'])
         again = sample(part, 4)
@@ -108,6 +107,7 @@ class Integrity(unittest.TestCase):
         for n, case in enumerate(b['cases'], 1):
             case['sample_id'] = f'Session-{n:03}'
         b['cases'][-1]['turns'][1]['sources'] = ['Session-006/T01']
+        b['cases'][-1]['turns'][1]['memory'][0]['source'] = 'Session-006/T01'
         for group in b['cases'][4]['turns'][1]['tool_score_groups']:
             group['source']['row']+=1
         b['batch'].update(turns=8, sessions=6)

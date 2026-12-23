@@ -2,6 +2,7 @@
 import json
 import tool_contracts
 import re
+from dataset_io import REVISIONS
 from dataset_io import REV, TOOLS
 from review_state import digest, reason_valid
 
@@ -11,6 +12,7 @@ issues 每条另给 category，严格取 defect（有原话、题稿或实际契
 
 REVIEW += """ risks 中先前待核对问题须按本题旧 id 核对，不能凭 C 编号猜测对应关系。若旧问题经核实不成立，须在 reviews 用原 id 作键写出原话与具体证据。仍成立的同一条 SEM-01 可在本次 issues 对应项附 prior_id。不得以新一轮未提及代替核实。仅本次对话使用是范围限制，若用户未要求验证持久化，不得因为反例说“永久保存”就虚构后台检查。"""
 
+REVIEW += """ 按三维独立核验。工具调用只能依据授权、能力、请求、参数和事件顺序，拒绝用回复推断调用。回复只核对实际交付及客观真值。记忆按当前说话人与事实归属核对，不靠其他维度结果。每项要求的 checks 列全相关考点。反向检查未关联的考点，说明其独立授权、事实来源、必要前提或安全依据。没有依据的限制作 defect 反馈。逐项反查每项要求的出处与负例，明确指出外加要求、复合考点、重复归责、无人回答也通过等问题。只改一项证据做对照，验证其他维度保持独立。核对前轮成功、失败或澄清两条合法路径。含记忆时检查双方是否复提，身份切换、授权撤回、预置、摘要和旧事实泄题。禁止物理效果评分。单点只允许满足、违反、不适用或缺证，禁止部分给分。"""
 CATEGORIES = {'defect':'确定错误','missing':'缺少材料','dispute':'业务争议','advice':'优化建议'}
 # These are bounded facts, not claims about unspecified devices or active permissions.
 FACTS = {
@@ -40,7 +42,7 @@ def profile(raw):
     if raw is None:
         return {}
     if (not isinstance(raw, dict) or set(raw)!={'revision','source','tools'} or
-        raw['revision'] not in (REV, REV[:7]) or not reason_valid(raw['source']) or
+        raw['revision'] not in REVISIONS or not reason_valid(raw['source']) or
         not isinstance(raw['tools'],dict) or not raw['tools'] or set(raw['tools'])-set(TOOLS)):
         raise ValueError('请提供与平台匹配的版本、来源和工具契约')
     if not isinstance(raw['source'],str) or len(raw['source'])>300:
@@ -69,14 +71,14 @@ def profile(raw):
 
 def contract(batch,case,t,custom=None):
     revision=batch.get('revision')
-    matched=revision in (REV,REV[:7])
+    matched=revision in REVISIONS
     names=set(batch.get('tools',[]))
     content=json.dumps(t,ensure_ascii=False)
     relevant=sorted(name for name in TOOLS if name in content)
     return dict(revision=revision,baseline=REV,matched=matched,
         agent_revision=tool_contracts.DATA['agent_revision'],
         parameters=tool_contracts.prompt(relevant) if matched else {},
-        source='references/tools.md；51139b7 local-service/qa_text_tools.py、agent_argument_refs.py:58-62、robot_tool_contract.py:208,225',
+        source='references/tools.md；匹配版本 local-service/qa_text_tools.py、agent_argument_refs.py:58-62、robot_tool_contract.py:208,225',
         declared=sorted(names) if 'tools' in batch else None,
         allow_web_search=case.get('allow_web_search'),
         rules={n:FACTS[n] for n in relevant} if matched else {},
@@ -181,14 +183,9 @@ def gaps(k,view,blind,review,draft):
             category='dispute'
             why='需确认是否应额外考核长期行为。'+why
         if entry['status']=='covered' and goal['kind']=='result':
-            # Bare requests cannot attest to the spoken result. A tool criterion
-            # may itself explicitly check delivery, so route uncertain cases for review.
-            refs=entry['checks']
-            if all(r in controls or r.startswith('tools.') for r in refs):
-                linked=' '.join(checks[r]['positive'] for r in refs if r in checks)
-                if not re.search('回答|答复|说明|口播|正文|回复|告知|反馈|播报|报出|交代|text 中',linked):
-                    category='dispute'
-                    why='交付只关联了工具调用，需核对报错结果或漏答能否通过。'
+            if all(r in controls or r.startswith('tools.') for r in entry['checks']):
+                category='dispute'
+                why='文字交付仅关联工具请求，须独立核对漏答及错误回答。'
         if category:
             issue=finding(k,'REQ-01',ref,goal['goal']+'。'+why,entry['behavior'],
                           '从原话核实该要求，并检查正确行为与错误行为各自对应的条款。',category)

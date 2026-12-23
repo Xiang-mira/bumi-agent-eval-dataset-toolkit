@@ -134,7 +134,7 @@ class BenchmarkTests(unittest.TestCase):
         row=self.store.get(key)
         # Exercise real stored events and scene counts while isolating the package verifier.
         tasks=[next(t for t,s in bench.PARENT.items() if s==scene)
-               for scene in bench.QUOTAS for _ in range(10)]
+               for scene,n in bench.QUOTAS.items() for _ in range(n)]
         doc=dict(batch={},cases=[dict(sample_id=f'Session-{i:03}',turns=[dict(task=t,text=str(i))])
                                  for i,t in enumerate(tasks,1)])
         row.update(status='passed',doc=doc,source=doc,seals=bench.flatten(doc),review=bench.flatten(doc),

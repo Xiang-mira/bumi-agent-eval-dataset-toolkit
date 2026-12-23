@@ -303,7 +303,7 @@ def turn_checks(case, t, n, row, calls, slots, err):
         named = re.findall(r'(?:^|[，。！？、]|把|拿|用)([一-鿿]{2,8})那(?:份|个|本|件|张|条|盏|盆|只|幅)',text)
         if not any(name in prior for name in named):
             warn('SCN-03', '会话切换到独立娱乐任务，缺少明显承接', 'F', '通读上下轮，核实是否应另开会话')
-    basis = t.get('basis', {}).get('intent') if isinstance(t.get('basis'), dict) else None
+    basis = t.get('basis', {}).get(t.get('primary','reply')) if isinstance(t.get('basis'), dict) else None
     if row[3] == '高' and isinstance(basis, list) and len(basis) == 2 and re.search(
             '直接|无需|没有歧义', clean(basis[1])):
         warn('DIFF-06', '高难理由描述的是直接判断', 'basis', '说明条件、授权或改口怎样改变决策')

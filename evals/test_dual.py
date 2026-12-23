@@ -236,7 +236,7 @@ class DualTests(unittest.TestCase):
             for k,t in flatten(d).items():
                 results.extend(probes(t,int(k.rsplit('T',1)[1])))
                 results.extend(contrast(t))
-        self.assertEqual({r['code'] for r in results},{'MR%02d'%i for i in range(1,8)})
+        self.assertEqual({r['code'] for r in results},{'MR%02d'%i for i in range(1,13)})
         self.assertFalse([r for r in results if r.get('result')=='需复核'])
         self.assertEqual(unique_path(flatten(self.bad)[self.topic],True,2),True)
 

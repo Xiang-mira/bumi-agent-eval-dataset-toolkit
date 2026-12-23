@@ -308,11 +308,16 @@ def download(store, k, revision, kind, repo):
                 raise ValueError('平台包未完成离线导入和对账，无法下载')
             content = as_zip(release)
         else:
+            from delivery_bundle import companion
+            companion(folder,state['doc'],[],[],review=state['review'],
+                      revisions=[{key:r.get(key) for key in ('changes','reasons','linked')}
+                                 for r in state.get('revisions',[])],plan=state['frozen'].get('plan'))
             data = BytesIO()
             with ZipFile(data, 'w', ZIP_DEFLATED) as archive:
-                for path in sorted(folder.iterdir()):
-                    if path.is_file():
-                        archive.write(path, path.name)
+                for path in sorted(folder.rglob('*')):
+                    relative = path.relative_to(folder)
+                    if path.is_file() and (path.parent==folder or relative.parts[0]=='交付'):
+                        archive.write(path,relative.as_posix())
             content = data.getvalue()
         if store.rules() != state['frozen']['rules'] or store.get(k)['version'] != revision:
             raise ValueError('审核版本变化，请刷新后复核')

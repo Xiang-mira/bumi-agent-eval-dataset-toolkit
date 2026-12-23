@@ -18,7 +18,16 @@ import sys
 import tarfile
 import tempfile
 
-REVISION = "51139b762f7cd19f1b44718f0231adee39690bcb"
+REVISION = "a6f88c3a97bd37e05466fe44b43f81656790d949"
+LEGACY = "51139b762f7cd19f1b44718f0231adee39690bcb"
+# Each fingerprint covers every imported source, the corresponding UI entry
+# points and every top-level local-service Python file in the pinned commit.
+# Fingerprints are release constants, never supplied by a dataset or checkout.
+PINS = {
+    REVISION: (273, "8487b35c816bca7056fc7e56a5079f444000076049fdc4c4fddaf94019f3e917"),
+    LEGACY: (224, "48cbe1560e4d96da37b3ad25310020a477c4e99ca14c6ef955ba144d12b36a0b"),
+}
+BINARY = "config/agent-judge-binary.json"
 VERSIONS = {"bumi-agent-dataset-v3": "bumi-agent-judge-v7",
             "bumi-agent-dataset-v2": "bumi-agent-judge-v6"}
 MAX_BYTES = 8 * 1024 * 1024
@@ -43,28 +52,54 @@ def _run(cmd, data=b""):
     return proc.stdout
 
 
-def _snapshot(repo, revision, directory):
-    """Read only committed validators. Never import code from an input dataset."""
-    if not (isinstance(revision, str) and 7 <= len(revision) <= 40
-            and REVISION.startswith(revision)):
-        raise ValueError(f"此适配器只核验过 {REVISION}，目标修订需先确认并回归")
-    git = ["git", "--no-replace-objects", "-C", str(Path(repo).resolve())]
+def _committed_sources(repo, revision, sources):
+    git = ["git", "--no-replace-objects", "-C", str(repo)]
     head = _run(git + ["rev-parse", "--verify", "HEAD"]).decode().strip()
-    if head != REVISION:
-        raise ValueError(f"平台源码版本不符，当前 {head}，要求 {REVISION}")
+    if head != revision:
+        raise ValueError(f"平台源码版本不符，当前 {head}，要求 {revision}")
     if _run(git + ["diff", "--no-ext-diff", "--no-textconv", "--name-only", "HEAD",
-                   "--", *SOURCES]).strip():
+                   "--", *sources, "local-service"]).strip():
         raise ValueError("目标仓库有未提交的平台代码改动，请使用干净的指定提交")
-    blob = _run(git + ["archive", "--format=tar", REVISION, "--", *SOURCES])
+    blob = _run(git + ["archive", "--format=tar", revision, "--", *sources, "local-service"])
     with tarfile.open(fileobj=io.BytesIO(blob), mode="r:") as archive:
         for member in archive:
             name = member.name
             if (not member.isfile() or
-                    not (name in SOURCES[:-1] or re.fullmatch(r"local-service/[a-zA-Z0-9_]+\.py", name))):
+                    not (name in sources or re.fullmatch(r"local-service/[a-zA-Z0-9_]+\.py", name))):
                 continue
-            target = directory / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(archive.extractfile(member).read())
+            yield name, archive.extractfile(member).read()
+
+
+def _archive_sources(repo, sources):
+    for name in sources:
+        path = repo / name
+        if not path.is_file():
+            raise ValueError(f"平台归档不完整，缺少 {name}")
+        yield name, path.read_bytes()
+    for file in (repo / "local-service").glob("*.py"):
+        if file.is_file() and re.fullmatch(r"[a-zA-Z0-9_]+\.py", file.name):
+            yield "local-service/" + file.name, file.read_bytes()
+
+
+def _snapshot(repo, revision, directory):
+    """Pin the byte set before loading any JS or Python, including extracted archives."""
+    selected = next((rev for rev in PINS if revision in (rev, rev[:7])), None)
+    if selected is None:
+        raise ValueError(f"此适配器只核验过 {REVISION} 和 {LEGACY}，目标修订需先确认并回归")
+    root = Path(repo).resolve()
+    sources = SOURCES[:-1] + ((BINARY,) if selected == REVISION else ())
+    files = dict(_committed_sources(root, selected, sources) if (root / ".git").exists()
+                 else _archive_sources(root, sources))
+    digest = hashlib.sha256()
+    for name, data in sorted(files.items()):
+        digest.update(name.encode() + b"\0" + hashlib.sha256(data).digest())
+    if (len(files), digest.hexdigest()) != PINS[selected]:
+        raise ValueError(f"平台校验源码与 {selected[:7]} 的固定摘要不符，请使用未改动的目标版本")
+    for name, data in files.items():
+        target = directory / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    return selected
 
 
 def _functions(service, file, names, constants, namespace):
@@ -228,7 +263,13 @@ def _verify(path, repo, revision, profile_id):
     if profile_id is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", profile_id):
         raise ValueError("环境编号无效")
     with tempfile.TemporaryDirectory(prefix="bumi-verify-") as temp:
-        _snapshot(repo, revision, Path(temp))
+        selected = _snapshot(repo, revision, Path(temp))
+        scoring = {}
+        if selected == REVISION and data["schemaVersion"] == "bumi-agent-dataset-v3":
+            rubric = json.loads((Path(temp) / BINARY).read_text(encoding="utf-8"))
+            if rubric.get("pointScoring") != "binary" or rubric.get("version") != VERSIONS[data["schemaVersion"]]:
+                raise ValueError("平台原子考点评分契约不符")
+            scoring = {"point_scoring": "binary", "prompt_revision": rubric["promptRevision"]}
         if int(_run(["node", "-p", "process.versions.node.split('.')[0]"]).strip()) < 22:
             raise ValueError("请使用 Node.js 22 或以上版本")
         output = _frontend(temp, raw, data, profile_id)
@@ -241,7 +282,8 @@ def _verify(path, repo, revision, profile_id):
                 raise ValueError(f"前端展开与原始数据不符，{original['sample_id']}")
         back = _run([sys.executable, "-IBS", "-X", "utf8", str(Path(__file__).resolve()),
                      "--backend", temp], json.dumps(rows, ensure_ascii=False, allow_nan=False).encode())
-    return {**json.loads(back), "version": data["schemaVersion"], "revision": REVISION,
+    return {**json.loads(back), **scoring, "version": data["schemaVersion"], "revision": selected,
+            "validator_sha256": PINS[selected][1], "validator_files": PINS[selected][0],
             "rubric": VERSIONS[data["schemaVersion"]], "sha256": hashlib.sha256(raw).hexdigest(),
             "file_bytes": len(raw), "inspect_bytes": output["inspect_bytes"],
             "validate_bytes": output["validate_bytes"], "profile_id_bytes": len(profile_id or "x"*64),

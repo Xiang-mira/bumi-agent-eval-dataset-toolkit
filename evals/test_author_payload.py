@@ -8,7 +8,7 @@ from test_dual import Fixture, Engine, Store, job, read_json, digest, ROOT
 import author_payload
 import production
 import qa_contract
-from dataset_io import make_grid
+from dataset_io import make_grid, REV
 from export_platform import project, _check_projection
 from evidence import blind_groups
 
@@ -45,7 +45,7 @@ class AuthorPayload(unittest.TestCase):
         self.assertIn('get_reminders', production.guide()['parameter_catalog'])
 
     def test_missing_scope_mixed_groups_or_unverifiable_dependency_keep_full_material(self):
-        broken = payload('记忆检索')
+        broken = payload('日常交流')
         broken['examples'][0]['cases'][-1]['turns'][0]['sources'] = ['Session-999/T01']
         first = payload('日常交流')
         first['groups'] = 2
@@ -58,14 +58,14 @@ class AuthorPayload(unittest.TestCase):
                 self.assertEqual(compact(deepcopy(raw)), raw)
 
     def test_memory_sources_follow_selected_cases_in_order(self):
-        data = compact(payload('仅按配额', {'tasks': {'记忆检索': 5}}))
+        data = compact(payload('仅按配额', {'tasks': {'日常交流': 5}}))
         example = data['examples'][0]
         self.assertEqual(example['batch']['sessions'], 2)
         self.assertEqual(example['batch']['turns'], 3)
         self.assertNotIn('quotas', example['batch'])
         self.assertEqual(example['cases'][0]['turns'][0]['task'], '日常交流')
-        self.assertEqual([t['sources'] for t in example['cases'][1]['turns']],
-                         [['Session-001/T01'], ['Session-002/T01']])
+        self.assertEqual([t.get('sources') for t in example['cases'][1]['turns']],
+                         [None, ['Session-002/T01']])
         _check_projection(example, *project(example))
 
     def test_tool_evidence_and_reminder_dependency_chain(self):
@@ -122,7 +122,7 @@ class AuthorPayload(unittest.TestCase):
             self.assertEqual(second['blueprint'], state['blueprints'][0]['plan'])
             self.assertNotIn('slots', second)
             self.assertIn('MAP-01', str(second['rejection']['errors']))
-            self.assertEqual(state['doc']['batch']['revision'], '51139b7')
+            self.assertEqual(state['doc']['batch']['revision'], REV[:7])
 
     def test_switches_independent_and_omissions_preserve_assembled_draft(self):
         full = payload('日常交流')

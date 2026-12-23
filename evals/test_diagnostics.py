@@ -44,7 +44,7 @@ class Diagnostics(unittest.TestCase):
 
     def test_extracted_draft_without_metadata_or_context(self):
         d = extract(make_grid(self.doc))
-        del d['cases'][-1]['turns'][0]['context']
+        del d['cases'][-1]['turns'][1]['context']
         self.assertEqual(locate(d, "CASE-01", "error")["row"], 2)
         locate(d, "MEM-01", "error")
         locate(d, "REVIEW-01", "pending")
@@ -104,15 +104,15 @@ class Diagnostics(unittest.TestCase):
         locate(self.doc, 'ORDER-01', 'review')
 
     def test_recall_leak_and_unrelated_overlap(self):
-        self.memory[0]['text'] = '借书证是不是放在玄关的蓝盒子里。'
-        x = locate(self.doc, 'MEM-09', 'review')
-        self.assertEqual(x['field'], 'F')
-        self.memory[0]['text'] = '借书证平时放在什么地方。'
-        self.assertEqual(inspect(self.doc), [])
-        previous = deepcopy(self.dev[0])
-        previous['reply'] = '我看了提醒，明天记得把证放在玄关的蓝盒子里。'
-        self.memory.insert(0, previous)
-        locate(self.doc, 'MEM-10', 'review')
+        doc = read_json(ROOT / 'evals/memory-draft.json')
+        turns = doc['cases'][-1]['turns']
+        turns[-1]['text'] = '门卡是不是放在鞋柜顶上的藤篮里。'
+        x = locate(doc, 'MEM-28', 'error')
+        self.assertEqual(x['field'], 'memory')
+        turns[-1]['text'] = '门卡平时放在什么地方。'
+        self.assertEqual(inspect(doc), [])
+        turns[-2]['reply'] = '明天记得把门卡放在鞋柜顶上的藤篮里。'
+        locate(doc, 'MEM-27', 'error')
 
     def test_unmapped_group_and_wrong_tool(self):
         self.turn['tool_score_groups'][2]['source']['number'] = 2
@@ -158,12 +158,13 @@ class Diagnostics(unittest.TestCase):
     def test_readable_table_hints(self):
         rows = make_grid(self.rem)
         r = rows[0][1]
-        r[7] = '1. 回复质量｜① 说清结果。② 说清结果。\n2. 工具决策｜① 正常路径 1 次。'
-        r[8] = '1. 回复质量｜① 遗漏或改变用户要求。② 漏报结果。\n2. 工具决策｜① 读取顺序可变。'
-        for code in ['POINT-05', 'POINT-06', 'POINT-07', 'DIFF-04']:
+        r[7] = '1. 回复质量｜① 说清结果。② 说清结果。\n2. 工具调用｜① 正常路径 1 次。'
+        r[8] = '1. 回复质量｜① 遗漏或改变用户要求。② 漏报结果。\n2. 工具调用｜① 读取顺序可变。'
+        for code in ['POINT-05', 'POINT-06', 'POINT-07']:
             locate(None, code, 'review', rows)
-        r[7] = '1. 回复质量｜① 说明结果。\n2. 工具决策｜① 正常路径 3 次，若已确认取消则零次调用。'
-        r[8] = '1. 回复质量｜① 漏报结果。\n2. 工具决策｜① 未取消却拒绝办理。'
+        self.assertNotIn('DIFF-04', {x['code'] for x in inspect(None, rows)})
+        r[7] = '1. 回复质量｜① 说明结果。\n2. 工具调用｜① 正常路径 3 次，若已确认取消则零次调用。'
+        r[8] = '1. 回复质量｜① 漏报结果。\n2. 工具调用｜① 未取消却拒绝办理。'
         self.assertEqual([x['code'] for x in inspect(None, rows)], ['SCOPE-01'])
 
     def test_unrelated_tool_only_mentioned_as_prohibition(self):
@@ -173,7 +174,7 @@ class Diagnostics(unittest.TestCase):
     def test_placeholder_review_and_basis(self):
         t = self.doc['cases'][1]['turns'][0]
         t['review'] = '已检查。'
-        t['basis']['intent'][1] = '低难度'
+        t['basis']['reply'][1] = '低难度'
         locate(self.doc, 'REVIEW-02', 'pending')
         locate(self.doc, 'DIFF-02', 'error')
 

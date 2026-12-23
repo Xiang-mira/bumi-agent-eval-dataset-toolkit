@@ -14,7 +14,7 @@ import secrets
 import zipfile
 import io
 
-from dataset_io import (TOOLS, REV, SCENES, DIM, HEAD, read_grid_with_origin, read_json, make_grid, save,
+from dataset_io import (TOOLS, REV, SCENES, DIM, HEAD, PUBLIC_HEAD, public_row, read_grid_with_origin, read_json, make_grid, save,
                         key, labels, workbook, iter_turns, sha)
 from check_structure import finding
 from review_state import (reason_valid, digest, signature, location, blockers, mark_followups,
@@ -27,9 +27,11 @@ import bumi
 import lessons
 
 ROOT = Path(__file__).resolve().parents[1]
-META = {'scenes': SCENES, 'tools': TOOLS, 'dims': DIM, 'headers': HEAD,
+META = {'scenes': SCENES, 'tools': TOOLS, 'dims': DIM, 'headers': HEAD, 'publicHeaders': PUBLIC_HEAD,
         'revision': REV, 'modules': MODULES}
-REPO = Path(os.environ.get('BUMI_PLATFORM_REPO', Path.home() / '.codex' / 'bumi-platform-51139b7'))
+IDENTITY_FIELDS = ('speaker_c_reason', 'short_term_window', 'history_isolation_plan',
+                   'memory_preload', 'preload_confirmation')
+REPO = Path(os.environ.get('BUMI_PLATFORM_REPO', Path.home() / '.codex' / ('bumi-platform-'+REV[:7])))
 
 
 def package_integrity(data, captured):
@@ -41,6 +43,16 @@ def package_integrity(data, captured):
         if Path(name).name != 'manifest.json':
             continue
         meta = json.loads(raw.decode('utf-8-sig'))
+        if Path(name).parts[-3:] == ('交付','05_配套底稿','manifest.json'):
+            if not isinstance(meta,dict) or not isinstance(meta.get('files'),dict):
+                problems.append('交付附件清单不完整')
+                continue
+            base = name[:-len('05_配套底稿/manifest.json')]
+            for file, checksum in meta['files'].items():
+                target = base + file.casefold()
+                if target not in files or digest_bytes(files[target]) != checksum:
+                    problems.append('交付附件丢失或内容已修改，' + file)
+            continue
         if not isinstance(meta, dict) or not isinstance(meta.get('files'), dict) or not isinstance(meta.get('packages'), list):
             problems.append('原交付清单不完整，不能确认文件来源')
             continue
@@ -75,7 +87,8 @@ def gold_coverage(rows):
     """Use the preset's original benchmark paths only for its exact verified grid."""
     try:
         data = read_json(GOLD_PATHS)
-        if digest(data) != GOLD_PATHS_DIGEST or digest(rows) != data['grid_sha256']:
+        raw = [(num, getattr(row,'source_cells',None) or row) for num,row in rows]
+        if digest(data) != GOLD_PATHS_DIGEST or digest(raw) != data['grid_sha256']:
             return None
     except (OSError, ValueError):
         return None
@@ -103,7 +116,7 @@ def gold_grid():
     if (origin != 'local_demo' or len(rows) != 500 or len({row[0] for _,row in rows}) != 104):
         raise ValueError('预置金集文件不完整，请核对安装包。')
     # Cache only immutable bytes. Work.load parses an independent copy for each tab.
-    return json.dumps([HEAD, *[row for _,row in rows]], ensure_ascii=False).encode('utf8')
+    return json.dumps([HEAD, *[row.source_cells for _,row in rows]], ensure_ascii=False).encode('utf8')
 
 
 def example(dirty=True):
@@ -117,13 +130,17 @@ def example(dirty=True):
     for g in rem['turns'][0]['tool_score_groups']:
         g['source']['row'] = 7
     c[-1]['sample_id'] = 'Session-006'
+    # A related earlier exchange supports downstream impact tests. The actual
+    # remembered fact is written and recalled within the last conversation.
+    c[-1]['turns'][0]['sources'] = ['Session-002/T01']
     c[-1]['turns'][1]['sources'] = ['Session-006/T01']
+    c[-1]['turns'][1]['memory'][0]['source'] = 'Session-006/T01'
     doc['batch'].update(turns=8, sessions=6, purpose='布米 Agent 综合评测集')
     doc['batch']['tools'] += ['get_reminders', 'modify_reminder']
     if dirty:
         c[3]['turns'][1]['difficulty'] = '高'
         del rem['turns'][0]['tool_policy']['calls'][1]['condition']
-        c[5]['turns'][0].pop('evidence')
+        c[5]['turns'][1].pop('evidence')
         c[2]['turns'][0]['review'] = ''
         c[1]['turns'][0]['reply'] = '根据回执说明找到借书证的喜悦。'
         c[1]['turns'][0]['text'] = '用户问布米，借书证可算找到了，以后就放在玄关的蓝盒子里，陪我高兴一下吧。'
@@ -200,8 +217,10 @@ def impact_guard(base, edited):
     if 'quality_pending' in base or 'quality_pending' in edited:
         raise ValueError('不能将原生任务的只读副本合并为修订稿，请回到原批次处理')
     original = base['batch']
-    if any(base.get(k) != edited.get(k) for k in ('renumber', 'origin_map')):
-        raise ValueError('禁止改写抽样来源映射')
+    if any(base.get(k) != edited.get(k) for k in ('renumber', 'origin_map', 'legacy_archive')):
+        raise ValueError('禁止改写抽样来源映射或历史主表')
+    if original.get('protect') and any(base.get(k) != edited.get(k) for k in IDENTITY_FIELDS):
+        raise ValueError('批次包含受保护题目，不能修改整批身份和记忆条件')
     for field in ('turns', 'sessions', 'protect', 'quotas'):
         if digest(original.get(field)) != digest(edited['batch'].get(field)):
             raise ValueError('禁止在修题时更改批次规模、配额或保护项。调整任务范围请另立新批次。')
@@ -240,7 +259,8 @@ def enforce_order(base, edited, job):
     if not targets <= original.keys():
         raise ValueError('修订单包含不存在的轮次')
     batch_issue = any(not item['turns'] for item in routing)
-    if not batch_issue and digest(unreviewed_batch(base['batch'])) != digest(unreviewed_batch(edited['batch'])):
+    if not batch_issue and (digest(unreviewed_batch(base['batch'])) != digest(unreviewed_batch(edited['batch']))
+                            or any(base.get(k) != edited.get(k) for k in IDENTITY_FIELDS)):
         raise ValueError('定向修订单不能改动批次配置')
     allowed = set(targets)
     previous = {}
@@ -267,6 +287,20 @@ def as_zip(folder):
             if path.is_file():
                 z.write(path, path.relative_to(folder).as_posix())
     return data.getvalue()
+
+
+def preload_attachment(doc):
+    """A separate, recomputed export containing only the two setup files."""
+    from identity_memory import write_preload
+    with tempfile.TemporaryDirectory(prefix='bumi-preload-') as tmp:
+        files = write_preload(doc, Path(tmp))
+        if not files:
+            raise ValueError('本批没有需要预置的事实')
+        payload = io.BytesIO()
+        with zipfile.ZipFile(payload,'w',zipfile.ZIP_DEFLATED) as bundle:
+            for name in ('memory_preload.json','预置记忆.xlsx'):
+                bundle.write(Path(tmp)/name,name)
+        return 'bumi-preload-'+signature(doc)[:12]+'.zip',payload.getvalue()
 
 
 def run_label(i):
@@ -310,12 +344,20 @@ class Work:
         if data['problems']:
             data['notes'].append('源交付包有差异，已保留主表与底稿。请核实后重新导出。')
         doc = data['doc']
+        # The editable demo is the bundled exercise only. Imported workbooks
+        # keep their read-only flags, even when the names happen to match.
+        if (demo and doc and data['kind']=='sheet' and files=={'gold-500.json':gold_grid()}
+                and doc.get('quality_pending',{}).get('kind')=='migration'):
+            doc['legacy_archive']=doc.pop('quality_pending')
+            data['notes'].append('原金集含历史场景和退役考点。本地练习副本保留旧列供核对，未推断新评分点。')
         if doc and _demo_order(captured):
             doc.setdefault('quality_pending', {'kind': 'local_demo'})
         if doc and 'quality_pending' in doc:
             marker = doc['quality_pending']
             if isinstance(marker, dict) and marker.get('kind') == 'local_demo':
                 data['notes'].append('演示样例的副本仅供查看，不能作为正式评测集导出。')
+            elif isinstance(marker,dict) and marker.get('kind')=='migration':
+                data['notes'].append('仅导入主表时保留原始列。需在 Skill 中核对身份、原考点和配套底稿。')
             else:
                 data['notes'].append('这是原生任务的只读副本。请在原批次完成修订、质检和正式导出。')
         if doc and len(data['rows']) > 64000:
@@ -352,7 +394,9 @@ class Work:
     def assess(self, data=None, state=None, folder=None, include_error=True):
         data = data or self.imported
         doc, conflict = state or self.state
-        rows = data['rows'] if conflict or not doc else make_grid(doc)
+        marker = (doc or {}).get('quality_pending')
+        source_only = data['kind']=='sheet' and isinstance(marker,dict) and marker.get('source_rows')
+        rows = data['rows'] if conflict or not doc or source_only else make_grid(doc)
         if data['kind'] == 'report':
             return [], archived_report(data['report'])
         issues = []
@@ -380,7 +424,7 @@ class Work:
         preset = None
         if (data is getattr(self, 'imported', None) and self.gold and not conflict
                 and doc == self.original and not self._supplemented(doc)):
-            preset = gold_coverage(rows)
+            preset = gold_coverage(data['rows'])
         rules = doc if self._supplemented(doc) else None
         if folder is None:
             with tempfile.TemporaryDirectory() as td:
@@ -394,6 +438,7 @@ class Work:
         return bool(doc and (doc.get('batch', {}).get('schema') or any('task_goal' in c for c in doc['cases'])))
 
     def snapshot(self):
+        from dataset_insights import insights
         rows, report = self.assess()
         data = self.imported
         # Historic report coverage is displayed as supplied, never counted as a fresh pass.
@@ -404,7 +449,15 @@ class Work:
         if (self.history and not self.demo and self.doc and not active and not self.state[1] and not self.quality_pending
                 and data['kind'] in ('draft', 'paired') and signature(self.doc) not in self.learned):
             tips = lessons.candidates(self.original, self.doc)
+        overview = insights(self.doc, issues) if self.doc and not self.state[1] else None
+        if overview and self._supplemented(self.doc):
+            from delivery_bundle import measures
+            overview['metrics']=measures(self.doc,overview,{})
+            overview['metrics']['平台离线预检']='已通过' if self.receipt else '尚未通过'
         return {'lessonCandidates': tips, 'version': self.version, 'name': self.name, 'demo': self.demo, 'gold': self.gold, 'history': self.history,
+                'insights': overview,
+                'rowIdentity': [[getattr(row,'speaker','A'),getattr(row,'special_rules','')] for _,row in rows],
+                'canonicalPublic': {key(row):public_row(row) for _,row in make_grid(self.doc)} if self.state[1] else {},
                 'undo': bool(self.undo), 'redo': bool(self.redo), 'kind': data['kind'], 'doc': self.doc, 'rows': rows,
                 'platform': data['platform'], 'notes': data['notes'], 'mismatch': self.state[1],
                 'canonical': make_grid(self.doc) if self.state[1] else [],
@@ -525,6 +578,19 @@ class Work:
             edit['cases'][ci] = {**val, 'turns': c['turns']}
         elif action == 'batch':
             edit['batch'] = p['value']
+            if 'identity' in p:
+                config = p['identity']
+                if not isinstance(config, dict) or set(config).difference(IDENTITY_FIELDS):
+                    raise ValueError('身份与记忆配置字段无效')
+                for k, value in config.items():
+                    if value in (None, '', []):
+                        edit.pop(k, None)
+                    else:
+                        edit[k] = value
+                if 'preload_confirmation' in config and edit.get('preload_confirmation'):
+                    from identity_memory import memory_report
+                    if not memory_report(edit)['confirmed']:
+                        raise ValueError('请先保存并核实预置事实和版本，再填写对应版本的实际导入回执')
         else:
             raise ValueError('不支持该操作')
         impact_guard(self.doc, edit)
@@ -598,6 +664,10 @@ class Work:
 
     def attachment(self, p):
         mode = p['action']
+        if mode == 'preload':
+            if self.quality_pending or self.demo or self.state[1] or not self.doc or self.imported['kind'] not in ('draft','paired'):
+                raise ValueError('请使用已核对的完整建集稿下载预置记忆')
+            return preload_attachment(self.doc)
         if mode == 'gold':
             if not self.gold:
                 raise ValueError('请先载入预置金集')
@@ -663,6 +733,10 @@ class Work:
                                 'REUSE-05', 'ORDER-03', 'ORDER-04', 'SCN-03', 'POINT-08', 'POINT-09',
                                 'POINT-10', 'SRC-02', 'SRC-03', 'SRC-04'} or code in {f'TOOL-{i}' for i in range(20, 27)}:
                         script = 'design_checks.py'
+                    if code.startswith(('AUTH-','ID-1','MEM-2','MEM-3','MEM-4')):
+                        script = 'identity_memory.py'
+                    if code.startswith(('COVER-','HOME-')) or code in ('GROUP-03','GROUP-04','MEM-60') or re.fullmatch(r'POINT-1[2-6]',code):
+                        script = 'dataset_insights.py'
                     routing.append({'code': code, 'hits': len(subset), 'turns': labels,
                                     'kind': '复查共性规则' if len(labels) > 1 else '逐题修订',
                                     'reference': 'references/' + MODULES[module], 'check': 'scripts/' + script,
@@ -677,7 +751,7 @@ class Work:
                 if self.imported['kind'] == 'platform':
                     (folder / 'history' / 'platform-input.json').write_bytes(self.imported['native'])
                 if rows:
-                    save(folder / 'history' / 'source-grid.json', [HEAD] + [row for _, row in rows])
+                    save(folder / 'history' / 'source-grid.json', [PUBLIC_HEAD] + [public_row(row) for _,row in rows])
                 return 'bumi-skill-review.zip', as_zip(folder)
             if not self.doc or self.state[1]:
                 raise ValueError('请先补齐建集稿并解决版本冲突')
@@ -693,7 +767,7 @@ class Work:
             save(folder / 'history.json', self.history)
             if mode == 'work':
                 return 'bumi-working-copy.zip', as_zip(folder)
-            published = release(self.doc, folder, self.repo, source_rows=self.imported['rows'])
+            published = release(self.doc, folder, self.repo, source_rows=self.imported['rows'],revisions=self.history)
             return 'bumi-platform.zip', as_zip(published)
 
 
