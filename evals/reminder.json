@@ -6,7 +6,9 @@
       "task_goal": "将唯一的去西门取件提醒改到四十五分钟后，按原编号复查确认。多条时先问清楚，不改动。",
       "completion": {
         "required_checks": [
-          "reply"
+          "reply",
+          "auto_tools_1",
+          "auto_args_1"
         ],
         "required_branches": [
           "unique",

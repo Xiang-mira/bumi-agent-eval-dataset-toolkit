@@ -4,7 +4,7 @@
 let qualityState, qualityKey, qualityFilter='', qualityScene='', qualityTimer;
 let qaQuery='', qaChosen=new Set(), qaDialog=null, qaEpoch=0;
 const statusNames={author_rejected:'出题已退回',pending:'等待运行',repair:'待修订',waiting:'待人工裁决',isolated:'已隔离',
-  passed:'已通过复检',reviewed:'首审完成',read_only:'只读报告',paused:'已暂停',active:'已启用',observing:'观察中',preview:'待确认修订',
+  passed:'首审通过',reviewed:'首审完成',read_only:'只读报告',paused:'已暂停',active:'已启用',observing:'观察中',preview:'待确认修订',
   suspended:'已暂停',failed:'验证失败'};
 const qaDims={reply:'回复质量',tools:'工具调用',context_memory:'上下文与记忆'};
 const qaFields={speaker:'说话人',special_rules:'特殊判定规则',memory:'记忆事实',security:'安全与权限',predicate:'判定条件',all:'同时满足',any:'任一满足',value:'目标值',condition:'执行条件',text:'用户原话',task:'二级任务',reply:'参考回复',review:'复核依据',difficulty:'难度',primary:'主考维度',context:'上下文',
@@ -25,6 +25,9 @@ function qaDisposition(m,k){
 }
 function qaBadge(m,k){
   const kind=qaDisposition(m,k);
+  const outcome=m.outcomes?.perKey.get(k);
+  if(kind==='passed'&&outcome)return tag(m.outcomes.labels[outcome],outcome==='linkedCheck'?'review':'mint');
+  if(kind==='human'&&outcome==='autoFail')return tag('自动修正失败','error');
   const label={isolated:'隔离中',human:'需直接裁决',linked:'等待关联裁决',audit:'有问题'}[kind]||qaLabels(m.j)[kind];
   const color={passed:'mint',preview:'info',human:'review',manual:'review',audit:'review',isolated:'error'}[kind]||'ghost';
   return tag(label,color);
@@ -33,8 +36,9 @@ function qaRoute(id) {
   const url=new URL(location.href);
   if(id)url.searchParams.set('job',id);
   else url.searchParams.delete('job');
-  url.searchParams.delete('tab');
-  history.replaceState(null,'',url);
+  if(id&&batchView==='sample')url.searchParams.set('tab','sample');
+  else url.searchParams.delete('tab');
+  if(url.href!==location.href)history.replaceState(null,'',url);
 }
 function qaCanLeave(){
   return !$('#qaReason')?.value.trim() || confirm('尚未提交裁决依据。放弃本次填写吗？')
@@ -93,12 +97,13 @@ async function qualityLoad(values={}) {
       qualityKey=undefined;qaBrowseAll();resetBatchView();
       if(!qualityState&&new URLSearchParams(location.search).get('tab')==='sample')batchView='sample';
     }
-    if(switched||answer.current?.version!==qualityState?.current?.version){
+    if(switched||values.reloadDraft||answer.current?.version!==qualityState?.current?.version){
       qaChosen.clear();
+      sampling.changeBatch(answer.current,switched);
     }
     qualityState=answer;
     if(qualityKey!==undefined&&qualityKey!==''&&!answer.current?.rows?.[qualityKey])qualityKey=undefined;
-    if(values.op && ['apply','edit','flag','decide','revise','resume'].includes(values.op)){
+    if(values.op && ['apply','edit','flag','decide','revise','resume','retry-failed'].includes(values.op)){
       batchView='issues';
       qaBrowseAll();
     }
@@ -116,10 +121,9 @@ async function qualityLoad(values={}) {
       host.innerHTML=`<div class="card qaBlock apart"><h2>当前项目还没有双模型任务</h2>${qaBtn('refresh','刷新')}</div>`;
       return
     }
-    qaRoute(answer.current.id);
     qualityRender();
     if(values.op && values.op!=='show'){
-      const messages={apply:'已应用选定的修订',edit:'已保存修改',flag:'问题已反馈',decide:'已保存裁决',resume:'已提交继续执行请求',revise:'已提交修订请求'};
+      const messages={apply:'已应用选定的修订',edit:'已保存修改',flag:'问题已反馈',decide:'已保存裁决',resume:'已提交继续执行请求',revise:'已提交修订请求','retry-failed':'已安排失败组重新出题'};
       toast((messages[values.op]||'已更新')+(answer.running?'，正在处理':''))
     }
   }catch(ex){
@@ -168,6 +172,58 @@ function qaProposal(item){
     ${linked?'<p class="qaLinks">'+e(linked)+'</p>':''}
     ${qaInfo('完整原稿',item.before)}${qaInfo('完整候选稿',item.after)}</section>`;
 }
+// Keep queue states (passed, manual, preview) stable for existing filters.
+// The automatic workflow additionally accounts for how each turn got there.
+function qaOutcomes(j,rows,state){
+  if(!j.auto_apply)return null;
+  const last=new Map(),manual=new Set(Object.keys(j.decisions||{}));
+  for(const h of j.history||[])if(h.change?.scope)manual.add(h.change.scope);
+  for(const r of j.revision_log||[]){
+    for(const k of r.keys||[]){
+      if(!r.automatic||r.undone||r.reasons?.some(q=>q.key===k&&q.reported))manual.add(k);
+      if(!r.undone)last.set(k,r);
+    }
+  }
+  const failed=new Set(j.auto_failed);
+  const designs=new Set(j.design_history?.filter(x=>x.status==='approved').map(x=>x.key));
+  function category(k){
+    const status=state(k);
+    if(status==='manual')return failed.has(k)?'autoFail':'ruling';
+    if(status!=='passed')return status;
+    if(manual.has(k))return 'manualDone';
+    const rev=last.get(k);
+    if(rev)return j.status==='passed'||rev.verified||rev.verified_keys?.includes(k)?'autoPass':'linkedCheck';
+    return designs.has(k)?'autoPass':'first';
+  }
+  const names={ruling:'待人工裁决',autoFail:'自动修正失败',first:'首次质检通过',autoPass:'自动修正后通过',
+    manualDone:'人工处理后通过',linkedCheck:'待关联复检',preview:qaLabels(j).preview,unseen:'待质检'};
+  const perKey=new Map(rows.map(k=>[k,category(k)]));
+  const counts={all:perKey.size,ruling:0,autoFail:0,first:0,autoPass:0};
+  for(const name of perKey.values())counts[name]=(counts[name]||0)+1;
+  const labels={all:'全部题目'};
+  for(const name of Object.keys(counts))if(name!=='all')labels[name]=names[name];
+  return {counts,labels,perKey};
+}
+function qaRevisionTrail(j,k,writable){
+  if(!j.auto_apply)return '';
+  const records=(j.revision_log||[]).filter(r=>r.keys?.includes(k));
+  const latest=writable&&j.undo&&(j.revision_log||[]).findLast(r=>!r.undone);
+  return [...records].reverse().map(r=>{
+    const changes=r.changes.filter(x=>x.key===k||x.key===k.split('/')[0]);
+    const reasons=(r.reasons||[]).filter(q=>q.key===k||!q.key);
+    const passed=r.verified||r.verified_keys?.includes(k);
+    const verdict=r.undone?'已撤销':passed?'独立复检通过':
+      j.cycle===r.cycle&&['pending','repair','paused'].includes(j.status)?'等待复检':'该轮复检未全部通过';
+    return `<details class="qaProposal qaTrail"><summary>第 ${e(r.cycle)} 轮${r.automatic?'自动修正':'人工修订'} · ${verdict}</summary>
+      ${r.automatic?'<p>本题累计自动修正 '+e(j.auto_rounds?.[k]||0)+' 次</p>':''}
+      ${reasons.map((q,i)=>findingView(q,j.categories||{},i)).join('')}
+      ${r.undone?'<p>撤销原因　'+e(r.undo_reason)+'</p>':''}
+      ${changes.map(c=>qaDiff(c.before,c.after)+qaInfo('完整原稿 · '+c.key,c.before)+qaInfo('修订稿 · '+c.key,c.after)).join('')}
+      ${r.linked?.length?'<p>关联复检　'+e(r.linked.join('、'))+'</p>':''}
+      ${r===latest&&['passed','reviewed','waiting','isolated'].includes(j.status)?
+        qaBtn('undo','撤销上次修订（共 '+r.keys.length+' 题）','line','','undo'):''}</details>`;
+  }).join('');
+}
 function qaModel(){
   const r=qualityState,j=r.current, candidates=j.candidates||{}, rows=Object.keys(j.rows);
   const grouped=new Map();
@@ -176,15 +232,20 @@ function qaModel(){
     grouped.get(finding.key).push(finding)
   }
   const writable=!!j.editable&&!r.viewOnly&&!r.running;
-  const repairable=new Set(j.status==='reviewed'?j.eligible||[]:[]);
+  const repairable=new Set(j.status==='reviewed'&&!j.auto_apply?j.eligible||[]:[]);
   const available=Object.keys(candidates).filter(k=>j.rows[k]);
-  const approved=['passed','reviewed','read_only','waiting','preview','isolated'].includes(j.status);
+  const approved=['passed','reviewed','read_only','waiting','preview','isolated'].includes(j.status)&&!(j.auto_apply&&r.running);
   const state=k=>!approved?'unseen':candidates[k]||repairable.has(k)?'preview':grouped.has(k)||j.isolated.includes(k)?'manual':
     j.review[k] && j.blind[k]?'passed':'unseen';
   const counts={all:rows.length,passed:0,preview:0,manual:0,unseen:0};
   for(const k of rows)counts[state(k)]++;
   const all=[...new Set([...available,...grouped.keys(),...rows])];
-  return {r,j,grouped,rows,all,candidates,available,state,counts,writable,repairable}
+  const outcomes=qaOutcomes(j,rows,state);
+  if(outcomes){
+    const priority=k=>!k||state(k)==='manual'?0:state(k)==='passed'?2:1;
+    all.sort((a,b)=>priority(a)-priority(b));
+  }
+  return {r,j,grouped,rows,all,candidates,available,state,counts,writable,repairable,outcomes}
 }
 function qaProgress(j){
   const stage=j.progress||{}, done=Number(stage.done)||0, total=Number(stage.total)||j.target||0;
@@ -217,6 +278,7 @@ function qaPerformance(j){
 function qaSidebar(m){
   const {j,counts,writable}=m;
   const filters=[...Object.entries(qaLabels(j)).map(([k,v])=>[k==='all'?'':k,v]),
+    ...Object.entries(m.outcomes?.labels||{}).filter(([name])=>!['all','preview','unseen'].includes(name)),
     ['issues','全部问题'],...(j.mode==='audit'||j.purpose==='holdout'?[]:[['human','需直接裁决'],['linked','等待关联裁决']]),
     ['isolated','已隔离'],['changed','已修订'],...Object.entries(j.categories||{})];
   const select=qualityFilter;
@@ -229,14 +291,20 @@ function qaSidebar(m){
     <div class="qaKeys"></div>
   </aside>`;
 }
+function qaSearch(query){
+  const q=query.trim().toLowerCase(), compact=v=>v.replace(/[\s·]+/g,''), number=compact(q);
+  return (key,...fields)=>!q||(number&&compact(qaNumber(key)).includes(number))||
+    [key,...fields].some(v=>String(v||'').toLowerCase().includes(q));
+}
 function qaList(m,keepScroll=false){
   const {j,all,grouped,candidates,state,writable}=m;
-  const q=qaQuery.trim().toLowerCase();
+  const matches=qaSearch(qaQuery);
   const keys=all.filter(k=>{
     const risks=grouped.get(k)||[];
     if(qualityScene&&j.scope[k]!==qualityScene)return false;
-    if(q&&![k,j.rows[k]?.text,j.rows[k]?.reply,j.rows[k]?.task,...risks.flatMap(i=>[i.code,i.reason,i.fix])].some(v=>String(v||'').toLowerCase().includes(q)))return false;
+    if(!matches(k,j.rows[k]?.text,j.rows[k]?.reply,j.rows[k]?.task,...risks.flatMap(i=>[i.code,i.reason,i.fix])))return false;
     if(!qualityFilter)return true;
+    if(m.outcomes&&Object.hasOwn(m.outcomes.labels,qualityFilter))return m.outcomes.perKey.get(k)===qualityFilter;
     if(qualityFilter==='issues')return risks.length>0;
     if(qualityFilter==='changed')return j.changed.includes(k);
     if(qualityFilter==='isolated')return j.isolated.includes(k);
@@ -322,7 +390,7 @@ function qaDetail(m,k,keys){
     m.repairable.has(k)?qaBtn('revise-one',claim?'请求重建考点说明':'申请修订本题','primary','','edit'):'',
     candidate&&j.status==='preview'?qaBtn('single','应用本题预览','primary','','circle'):''
   ].join(''):'';
-  const options=[['author','采纳出题意见并复核'],['supply','补充依据并复检']];
+  const options=[['author',j.auto_apply?'确认误报并复核':'采纳出题意见并复核'],['supply','补充依据并复检']];
   if(!locked&&k)options.push(['reviewer','采纳质检意见并修正'],['custom','指定修改方式']);
   options.push(['isolate','暂时隔离']);
   if(k&&j.mode==='create'&&!locked)options.push(['regenerate','按原能力重出']);
@@ -358,6 +426,7 @@ function qaDetail(m,k,keys){
   ${kind==='linked'?'<div class="actions qaBlocking">'+j.rulingLinks[k].map(id=>qaBtn('related',qaNumber(id),'line small',id,'arrow')).join('')+'</div>':''}
   ${risks.map((q,i)=>findingView(q,kinds,i)).join('')}
   ${advice.length?`<details class="qaAdvice"><summary>补充建议（${advice.length}）</summary>${advice.map((q,i)=>findingView(q,kinds,i)).join('')}</details>`:''}
+    ${k?qaRevisionTrail(j,k,writable):''}
     ${candidate?qaProposal(candidate):''}
     ${rebuilt?`<section class="qaHint"><strong>考点说明 · ${rebuilt.status==='approved'?'独立复核通过':'保留原说明，待人工处理'}</strong>
       <p>原说明　${e(rebuilt.before)}</p>${rebuilt.after?`<p>重建说明　${e(rebuilt.after)}</p>`:''}
@@ -468,10 +537,10 @@ function qaEdited(j,{key,more}){
   if(JSON.stringify(t)===JSON.stringify(row))throw Error('请先修改本题内容');
   return t
 }
-function qaFlag(j,k){
+function qaFlag(j,k,sample){
   qaModal('反馈问题 · '+k,`<div class="qaInputs"><p>${e(j.rows[k].text)}</p>
-    ${hint('提交后暂停本批导出，反馈会交给出题角色处理。已有修订预览和本页抽检记录将失效，请先下载抽检报告。修订稿仍需确认。')}
-    <label>问题与修订建议<textarea id="qaWhy" rows="5" maxlength="1500" placeholder="请写明原话、可能误判的情形和建议修法"></textarea></label></div>`,'confirm-flag',{key:k},'提交反馈')
+    ${hint('提交后暂停本批导出，反馈会交给出题角色处理。'+(j.auto_apply?'有依据的修订将自动应用并复检，争议或无法修复的题交人工处理。':'已有修订预览将失效，修订稿仍需确认。')+'换版后可在「抽检」下载旧版记录。')}
+    <label>问题与修订建议<textarea id="qaWhy" rows="5" maxlength="1500" placeholder="请写明原话、可能误判的情形和建议修法"></textarea></label></div>`,'confirm-flag',{key:k,sample},'提交反馈')
 }
 
 document.addEventListener('input',ev=>{
@@ -480,10 +549,10 @@ document.addEventListener('input',ev=>{
     qaQuery=ev.target.value;qaChosen.clear();qaList(qaModel())
   }
 });
-document.addEventListener('change',ev=>{
+document.addEventListener('change',async ev=>{
   const t=ev.target;
   if(t.id==='qaJob'){
-    if(!qaCanLeave()){t.value=qualityState.current.id;return}
+    if(!qaCanLeave()||!await sampling.canSwitch()){t.value=qualityState.current.id;return}
     qualityLoad({job:t.value})
   }
   if(t.id==='qaScene'||t.id==='qaFilter'){
@@ -519,7 +588,7 @@ async function qaAction(el) {
     const reason=$('#qaWhy').value.trim();
     if(!reason)throw Error('请填写具体原因');
     if(qa==='confirm-edit')return qualityLoad({...data,op:'edit',key:d.payload.key,turn:qaEdited(j,d.payload),reason});
-    if(qa==='confirm-flag')return qualityLoad({...data,op:'flag',key:d.payload.key,reason});
+    if(qa==='confirm-flag')return qualityLoad({...data,op:'flag',key:d.payload.key,sample:d.payload.sample,reason});
     return
   }
   if(qa!=='decide'&&qa!=='download'&&!qaCanLeave())return;
@@ -558,13 +627,16 @@ async function qaAction(el) {
       if(['preload','formal','work'].includes(id))inspection.downloaded(j);
       return;
     case 'resume':return qualityLoad({...data,op:'resume'});
+    case 'retry-failed':return qualityLoad({...data,op:'retry-failed'});
     case 'decide':
     case 'undo':{
       const reason=qa==='undo'?prompt('撤销后将重新核验，请说明原因'):$('#qaReason').value;
       if(!reason)return toast('请先填写依据');
-      const linked=qa==='undo'?'将撤销最近一版修改。':('本题和依赖项须重新核验，所在批次包含 '+j.turns+' 轮。');
-      if(!confirm(linked+'确认对 '+(k||'本批')+' 执行“'+el.textContent+'”？'))return;
-      return qualityLoad({...data,op:'decide',key:k,choice:qa==='undo'?'undo':id,reason})
+      const recent=qa==='undo'&&j.revision_log?.findLast(r=>!r.undone);
+      const scope=recent?.keys?.length?'涉及 '+recent.keys.length+' 题（'+recent.keys.slice(0,4).join('、')+(recent.keys.length>4?'…':'')+'）。':'';
+      const linked=qa==='undo'?'将撤销最近一版修改，同步撤回相关经验并复检。'+scope:('本题和依赖项须重新核验，所在批次包含 '+j.turns+' 轮。');
+      if(!confirm(linked+'确认对 '+(qa==='undo'?'本批':k||'本批')+' 执行“'+el.textContent+'”？'))return;
+      return qualityLoad({...data,op:'decide',key:qa==='undo'?'':k,choice:qa==='undo'?'undo':id,reason})
     }
     case 'suspend':
     case 'rollback':{
@@ -629,9 +701,9 @@ function batchAction(action,id,el){
 }
 
 function qaMetrics(m){
-  const {counts,j}=m;
+  const {j}=m,counts=m.outcomes?.counts||m.counts;
   if(!counts.all)return '';
-  return `<div class="qaMetrics card" role="group" aria-label="按质检状态筛选">${Object.entries(qaLabels(j)).map(([key,label])=>{
+  return `<div class="qaMetrics card${m.outcomes?' qaAutomatic':''}" role="group" aria-label="按质检状态筛选">${Object.entries(m.outcomes?.labels||qaLabels(j)).map(([key,label])=>{
     const current=qualityFilter===(key==='all'?'':key);
     const rate=key==='passed'?`<span class="qaRate">${Math.round(counts.passed/counts.all*100)}%</span>`:'';
     return `<button class="qaMetric qaMetric-${key}" data-qa="count" data-id="${key}" aria-pressed="${current}">
@@ -643,8 +715,9 @@ function qaHeader(m){
   const {r,j,counts,available,writable,repairable}=m;
   const initial=j.initial_report, exporting=batchView==='export', reviewing=batchView==='issues';
   const rejected=j.status==='author_rejected';
-  const status=r.running?'处理中':initial?.status==='passed'&&j.status==='passed'&&!j.cycle?'首审通过':
-    j.status==='reviewed'&&(j.cycle||j.design_history?.length)?'复检完成':batchStatus(j.status);
+  const rechecked=j.cycle>0||j.design_history?.length>0||(j.auto_apply&&Object.keys(j.decisions||{}).length>0);
+  const status=r.running?'处理中':j.auto_apply&&j.status==='reviewed'&&j.issues.length&&!repairable.size?'待人工裁决':rechecked&&j.status==='passed'?'已通过复检':
+    rechecked&&j.status==='reviewed'?'复检完成':batchStatus(j.status);
   const canRun=!r.viewOnly&&!r.running&&j.protocolCurrent!==false&&['pending','repair','paused'].includes(j.status);
   const native=r.native&&j.provider!=='custom';
   const tools=[];
@@ -660,7 +733,9 @@ function qaHeader(m){
     }
   }
   if(canRun&&native)tools.push(qaBtn('resume','继续运行','primary','','refresh'));
-  const meta=[groupTitle(j),r.viewOnly?'只读窗口':'','版本 '+j.version,j.summary?.sessions?j.summary.sessions+' 个会话':'',
+  if(j.retryable_groups&&native&&!r.running&&!r.viewOnly)
+    tools.push(qaBtn('retry-failed','重新出题（仅失败组）','primary','','refresh'));
+  const meta=[groupTitle(j),j.auto_apply?'自动修正 · 最多 2 轮':'',r.viewOnly?'只读窗口':'','版本 '+j.version,j.summary?.sessions?j.summary.sessions+' 个会话':'',
     j.target&&j.turns!==j.target?'目标 '+j.target+' 轮':j.turns?j.turns+' 轮':'',
     initial&&j.performance?.ready?'首审用时 '+timeLabel(j.performance.elapsed_s):''].filter(Boolean);
   return `<section class="qaTop">
@@ -710,7 +785,7 @@ function groupProgress(j){
       <div><h2>${rejected?'本批未通过出题校验':j.status==='paused'?'等待恢复任务':e(j.progress?.stage||'正在准备题稿')}</h2>
       ${stopped?'<p>第 '+e(failedIds.join('、'))+' 组未通过。'+outcome+'</p>':''}
       <p>${rejected?e(j.error||failed?.errors?.[0]||'分组原稿未通过校验。'):j.partial?'可浏览已保存的原稿。分组盲审完成后仍需整批核验。':'各组通过程序校验后即可盲审，合并并封存全部盲审结论后再统一开卷。'}</p>
-      ${rejected?'<p>请核对分组进度和退回记录。本批不会自动重试。</p>':''}</div></div>
+      ${rejected?'<p>请核对分组进度和退回记录。本批不会自动重试。'+(j.retryable_groups?'重新出题仅调用模型补齐失败组，保留其他组的原稿与盲审记录，合并后整批质检。':'')+'</p>':''}</div></div>
     <div class="bxFacts">${[['目标轮数',j.target||'—'],['已保存轮次',j.savedTurns??'—'],['已保存分组',groups.length?j.savedGroups+' / '+groups.length:'—'],['已盲审轮次',j.blindSavedTurns??j.blind_group_turns??'—']].map(([label,v])=>`<div><span>${label}</span><b>${e(v)}</b></div>`).join('')}</div>
     ${!j.groups?hint('此窗口仍在使用旧版服务。用新版 launch.py view '+j.id+' 查看已保存的分组。'):''}
     ${j.partialError?hint(j.separateGroups?.length?'无法合并全批，已按组保留可核对的原稿和统计。'+j.partialError:j.partialError):''}
@@ -723,7 +798,7 @@ function groupProgress(j){
 }
 function returnTimeline(j){
   return `<div class="bxReturn"><h3>出题退回记录</h3>${[...(j.author_returns||[])].reverse().map(item=>`<div>
-    <b>第 ${e(item.group)} 组 · 第 ${e(item.attempt)} 次交稿</b>
+    <b>第 ${e(item.group)} 组${item.revision?' · 第 '+e(item.revision)+' 次重新出题':''} · 第 ${e(item.attempt)} 次交稿</b>
     ${(item.errors||[]).map(reason=>`<p>${e(reason)}</p>`).join('')}
     </div>`).join('')}</div>`;
 }
@@ -789,10 +864,10 @@ function drawBook(m){
   if(!$('#bookTable'))return;
   const f=bookFilter,{rows,scope,partial}=batchRows(m.j);
   const signal=f.signal?new Set(expressionSignals(rows).signals[f.signal]||[]):null;
-  const q=(f.text||'').trim().toLowerCase();
+  const matches=qaSearch(f.text||'');
   const keys=Object.keys(rows).filter(k=>{
     const row=rows[k];
-    return (!q||[k,m.j.partialNumbering?.[k]?.local,row.text,row.reply,row.task].some(x=>String(x||'').toLowerCase().includes(q)))&&
+    return matches(k,m.j.partialNumbering?.[k]?.local,row.text,row.reply,row.task)&&
       (!f.scene||f.scene===scope[k])&&(!f.speaker||f.speaker===(row.speaker??'A'))&&(!f.tier||f.tier===row.difficulty)&&(!f.task||f.task===row.task)&&
       (!f.session||f.session===k.split('/')[0])&&(!f.status||m.state(k)===f.status)&&
       (!f.tool||row.tool_policy?.calls?.some(x=>x.name===f.tool))&&(!signal||signal.has(k));
@@ -937,10 +1012,11 @@ function historyPage(m){
       ${rows||qaInfo('查看记录',d)}</div>`;
   }).join('');
   return header+`<section class="card qaBlock">
-    <div class="apart">${subheading('题稿与裁决','修订预览需确认后才会写入当前版本，首次报告保留原样。')}
+    <div class="apart">${subheading('题稿与裁决',j.auto_apply?'自动修正的内容已写入新版本。点击题号核对原稿、判据、修改依据及复检结果。':'修订预览需确认后才会写入当前版本，首次报告保留原样。')}
       ${undo?qaBtn('undo','撤销上次修订','line','','undo'):''}</div>
+    ${j.normalizations?.length?qaInfo('首稿预校记录 · 按组内题号，不计入自动修正',j.normalizations):''}
     ${candidates}${designs}${revisions}
-    ${!candidates&&!designs&&!revisions?noData('尚未修订题稿','出题退回、模型耗时和分组进度可在运行记录中查看。','history',qaBtn('history-mode','查看运行记录','pale','timeline')):''}
+    ${!candidates&&!designs&&!revisions&&!j.normalizations?.length?noData('尚未修订题稿','出题退回、模型耗时和分组进度可在运行记录中查看。','history',qaBtn('history-mode','查看运行记录','pale','timeline')):''}
     </section>`;
 }
 
@@ -955,7 +1031,7 @@ function exportPage(m){
     ['initial','file','首审原稿与报告','只读保存首次质检的题稿、主表与逐轮报告。包含当时的待办，后续修改不会覆盖原稿。',r.running?'请等待本次检查结束后再下载。':initial?'首次审核 · 版本 '+initial.version+' · '+initial.checked+' 轮':(j.mode!=='create'?'仅新建评测集时生成首审包。':!j.report_first?'本批次未启用独立首审包。':'整批完成首次质检后即可下载。'),'下载首审包',initial&&!r.running],
     ['work','book','正式评测集','包含主表、配套底稿、质量报告及本批需要的预置记忆。此包未做平台离线预检。',reason||'当前版本已通过整批质检。','导出评测集',available],
     ...(j.insights?.memory?.preload?.length?[['preload','user','预置记忆','只含初始化所需的 Excel 与 JSON。可单独交给环境准备人员。',reason||'下载前重新核对当前版本与记忆授权。','导出预置记忆',available]]:[]),
-    ['formal','box','平台导入包','含整批正式材料，按清单仅向平台导入 platform 目录下的 JSON 文件。',!j.platformReady?'需要匹配版本的平台离线校验环境。':reason||'导出时会执行离线预检。','导出平台包',available&&j.platformReady]
+    ['formal','box','平台导入包','含整批正式材料，按清单仅向平台导入 platform 目录下的 JSON 文件。',!j.platformReady?j.platformReason||'需要匹配版本的平台离线校验环境。':reason||'导出时核验平台版本和离线导入结果，通过后下载。','校验并导出平台包',available&&j.platformReady]
   ];
   const examined=!!m.rows.length&&m.rows.every(k=>j.blind[k]&&j.review[k]);
   const passed=j.status==='passed'&&!j.issues.length;
@@ -968,7 +1044,7 @@ function exportPage(m){
   return `<div class="apart bxSection">${subheading('导出','仅下载到本机。首审包用于核对，正式交付以当前版本为准。')}
     ${qaBtn('view','返回问题核验','line','issues','left')}</div>
     <div class="bxPacks">${packs.map(([kind,ico,title,text,note,name,enabled])=>`<section class="qaBlock card bxPack">
-      <div class="apart"><span class="bxIcon">${icon(ico)}</span>${tag(enabled?'可下载':'暂不可用',enabled?'mint':'ghost')}</div>
+      <div class="apart"><span class="bxIcon">${icon(ico)}</span>${tag(!enabled?'暂不可用':kind==='formal'?'可发起校验':'可下载',enabled?'mint':'ghost')}</div>
       <h2>${title}</h2><p>${text}</p><small>${e(note)}</small>
       ${qaBtn('download',name,enabled?'primary':'line',kind,'down',!enabled)}
     </section>`).join('')}</div>
@@ -980,6 +1056,7 @@ function exportPage(m){
 
 function qualityRender(){
   const m=qaModel(), j=m.j;
+  qaRoute(j.id);
   $('#nav').innerHTML=batchNav();
   const issueView=()=>m.rows.length?qaMetrics(m)+`<div class="qaGrid">${qaSidebar(m)}<section id="qaDetail" class="card qaBlock"></section></div>`:groupProgress(j);
   const page={issues:issueView,library:batchLibrary,sample:sampling.page,analysis:analysisPage,insights:inspection.page,history:historyPage,export:exportPage}[batchView];

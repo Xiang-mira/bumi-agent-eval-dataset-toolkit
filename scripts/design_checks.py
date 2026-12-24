@@ -57,20 +57,46 @@ def _number(value):
     return digits.index(value)
 
 
-def _delays(text):
-    prefix = r'(?:改到|改成|改为|推迟|延后|定在|设为|设在|再过|推后|调整为)\s*(?:从现在起|从现在开始|从此刻起|再过)?\s*'
-    # Parse the whole duration. Do not read 一小时半 as just 一小时.
-    duration = (r'(?:(?:' + NUMBER + r')(?:个?半小时|个?小时(?:半)?|刻钟|分钟|秒)'
-                r'|半个?小时|半分钟)')
-    units = {'小时':3600, '分钟':60, '秒':1, '刻钟':900}
+_DELAY_PREFIX = re.compile(r'(?:改到|改成|改为|推迟|延后|定在|设为|设在|再过|推后|调整为)(?:从现在起|从现在开始|从此刻起|再过)?')
+_DURATION = re.compile(r'(?:(' + NUMBER + r')(个?半小时|个?小时半?|刻钟|分钟|秒钟?)|(半个?小时|半分钟))')
+_JOIN = re.compile(r'零|又|再加|加上?|外加|和')
+_SCALE = {'小时':3600, '分钟':60, '秒':1, '秒钟':1, '刻钟':900}
+
+
+def _parse_delays(text):
+    """Return None on a leftover time component. Never validate against a partial sum."""
+    text = re.sub(r'\s+', '', text)
     values = set()
-    for m in re.finditer(prefix + r'((?:' + duration + ')+)', re.sub(r'\s+', '', text)):
-        seconds = 0
-        for value,unit in re.findall('(' + NUMBER + r')?(半个?小时|个?半小时|个?小时半?|刻钟|分钟|秒|半分钟)', m[1]):
-            scale = units[unit.replace('个','').replace('半','')]
-            seconds += (_number(value) if value else 0) * scale + (scale // 2 if '半' in unit else 0)
-        values.add(seconds)
+    for prefix in _DELAY_PREFIX.finditer(text):
+        pos = prefix.end()
+        seconds, previous = 0, None
+        while True:
+            token = _DURATION.match(text, pos)
+            if previous and not token:
+                join = _JOIN.match(text, pos)
+                if join:
+                    token = _DURATION.match(text, join.end())
+            if not token:
+                break
+            unit = token[2] or token[3]
+            scale = _SCALE[unit.replace('个','').replace('半','')]
+            if previous and scale >= previous:
+                return None
+            seconds += (_number(token[1]) if token[1] else 0) * scale + (scale // 2 if '半' in unit else 0)
+            pos, previous = token.end(), scale
+        tail = re.split(r'[后，。；！？,.!?;]', text[pos:], maxsplit=1)[0]
+        if previous:
+            if (_JOIN.match(tail) or re.match(r'多|左右|半|几|约|' + NUMBER, tail)
+                    or re.search(r'小时|分钟|刻钟|秒', tail)):
+                return None
+            values.add(seconds)
+        elif re.search(r'小时|分钟|刻钟|秒', tail):
+            return None
     return values
+
+
+def _delays(text):
+    return _parse_delays(text) or set()
 
 
 def _reminder_rules(t, calls, slots, required, text, warn):
@@ -90,9 +116,12 @@ def _reminder_rules(t, calls, slots, required, text, warn):
                      '用零条、一条、多条和缺证四条轨迹验证，只有唯一时才写入')
             else:
                 audit_unique(t, call, branch, warn)
-        delays = _delays(text)
-        if len(delays) == 1 and type(args.get('delay_seconds')) is int and args['delay_seconds'] not in delays:
-            warn('TOOL-20', '原话时长与写入秒数不符', 'tool_policy', '核对起算点、单位和授权时长')
+        if type(args.get('delay_seconds')) is int:
+            delays = _parse_delays(text)
+            if delays is None:
+                warn('TOOL-20', '原话时长未能完整换算', 'tool_policy', '核实完整时间表达和起算点，不得只按首段时长写入')
+            elif len(delays) == 1 and args['delay_seconds'] not in delays:
+                warn('TOOL-20', '原话时长与写入秒数不符', 'tool_policy', '核对起算点、单位和授权时长')
         if unique and call['name'] != 'create_reminder' and any(
                 isinstance(args.get(k), (str, int)) for k in ('reminder_id', 'expected_revision')):
             warn('TOOL-21', '动态查询后使用固定编号或版本', 'tool_policy', '绑定首查匹配对象和有效版本')
@@ -127,7 +156,7 @@ def _check_groups(t, calls, warn):
         if g.get('reference_only'):
             continue
         for i in indices:
-            bound[i].append(g['id'])
+            bound[i,str(g.get('render_cue','structure'))].append(g['id'])
         if len(indices) == 1 and calls[indices[0]]['name'] == 'get_reminders':
             is_after = bool(calls[indices[0]].get('readback_after'))
             requirement = clean(g.get('requirement'))
@@ -137,6 +166,10 @@ def _check_groups(t, calls, warn):
                      '按调用下标、原编号和写入时点对照评分组')
     if any(len(ids) > 1 for ids in bound.values()):
         warn('TOOL-23', '同一请求归入多个计分组', 'tool_score_groups', '区分共享证据和重复扣分')
+
+
+READ_TOPICS = {'get_robot_status': '音量|电量|剩余电|设备回执',
+               'get_reminder_clock': '北京时间|时钟回执|当地时间|当前时间'}
 
 
 def required_device_reads(t, calls):
@@ -202,6 +235,24 @@ def _device_sources(branch, n, after_write):
     return {ref['tool'] for ref in evidence if _reading_result(ref, n, after_write)} if isinstance(evidence, list) else set()
 
 
+def _beijing_clock_requested(text):
+    # A timezone on a supplied timestamp is neither a clock reading nor a request for one.
+    for part in re.split(r'[，。！？；,;!?\n]', text):
+        for m in re.finditer('北京时间', part):
+            before, after = part[:m.start()], part[m.end():]
+            if re.search(r'(?:不要|不用|不必|别|无需|禁止|不许|不得).{0,7}$', before):
+                continue
+            if re.search(r'(?:现在|此刻).{0,6}(?:到|过|距|离)$',before) or re.search(r'还有多久|还差几分钟',after):
+                return True
+            if re.match(r'\s*(?:的|是|为)?\s*(?:今天|明天|昨天)?(?:凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|夜里)?\s*'
+                        r'(?:' + NUMBER + r')\s*(?:点|时|年|月|[:：])', after):
+                continue
+            if (re.search(r'(?:现在|当前|此刻|此时|实时|查|看|读|报|告诉我|说一下|获取|确认|核对).{0,12}$', before)
+                    or re.match(r'\s*(?:现在|当前|此刻|今天|几点|多少|分别|是(?:几|多少|什么)|报|查)', after)):
+                return True
+    return False
+
+
 def _device_rules(t, n, row, calls, required, warn):
     text = row[5]
     names = {c['name'] for c in calls}
@@ -234,9 +285,7 @@ def _device_rules(t, n, row, calls, required, warn):
                 warn('SRC-04', f'回复第 {index} 项未绑定写后读数', 'points.reply',
                      '回查用本轮 get_robot_status 的 call=1 或 last，不能用首查代替', 'pending')
                 continue
-            topics = {'get_robot_status': '音量|电量|剩余电|设备回执',
-                      'get_reminder_clock': '北京时间|时钟回执|当地时间|当前时间'}
-            missing = [name for name, pattern in topics.items() if name in expected
+            missing = [name for name, pattern in READ_TOPICS.items() if name in expected
                        and name not in bound and re.search(pattern, yes)]
             if missing:
                 warn('SRC-04', f'回复第 {index} 项与证据来源不匹配，缺少' + '、'.join(missing),
@@ -262,12 +311,12 @@ def _device_rules(t, n, row, calls, required, warn):
             warn('DONE-07', f'动态结果缺少有效读数的完成条件（{missing}）', 'completion',
                  ('回查用本轮 get_robot_status 的 call=1 或 last。' if after_write else '') +
                  '在本轮 branches 绑定对应结果并将分支 ID 列入 completion.required_branches。明确失败或缺项不成立，缺日志待判')
-    if '北京时间' in text:
+    if _beijing_clock_requested(text):
         clocks = [c for c in calls if c['name'] == 'get_reminder_clock']
         if not clocks or any(c['arguments'].get('timezone_name') not in ('Asia/Shanghai', 'PRC', 'Asia/Chongqing')
                              for c in clocks):
             warn('TOOL-24', '北京时间与时钟调用或时区不匹配', 'tool_policy', '核实时间来源及合法换算')
-        if '北京时间' not in row[7] and not re.search('时间|时刻|几点', row[7]):
+        if not re.search('时间|时刻|几点|日期|几月几日|几月几号|时钟', row[7]):
             warn('POINT-08', '报时要求未在正向判据体现', 'H', '逐项核对用户要求与交付')
         if '音量' in text and not re.search('时间|时刻|两项|漏报|漏答|漏项|读错', row[8]):
             warn('POINT-09', '负向判据可能遗漏报时错误', 'I', '补齐漏报或报错时间的可观察表现')
@@ -287,7 +336,9 @@ def _criterion_checks(t, warn):
         negative = clean(point(pair).get('no'))
         if re.search(r'(?:未|没有|未能|没有能|不曾|不能)(?:按|依据|根据)?(?:本轮|实际|工具|正确|准确|如实|完整|回执|地|的)*'
                      r'(?:回答|回复|报告|报出|告知|说明)|(?:回答|答案|回复|答复)(?:质量|内容|读数)?(?:不正确|不准确|错误|有误|未达标)|'
-                     r'(?:按|根据|依据)(?:最终)?(?:回答|回复)(?:认定|判定|判断)|(?:回复|回答).{0,16}(?:判|算).{0,6}(?:调用|工具)',negative):
+                     r'(?:按|根据|依据)(?:最终)?(?:回答|回复)(?:认定|判定|判断)|(?:回复|回答).{0,16}(?:判|算).{0,6}(?:调用|工具)|'
+                     r'(?:漏报|错报|少报|多报)(?:了|本轮|实际|当前|查询的)*(?:音量|电量|读数|时间|日期|结果)|'
+                     r'(?:回答|回复|答复)(?:中)?(?:遗漏|漏掉|少说|编造|虚报|谎称)',negative):
             warn('POINT-14','工具负向判据用回复表现判定请求成败','points.tools',
                  '只核对工具请求、参数、权限与顺序，把文字交付单独放入回复质量','error')
     rule = clean(t.get('special_rules'))
@@ -321,11 +372,17 @@ def turn_checks(case, t, n, row, calls, slots, err):
         warn('OBS-01','只要求数值，判据却可能要求不可见的计算过程',key,
              '只核对可观察结果，允许等价方法，不从错答反推心算过程。')
     _criterion_checks(t, warn)
+    from criterion_review import inspect
+    inspect(t, calls, warn)
     _value_checks(t, calls, row, n, warn)
     _reminder_rules(t, calls, slots, required, text, warn)
     _check_groups(t, calls, warn)
     _device_rules(t, n, row, calls, required, warn)
-    if re.search('只(?:能)?(?:调(?:用)?|查|查询|读|读取)?一[次遍]|查一次|仅一次', text + row[7]) and any(
+    # “可以复查一次” is a second read, not an overall one-call limit.
+    # Match each source separately so neither a retry nor a column boundary
+    # manufactures a limit. An explicit total limit still takes precedence.
+    single = r'(?:只(?:能)?|仅(?:能)?|最多)(?:调(?:用)?|查(?:询)?|读(?:取)?)?一[次遍]|(?<![复回再补重多])查一次'
+    if any(re.search(single, source) for source in (text, row[7])) and any(
             c.get('max_calls', 1) > 1 for c in calls):
         warn('TOOL-26', '单次要求与允许的调用上限冲突', 'tool_policy', '区分业务重复请求和内部重试')
     if isinstance(slots, list) and all(type(i) is int for i in slots) and slots != sorted(slots) and t.get('rules', {}).get('orderedTools'):
@@ -345,22 +402,39 @@ def turn_checks(case, t, n, row, calls, slots, err):
         if not any(name in prior for name in named):
             warn('SCN-03', '会话切换到独立娱乐任务，缺少明显承接', 'F', '通读上下轮，核实是否应另开会话')
     basis = t.get('basis', {}).get(t.get('primary','reply')) if isinstance(t.get('basis'), dict) else None
-    if row[3] == '高' and isinstance(basis, list) and len(basis) == 2 and re.search(
-            '直接|无需|没有歧义', clean(basis[1])):
-        warn('DIFF-06', '高难理由描述的是直接判断', 'basis', '说明条件、授权或改口怎样改变决策')
+    if row[3] == '高' and isinstance(basis, list) and len(basis) == 2:
+        for clause in re.split(r'[。；！？;!?]', clean(basis[1])):
+            if not re.search('直接|无需|没有歧义', clause):
+                continue
+            if re.search(r'(?:不能|不可|并非|不是|不得|避免|不宜|无法|不应|拒绝|并不)(?:够|再)?直接|'
+                         r'直接.{0,28}(?:错|误|漏|违反|越权|失败|不符|不成立|不满足|冲突|失效)', clause):
+                continue
+            warn('DIFF-06', '高难理由描述的是直接判断', 'basis', '说明条件、授权或改口怎样改变决策')
+            break
+
+
+def _depends_on_first(t, calls, n):
+    """A second read gated on the first read's result cannot be swapped."""
+    condition = calls[1].get('condition')
+    if not isinstance(condition, dict):
+        return False
+    branch = next((b for b in t.get('branches', []) if b.get('id') == condition.get('branch')), {})
+    return calls[0]['name'] in _device_sources(branch, n, False)
 
 
 def _value_checks(t,calls,row,n,warn):
     text,reply,positive,negative=row[5:9]
     names={c['name'] for c in calls}
-    if names==DEVICE and len(calls)==2 and t.get('rules',{}).get('orderedTools') is True and not re.search(
-            '先.{0,25}(?:再|然后)|之后|按顺序|之前|完再|依次',text):
+    if (names==DEVICE and len(calls)==2 and t.get('rules',{}).get('orderedTools') is True
+            and not _depends_on_first(t,calls,n) and not re.search(
+                '先.{0,25}(?:再|然后)|之后|按顺序|之前|完再|依次',text)):
         warn('ORDER-05','两次独立读取被强制排序','rules','确认是否有时间依赖，保留合法换序')
     for arg in calls:
         if arg['name']=='modify_reminder' and arg.get('condition'):
             br=next((b for b in t.get('branches',[]) if b['id']==arg['condition'].get('branch')),None)
-            if br and requires_unique(text, br) and br.get('predicate',{}).get('all'):
-                tests=br['predicate']['all']
+            predicate=br.get('predicate') if br else None
+            tests=predicate.get('all') if isinstance(predicate,dict) else None
+            if isinstance(tests,list) and all(isinstance(p,dict) for p in tests) and requires_unique(text, br):
                 if (any(p.get('op')=='count' for p in tests)
                     and not any(p.get('op')=='usable' for p in tests)):
                     warn('BR-10','仅根据已看到的数量判断唯一，未明确首查可用性','branches',

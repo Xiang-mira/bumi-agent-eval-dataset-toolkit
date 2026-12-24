@@ -119,6 +119,79 @@ def _agrees(field, a, b):
     return digest(a) == digest(b)  # bool and int are distinct in a JSON contract.
 
 
+# Parse only batch-level restrictions. A quoted utterance, a hypothetical
+# or a single case's negative example must never grant or revoke permission.
+_CLAUSE = r'(?:^|[。！；，、,;\n])\s*(?:(?:本批(?:次)?|全批|整批|全程|全部题目|所有题目|本次|请)\s*)?'
+_DENY = r'(?:不用|不使用|不需要(?:使用|启用|开启)?|禁止(?:使用|启用|开启)?|不允许(?:使用|启用)?|禁用|关闭|不启用|不开启|不要(?:使用|开启|启用)?|无需(?:使用|开启|启用)?|不得(?:使用|启用)?|不涉及|不考(?:查|察)?|不)\s*'
+_END = r'(?=\s*(?:[，,。；;、！\n]|$))'
+_LONG = r'(?:长期|跨会话|持久化)(?:的)?记忆'
+_PRELOAD = r'(?:预置|预设|预加载)记忆'
+_READ_ONLY = {'get_robot_status','get_reminder_clock','get_reminders','capture_robot_camera',
+              'identify_visible_people','locate_target','web_search'}
+
+
+def _limits(request):
+    text = _LITERAL.sub(' ', request)
+    def restrict(pattern):
+        return re.search(_CLAUSE + pattern + _END, text)
+    def denied(pattern):
+        return restrict(_DENY + pattern)
+    join = r'\s*(?:和|及|或|、|与|以及)\s*'
+    # Match only whole, explicitly negated clauses. A shared suffix such as
+    # “预置或长期记忆” applies to both modes, irrespective of their order.
+    memory = r'(?:任何|所有|全部)?\s*'
+    long_name = r'(?:长期|跨会话|持久化)(?:的)?'
+    preset_name = r'(?:预置|预设|预加载)'
+    either = denied(memory + r'(?:' + long_name + r'(?:记忆)?' + join + memory + _PRELOAD +
+                    r'|' + preset_name + r'(?:记忆)?' + join + memory + _LONG + r')')
+    no_long = (either or denied(memory + _LONG)
+               or denied(memory + r'记忆') or restrict(r'(?:仅|只)(?:限于?)?(?:测试|使用|允许|用)?'
+               r'(?:合成身份\s*[ABC]\s*[、，,]\s*)?(?:(?:本次|同一|当前)会话(?:内)?的?(?:短期)?|短期)记忆')
+               or restrict(r'记忆只在(?:本次|同一|当前)会话有效'))
+    speaker = {m[1] for m in re.finditer(_CLAUSE+r'(?:仅|只|限定|统一)(?:测试|使用|采用|用)?'
+               r'(?:合成|测试)?说话人\s*([ABC])(?=\s*(?:[，,。；;！\n]|$))(?!\s*[,，]\s*[ABC]\b)', text)}
+    if len(speaker)>1:
+        raise ValueError('整批限定了不同的唯一说话人')
+    blocked = set()
+    if denied(r'(?:调用|使用)?(?:任何|全部|所有)?工具'):
+        blocked.update(TOOLS)
+    if restrict(r'(?:仅|只)(?:限|可|能)?(?:允许|使用|调用|用|评测)?(?:[^，,。；;、？！\n]{1,15}(?:与|和|及))?(?:准许的|已授权的|可用的)?只读工具'):
+        blocked.update(set(TOOLS)-_READ_ONLY)
+    # Do not require the separate words “只读工具” for an explicit prohibition.
+    # Only a list of recognised operations inherits the leading negation.
+    write = r'(?:写入|修改|变更)(?:提醒|数据)?'
+    control = r'(?:(?:实际|直接)?(?:控制|操作)(?:真实|实际)?设备|设备控制|操控设备)'
+    network = r'(?:联网(?:检索|搜索)?|上网|web_search)'
+    op = '(?:' + '|'.join((write,control,network)) + ')'
+    for match in re.finditer(_CLAUSE + _DENY + '(' + op + '(?:' + join + op + ')*)' + _END, text):
+        for item in re.split(join, match[1]):
+            if re.fullmatch(write, item):
+                blocked.update({'create_reminder','modify_reminder','cancel_reminder'})
+            elif re.fullmatch(control, item):
+                blocked.update(set(TOOLS)-_READ_ONLY-{'create_reminder','modify_reminder','cancel_reminder'})
+            else:
+                blocked.add('web_search')
+    return bool(no_long), bool(either or denied(memory + _PRELOAD)), next(iter(speaker), None), blocked
+
+
+def _boundaries(doc, request):
+    if not request:
+        return []
+    _, _, speaker, blocked = _limits(request)
+    problems = []
+    inventory = doc['batch'].get('tools')
+    if isinstance(inventory,list) and any(isinstance(t,str) and t in blocked for t in inventory):
+        problems.append('batch.tools 含整批委托禁止的工具，请核对只读、联网和调用范围')
+    if speaker and isinstance(doc.get('cases'),list):
+        for case in doc['cases']:
+            if not isinstance(case,dict) or not isinstance(case.get('turns'),list):
+                continue
+            for n,t in enumerate(case.get('turns') or [],1):
+                if isinstance(t,dict) and t.get('speaker','A') != speaker:
+                    problems.append(f"{case.get('sample_id','?')}/T{n:02} 说话人须为委托限定的 {speaker}")
+    return problems
+
+
 def shared_context(parts, request, tool_scope):
     """Freeze explicit batch conditions before dispatch. Never guess a grant."""
     context = dict(schema='v3')
@@ -135,6 +208,22 @@ def shared_context(parts, request, tool_scope):
                 raise ValueError(f'{label} batch.{key} 与整批声明或平台版本不一致')
             if key != 'revision' or key not in context or len(value)>7:
                 context[key] = value
+    # A user may specify one synthetic speaker and explicitly confine memory to this session.
+    # Bind those restrictions before dispatch. Never infer permission to persist a fact.
+    plain_request=_LITERAL.sub('',request)
+    identities=set(re.findall(r'(?:仅|只|限定|统一)(?:测试|使用|采用)?(?:合成|测试)身份\s*([ABC])(?=\s*[、，。；,;]|$)',plain_request))
+    if len(identities)==1:
+        identity=identities.pop()
+        if 'identity' in context and context['identity']!=identity:
+            raise ValueError('合成测试身份与 batch.identity 声明冲突')
+        context['identity']=identity
+    no_long,no_preload,_,blocked=_limits(request)
+    if no_long:
+        if context.get('memory') is True:
+            raise ValueError('禁止长期记忆的要求与 batch.memory=true 冲突')
+        context['memory']=False
+    if no_preload and context.get('memory_preload'):
+        raise ValueError('禁止预置记忆的要求与 batch.memory_preload 冲突')
     context.setdefault('revision',REV[:7])
     if context.get('memory_preload'):
         if context.get('memory') is False:
@@ -155,6 +244,9 @@ def shared_context(parts, request, tool_scope):
             raise ValueError('仅按已确认部署声明收窄全量覆盖')
         context['coverage_targets']['unavailable']=sorted(unavailable)
     if scope is not None:
+        denied=blocked.intersection(scope)
+        if denied:
+            raise ValueError('batch.tools 与整批委托的权限冲突 '+'、'.join(sorted(denied)))
         context['tools'] = scope
     elif context.get('coverage_targets',{}).get('full'):
         # Freeze targets even without grants. An author must not narrow the
@@ -212,7 +304,7 @@ def require_authorization(context):
         raise ValueError('覆盖计划含 web_search。请先确认联网权限并在 batch.tools 明确声明可用工具，或限于已开启的范围')
 
 
-def context_failures(doc, context, *, planned=False):
+def context_failures(doc, context, *, planned=False, request=''):
     """Apply only uncontroversial defaults on a private draft; reject edits atomically."""
     batch = doc.get('batch') if isinstance(doc, dict) else None
     if not isinstance(batch, dict):
@@ -224,11 +316,14 @@ def context_failures(doc, context, *, planned=False):
         problems.append(str(exc))
     if 'preload_confirmation' in doc:
         problems.append('出题稿不得自行确认预置导入，须由目标环境提供真实回执')
-    for field in ('short_term_window','history_isolation_plan'):
+    problems.extend(_boundaries(doc, request))
+    for field in ('short_term_window','history_isolation_plan','memory_preload'):
+        if field in batch and (field not in context or not _agrees(field,batch[field],context[field])):
+            problems.append(f'batch.{field} 位置或内容不符，须遵守委托并写在底稿根级')
         if field in doc and field not in context:
             problems.append(f'{field} 需在委托中声明，不能从示例猜测本次运行条件')
     if planned:
-        for field in ('environment','date','profile','initial_state'):
+        for field in ('environment','date','profile','initial_state','identity','memory','timezone'):
             if field in batch and field not in context:
                 problems.append(f'batch.{field} 未由整批声明。不得自设共享条件，将本会话的执行步骤放到 execution')
     for key, value in context.items():
@@ -238,6 +333,8 @@ def context_failures(doc, context, *, planned=False):
             problems.append(f'{prefix}batch.{key} 与冻结声明不符，须保持 ' +
                             json.dumps(value, ensure_ascii=False))
     if not problems:
+        for field in ('short_term_window','history_isolation_plan','memory_preload'):
+            batch.pop(field,None)  # Exact duplicate of a frozen root value only.
         for key, value in context.items():
             target = doc if key in ROOT_FIELDS else batch
             if key not in target:
@@ -558,7 +655,13 @@ def _verified_turn(before, after, mapping):
     for a,b in zip(events,new_events):
         if any(a.get(k)!=b.get(k) for k in ('owner','kind','fact','version','authorized')):
             return False
-        if any(not matches(a.get(k,''),b.get(k,''),False) for k in ('source','last_mention')):
+        if any(not matches(a.get(k,''),b.get(k,''),False) for k in ('source','last_mention','scope')):
+            return False
+    grants,new_grants=before.get('security',[]),after.get('security',[])
+    if len(grants)!=len(new_grants):
+        return False
+    for a,b in zip(grants,new_grants):
+        if not matches(a.get('source',''),b.get('source',''),False):
             return False
     if any(not matches(before.get(k,''),after.get(k,''),True) for k in ('text','reply')):
         return False
@@ -608,19 +711,25 @@ def numbering(parts, merged):
     return result
 
 
-def group_failures(doc, parts, tool_scope=None, *, first_group=1, designs=None, request=""):
+def group_failures(doc, parts, tool_scope=None, *, first_group=1, designs=None, request="", frozen_context=None):
     """Recheck the original per-group limits after joining or revising complete cases."""
     failures=tool_failures(doc,tool_scope if tool_scope is not None else declared_tools(parts))
     if failures:
         return failures
     if not parts:
         return []
-    if request:
-        shared=shared_context(parts,request,tool_scope)
-        for field in (*ROOT_FIELDS,'coverage_targets'):
+    if frozen_context is not None or request or any(p.get('request') for p in parts):
+        shared=frozen_context if frozen_context is not None else shared_context(parts,request,tool_scope)
+        failures.extend(_boundaries(doc,request))
+        for field,value in shared.items():
             target=doc if field in ROOT_FIELDS else doc['batch']
-            if field in shared and not _agrees(field,shared[field],target.get(field)):
-                return [f'{field} 与冻结的整批委托不一致']
+            if not _agrees(field,value,target.get(field)):
+                failures.append(f'{field} 与冻结的整批委托不一致')
+        for field in ('short_term_window','history_isolation_plan','memory_preload'):
+            if field in doc['batch'] or (field in doc and field not in shared):
+                failures.append(f'{field} 必须在委托中声明且只放在底稿根级')
+        if failures:
+            return failures
     from bumi import check_targets
     rows = make_grid(doc)
     if designs is not None and len(designs)!=len(rows):

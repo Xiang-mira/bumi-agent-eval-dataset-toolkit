@@ -41,7 +41,7 @@ def test_batch(out=None, repo=None, channel='msedge'):
         state = engine.run(k)
         first, second = 'Session-001/T01', 'Session-002/T01'
         assert state['status'] == 'preview' and set(state['candidates']) == {first, second}
-        job(store, '另一批任务', provider, batch(), purpose='demo')
+        other = job(store, '另一批任务', provider, batch(), purpose='demo')['id']
         service = Server(0, quality=store, **({'repo': repo} if repo else {}))
         Thread(target=service.serve_forever, daemon=True).start()
         browser = pw.chromium.launch(channel=channel)
@@ -68,6 +68,16 @@ def test_batch(out=None, repo=None, channel='msedge'):
                 assert page.locator('[data-qa="download"][data-id="work"]').is_disabled()
                 assert 'BR-08' in page.locator('.qaCall').first.inner_text()
                 assert '条件分支' in page.locator('.qaProposal').inner_text()
+                label = page.locator('.qaEntry button b').first.inner_text()
+                for query in (label, label.replace(' ', '').replace('·', ''), first):
+                    page.locator('#qaQuery').fill(query)
+                    assert page.locator('#qaCount').inner_text() == '1 轮'
+                    assert page.locator('.qaEntry button').get_attribute('data-id') == first
+                page.locator('#qaQuery').fill('')
+                page.locator('#nav [data-id="library"]').click()
+                page.locator('#bookQuery').fill(label)
+                assert page.locator('#bookTable tbody tr').count() == 1
+                page.locator('#nav [data-id="issues"]').click()
                 capture(page, name)
                 page.locator('#nav [data-id="insights"]').click()
                 page.locator('[data-inspect="dictionary"]').click()
@@ -147,6 +157,11 @@ def test_batch(out=None, repo=None, channel='msedge'):
             assert store.get(k)['reused']['blind'] == 4
             assert desk.locator('.qaMetric-passed strong').inner_text() == '4'
             capture(desk, 'passed')
+            if repo:
+                desk.locator('#nav [data-id="export"]').click()
+                pack = desk.locator('.bxPack').filter(has_text='平台导入包')
+                assert '可发起校验' in pack.inner_text() and '可下载' not in pack.inner_text()
+                desk.locator('#nav [data-id="issues"]').click()
             for kind in ['work'] + (['formal'] if repo else []):
                 with desk.expect_download(timeout=90000) as receipt:
                     desk.locator(f'[data-qa="download"][data-id="{kind}"]').click()
@@ -156,6 +171,18 @@ def test_batch(out=None, repo=None, channel='msedge'):
                         assert 'draft.json' in archive.namelist() and 'dataset.xlsx' in archive.namelist()
                         assert not any(name.startswith('history/') for name in archive.namelist())
                         assert json.loads(archive.read('draft.json')) == store.get(k)['doc']
+            # Another tab must be able to recover its review, including an unfinished note.
+            watcher = open_page(390)
+            watcher.locator('#nav [data-id="sample"]').click()
+            watcher.locator('[data-spot="draw"]').click()
+            watcher.locator('#spNote').fill('核对结果不完整时的条件')
+            watcher.locator('[data-spot="issue"]').click()
+            watcher.locator('[data-spot="next"]').click()
+            watcher.locator('#spNote').fill('尚未标记的笔记')
+            with watcher.expect_download() as original_download:
+                watcher.locator('[data-spot="report"][data-id=""]').click()
+            original_bytes = original_download.value.path().read_bytes()
+            old = json.loads(original_bytes)
             desk.locator('[data-qa="edit"]').click()
             assert desk.locator('#qaText').is_editable() is False
             assert desk.locator('#qaSpeaker').is_disabled()
@@ -167,10 +194,33 @@ def test_batch(out=None, repo=None, channel='msedge'):
             desk.get_by_text('等待运行', exact=True).wait_for()
             assert desk.locator('[data-qa="download"][data-id="work"]').is_disabled()
             assert revised in [t['reply'] for t in flatten(store.get(k)['doc']).values()]
+            watcher.bring_to_front()
+            archived = watcher.locator(f'[data-spot="report"][data-id="{old["version"]}"]')
+            archived.wait_for(timeout=18000)
+            assert not watcher.locator('#spNote,[data-spot="flag"]').count()
+            assert old['job'] == k and old['version'] < store.get(k)['version']
+            assert any(row['note']=='尚未标记的笔记' for row in old['rows'])
+            with watcher.expect_download() as recovered:
+                archived.click()
+            assert recovered.value.path().read_bytes() == original_bytes
+            capture(watcher, 'old-sample')
             assert engine.run(k)['status'] == 'passed'
+            watcher.locator('[data-qa="refresh"]').click()
+            watcher.locator('[data-spot="draw"]').click()
+            assert watcher.locator('#spNote').input_value() == ''
+            assert watcher.locator('[data-spot="filter"][data-id="issue"] b').inner_text() == '0'
+            assert archived.is_visible()
+            watcher.locator('#qaJob').select_option(value=other)
+            watcher.locator('#quality h1').filter(has_text='另一批任务').wait_for()
+            watcher.locator('#nav [data-id="sample"]').click()
+            assert not watcher.locator('[data-spot="report"]').count()
+            watcher.close()
             desk.locator('[data-qa="refresh"]').click()
             desk.get_by_text('已通过复检', exact=True).wait_for()
             desk.locator('#nav [data-id="sample"]').click()
+            # The watcher’s newly drawn sample survives the tab and batch switch.
+            desk.locator('#spSave').filter(has_text='已从本机恢复').wait_for()
+            desk.locator('[data-spot="configure"]').click()
             desk.locator('#spSize').fill('1')
             desk.locator('[data-spot="draw"]').click()
             key = desk.locator('.qaEntry button').get_attribute('data-id')
@@ -210,8 +260,31 @@ def test_batch(out=None, repo=None, channel='msedge'):
             desk.locator('#bookTable [data-qa="open-row"]').last.click()
             desk.get_by_text(f'第 4 组 · {first}（临时编号 {second}）', exact=True).wait_for()
             assert not errors, errors
+            # A partial checkout with both historical sentinel files cannot export.
+            partial = Path(tmp) / 'incomplete-platform'
+            for file in ['src/agentDatasetV3.js', 'config/agent-judge-binary.json']:
+                path = partial / file
+                path.parent.mkdir(parents=True)
+                path.touch()
+            (partial / 'local-service').mkdir()
+            service.repo = partial
+            for report_first in (True, False):
+                trial = service.quality = Store(tmp, 'label-' + str(report_first))
+                fixture = Fixture()
+                item = job(trial, '首审标签', fixture, mode='create', request='出一道提醒管理题。',
+                           turns=1, report_first=report_first)
+                item = Engine(trial,fixture).run(item['id'])
+                assert item['status']=='passed' and not item['cycle'] and not item['revisions'], item['status']
+                desk.goto(f"{service.origin}/?job={item['id']}")
+                desk.locator('.bxName').get_by_text('首审通过', exact=True).wait_for()
+                desk.locator('#nav [data-id="export"]').click()
+                assert desk.locator('[data-qa="download"][data-id="work"]').is_enabled()
+                assert desk.locator('[data-qa="download"][data-id="formal"]').is_disabled()
+                assert 'package.json' in desk.locator('.bxPacks').inner_text()
+            assert not errors, errors
             print('OK: job link, preview, responsive layout, sampling, stale submission, '
-                  'partial and full application, managed recheck, live progress, export, scope, editing and feedback')
+                  'partial and full application, managed recheck, live progress, export, scope, editing, feedback, '
+                  'displayed numbers, versioned sampling downloads, first review and missing platform files')
         finally:
             browser.close()
             service.shutdown()

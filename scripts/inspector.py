@@ -4,7 +4,9 @@ import json
 import gzip
 import os
 from pathlib import Path
+import re
 import secrets
+import shutil
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,12 +15,46 @@ from time import monotonic
 
 from dataset_io import pairs
 from inspector_work import META, ROOT, REPO, Work, unpack
+from verify_export import BINARY, NODE_RUNNER, PINS, REVISION, SOURCES
 
 PUBLIC = ROOT / 'inspector'
 ASSETS = {'/quality.js': ('quality.js','text/javascript'),'/': ('index.html', 'text/html'), '/styles.css': ('styles.css', 'text/css'),
           '/app.js': ('app.js', 'text/javascript'), '/logo.svg': ('logo.svg', 'image/svg+xml')}
 ASSETS['/insights.js'] = ('insights.js', 'text/javascript')
 DOWNLOADS = ('gold', 'report', 'markdown', 'work', 'draft', 'formal', 'history', 'handoff', 'preload')
+
+
+def platform_requirement(repo, revision):
+    """Cheap, read-only prerequisites. Export still validates the pinned snapshot and payload."""
+    selected = next((rev for rev in PINS if revision in (rev, rev[:7])), None)
+    if not selected:
+        return '当前平台版本不在离线校验支持范围内。'
+    if not repo.is_dir():
+        return '请配置匹配版本的平台副本。'
+    sources = SOURCES[:-1] + ((BINARY,) if selected == REVISION else ())
+    for name in sources:
+        if not (repo / name).is_file():
+            return f'平台副本缺少 {name}，请补齐后刷新。'
+    service = repo / 'local-service'
+    for name in ('agent_batch.py', 'agent_batch_checks.py', 'agent_judge.py', 'agent_checkpoint_judge.py'):
+        if not (service / name).is_file():
+            return f'平台副本缺少 local-service/{name}，请补齐后刷新。'
+    if (repo / '.git').exists():
+        if not shutil.which('git'):
+            return '校验平台代码仓库需要 Git。'
+    else:
+        # An approved archive has no .git directory. Count only files used by verify_export.
+        try:
+            n = sum(f.is_file() for f in service.iterdir() if re.fullmatch(r'[a-zA-Z0-9_]+\.py', f.name))
+        except OSError:
+            return '无法读取平台副本的 local-service 目录。'
+        if len(sources) + n != PINS[selected][0]:
+            return '平台归档的 local-service 文件数量与指定版本不符，请核对后刷新。'
+    if not NODE_RUNNER.is_file():
+        return '检测器缺少 frontend_check.mjs，请检查安装。'
+    if not shutil.which('node'):
+        return '离线校验需要 Node.js 22 或以上版本。'
+    return ''
 
 
 class Server(ThreadingHTTPServer):
@@ -40,16 +76,20 @@ class Server(ThreadingHTTPServer):
         super().__init__(('127.0.0.1', port), Handler)
         self.origin = 'http://127.0.0.1:' + str(self.server_port)
 
-    def start_job(self,k,revision):
-        from dual import Engine, Native, protocol
+    def start_job(self,k,revision,*,retry=False):
+        from dual import Engine, Native, protocol, runnable, retry_failed
         if self.view_only or not self.native or not self.quality:
             raise ValueError('未启用原生任务执行')
         with self.guard:
             if k in self.running:
                 raise ValueError('正在执行，请勿重复提交')
-            state=self.quality.get(k)
+            if retry:
+                state=retry_failed(self.quality,k,revision,native_only=True)
+                revision=state['version']
+            else:
+                state=self.quality.get(k)
             f=state['frozen']
-            if (type(revision) is not int or state['version']!=revision or state['status'] not in ('pending','repair','paused')
+            if (type(revision) is not int or state['version']!=revision or not runnable(state)
                     or f.get('provider')!='native'):
                 raise ValueError('请刷新检查原生任务状态')
             if f.get('protocol')!=protocol():
@@ -142,8 +182,15 @@ class Handler(BaseHTTPRequestHandler):
         if op=='show' and not k:
             jobs=store.list_jobs()
             k=self.server.default_job or (jobs[0]['id'] if jobs else None)
-        if op in ('decide','apply','edit','flag','download','revise','rule','resume') and type(data.get('revision')) is not int:
+        if op in ('decide','apply','edit','flag','download','revise','rule','resume','retry-failed','sample-save') and type(data.get('revision')) is not int:
             raise ValueError('请选择当前有效版本')
+        if op=='sample-report':
+            return store.sample_report(k,data['id'])
+        if op=='sample-save':
+            if not k or k in self.server.running:
+                raise ValueError('请等待本批次处理完成再保存')
+            return store.save_sample(k,data['revision'],data.get('token'),data['request'],
+                                     data['draft'],data.get('report'))
         if op=='poll':
             return dict(running=k in self.server.running,viewOnly=self.server.view_only,
                         **store.poll(k),performance=performance.summary(store,k))
@@ -183,7 +230,8 @@ class Handler(BaseHTTPRequestHandler):
                 result=adjudicate(store,k,data['revision'],data['key'],data['choice'],data['reason'])
             else:
                 result=review_queue.mutate(store,k,data['revision'],op,keys=data.get('keys'),
-                                           key=data.get('key'),turn=data.get('turn'),reason=data.get('reason'))
+                                           key=data.get('key'),turn=data.get('turn'),reason=data.get('reason'),
+                                           sample=data.get('sample'))
             if (self.server.native and (op!='decide' or self.server.auto_run)
                     and result['status'] in ('pending','repair') and result['frozen']['provider']=='native'):
                 self.server.start_job(k,result['version'])
@@ -196,6 +244,8 @@ class Handler(BaseHTTPRequestHandler):
             store.rule_save(rule,data['choice'],data['reason'],data['revision'])
         elif op=='resume':
             self.server.start_job(k,data['revision'])
+        elif op=='retry-failed':
+            self.server.start_job(k,data['revision'],retry=True)
         elif op!='show':
             raise ValueError('未知质量工作区操作')
         state=store.get(k) if k else None
@@ -203,6 +253,8 @@ class Handler(BaseHTTPRequestHandler):
         if current:
             from dataset_io import PARENT
             current.update(batch_view(state))
+            if not self.server.view_only and state.get('doc'):
+                current['samples']=store.samples(k,state['version'])
             if state.get('doc'):
                 from dataset_insights import insights
                 from delivery_bundle import measures
@@ -211,15 +263,15 @@ class Handler(BaseHTTPRequestHandler):
                 current['insights']=overview
             if self.server.view_only:
                 current['editable']=False
+            revision=(state.get('doc') or {}).get('batch',{}).get('revision', REVISION)
+            platform_reason=platform_requirement(self.server.repo, revision)
             current.update(protocolCurrent=state['frozen']['protocol']==protocol(),
                            performance=performance.summary(store,k),adaptive=state['frozen'].get('adaptive',False),
                            report_first=state['frozen'].get('report_first',False),
                            timeout=state['frozen'].get('timeout'),
                            protected=(state.get('doc') or {}).get('batch',{}).get('protect',[]),
                            columns=state.get('columns'),provider=state['frozen']['provider'],
-                           platformReady=(self.server.repo/'src/agentDatasetV3.js').is_file()
-                                         and (self.server.repo/'local-service').is_dir()
-                                         and (self.server.repo/'config/agent-judge-binary.json').is_file())
+                           platformReady=not platform_reason,platformReason=platform_reason)
             current['scope']={key:PARENT.get(row.get('task'),'未定场景') for key,row in current['rows'].items()}
             current['visible']=state.get('visible',{})
             current['rules']=[dict(id=r['id'],version=r['version']) for r in state['frozen']['rules']]

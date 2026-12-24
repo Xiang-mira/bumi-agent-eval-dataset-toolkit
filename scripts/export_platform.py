@@ -12,6 +12,7 @@ from check_dependencies import policy
 from review_report import coverage
 from review_state import blockers
 from verify_export import verify_file
+from completion_contract import effective
 
 
 def _canonical(obj):
@@ -69,11 +70,13 @@ def project(doc):
     if any(t.get('memory') for _,_,t in iter_turns(doc)):
         from identity_memory import memory_report
         for issue in memory_report(doc)['issues']:
-            if issue['code'] in ('MEM-03','MEM-19'):
+            if issue['code'] in ('MEM-03','MEM-19','MEM-49'):
                 raise ValueError(issue['code']+' '+issue['reason'])
     cases, mapping = [], []
     for i, c in enumerate(doc['cases'], 1):
         case = {k: deepcopy(v) for k, v in c.items() if k not in ('turns', 'completion_review')}
+        if 'completion' in c:
+            case['completion'] = effective(c, doc['batch'])
         case['turns'] = []
         for n, t in enumerate(c['turns'], 1):
             sid, tid = c.get('sample_id', f'第 {i} 例'), f'T{n:02}'
@@ -102,6 +105,8 @@ def _check_projection(doc, cases, mapping):
             raise ValueError(f'{sid} 用例编号重复')
         seen.add(sid)
         original = {k: v for k, v in source.items() if k not in ('turns', 'completion_review')}
+        if 'completion' in source:
+            original['completion'] = effective(source, doc['batch'])
         if (_canonical(original) != _canonical({k: v for k, v in case.items() if k != 'turns'})
                 or len(source['turns']) != len(case['turns'])):
             raise ValueError(f'{sid} 目标、完成条件、会话属性或轮数与建集稿不一致')

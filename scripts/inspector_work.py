@@ -14,7 +14,7 @@ import secrets
 import zipfile
 import io
 
-from dataset_io import (TOOLS, REV, SCENES, DIM, HEAD, PUBLIC_HEAD, public_row, read_grid_with_origin, read_json, make_grid, save,
+from dataset_io import (TOOLS, REV, SCENES, DIM, HEAD, GOLD_HEAD, PUBLIC_HEAD, public_row, point, grid_rows, read_grid, read_json, make_grid, save,
                         key, labels, workbook, iter_turns, sha)
 from check_structure import finding
 from review_state import (reason_valid, digest, signature, location, blockers, mark_followups,
@@ -78,9 +78,10 @@ GOLD_SHEET = ROOT / 'assets' / 'gold-500.xlsx'
 
 
 GOLD_PATHS = ROOT / 'assets' / 'gold-tool-paths.json'
-# Verified against both the per-turn baseline and the R6 evidence map, including
-# the independently counted tool totals. This contains no permissions or answers.
-GOLD_PATHS_DIGEST = 'dedf14715a55bc9ebfd642f8453e10091fb860fa3355c5de9940c125e3a0dc96'
+# The original four-dimension workbook has no local-demo metadata.
+# Bind the preset by content. Its optional tool index conveys no permissions.
+GOLD_SHA256 = '429832910db706897e0b142f38290c50b74858b67a538f80a3ff921eb961f27c'
+GOLD_PATHS_DIGEST = 'c92e89d87cb1bab1591fb0dd4677b01d5d1f37a7bbd97890fff01845e70b6f5f'
 
 
 def gold_coverage(rows):
@@ -112,11 +113,14 @@ def gold_coverage(rows):
 @lru_cache(maxsize=1)
 def gold_grid():
     """Only the packaged workbook opens as a private, editable practice copy."""
-    rows, origin = read_grid_with_origin(GOLD_SHEET)
-    if (origin != 'local_demo' or len(rows) != 500 or len({row[0] for _,row in rows}) != 104):
+    if sha(GOLD_SHEET) != GOLD_SHA256:
+        raise ValueError('预置金集与随包版本不一致，请核对安装包。')
+    rows = read_grid(GOLD_SHEET)
+    if (len(rows) != 500 or len({row[0] for _,row in rows}) != 104
+            or any(row.source_format != 'gold' for _,row in rows)):
         raise ValueError('预置金集文件不完整，请核对安装包。')
     # Cache only immutable bytes. Work.load parses an independent copy for each tab.
-    return json.dumps([HEAD, *[row.source_cells for _,row in rows]], ensure_ascii=False).encode('utf8')
+    return json.dumps([GOLD_HEAD, *[row.source_cells for _,row in rows]], ensure_ascii=False).encode('utf8')
 
 
 def example(dirty=True):
@@ -349,7 +353,7 @@ class Work:
         if (demo and doc and data['kind']=='sheet' and files=={'gold-500.json':gold_grid()}
                 and doc.get('quality_pending',{}).get('kind')=='migration'):
             doc['legacy_archive']=doc.pop('quality_pending')
-            data['notes'].append('原金集含历史场景和退役考点。本地练习副本保留旧列供核对，未推断新评分点。')
+            data['notes'].append('第三批金集为四维 12 列原表。原表没有说话人，练习副本以 A 占位。历史意图、场景和 1 分规则保留供核对，不纳入新建规范。')
         if doc and _demo_order(captured):
             doc.setdefault('quality_pending', {'kind': 'local_demo'})
         if doc and 'quality_pending' in doc:
@@ -397,6 +401,26 @@ class Work:
         marker = (doc or {}).get('quality_pending')
         source_only = data['kind']=='sheet' and isinstance(marker,dict) and marker.get('source_rows')
         rows = data['rows'] if conflict or not doc or source_only else make_grid(doc)
+        # An edit does not turn the practice sheet into a fully specified draft.
+        # Keep the edited values and the original layout until rules are supplied.
+        practice = (doc and doc.get('legacy_archive') and not self._supplemented(doc)
+                    and (data['kind']=='sheet' or (isinstance(marker,dict) and marker.get('kind')=='local_demo'
+                                                   and data['kind'] in ('draft','paired') and not conflict)))
+        if practice:
+            source = data['rows'] if data['kind']=='sheet' else grid_rows(json.loads(gold_grid()))
+            original = {key(r):r for _,r in source}
+            for (_,r),(_,_,turn) in zip(rows,iter_turns(doc),strict=True):
+                prior = original.get(key(r))
+                if not prior or prior.source_format!='gold':
+                    continue
+                # Preserve retired intent (H) and the original numbering of
+                # unchanged criteria. The immutable archive stays in the doc.
+                before,after = public_row(prior),public_row(r)
+                r.source_format = prior.source_format
+                r.source_cells = [*r[:7],prior.source_cells[7],*[
+                    prior.source_cells[j] if before[j]==after[j] else after[j] for j in range(8,12)]]
+                if not any(point(p).get('no') for group in turn.get('points',{}).values() for p in group):
+                    r[8] = ''  # discard only the generated empty group headings
         if data['kind'] == 'report':
             return [], archived_report(data['report'])
         issues = []
@@ -404,12 +428,12 @@ class Work:
             finding(issues, 'SCOPE-02', '平台文件缺少本地难度及原表判据', '可以检查导入格式。修题请提供对应建集稿。', 'info')
             annotate(None, [], issues)
         else:
-            bumi.check(doc if data['kind'] != 'sheet' or self._supplemented(doc) else None, rows, issues)
+            bumi.check(doc if (data['kind'] != 'sheet' and not practice) or self._supplemented(doc) else None, rows, issues)
         if conflict and data['problems']:
             for problem in data['problems']:
                 finding(issues, 'SYNC-04', problem, '核对主表和稿件，按核准版本重新生成正式文件')
             annotate(doc, rows, issues)
-        if data['kind'] == 'sheet' and not self._supplemented(doc):
+        if (data['kind'] == 'sheet' or practice) and not self._supplemented(doc):
             finding(issues, 'SCOPE-03', '缺少平台配套规则', '导入对应 draft.json，或在工作副本补全规则后再核验。', 'pending')
             annotate(doc, rows, issues)
         if include_error and data is self.imported and self.platform_error:
@@ -435,6 +459,10 @@ class Work:
 
     @staticmethod
     def _supplemented(doc):
+        if doc and doc.get('legacy_archive'):
+            # Editing one case must not switch the whole historical sheet to
+            # draft rules. A completed batch still needs strict verification.
+            return bool(doc['batch'].get('schema') and all(c.get('task_goal') for c in doc['cases']))
         return bool(doc and (doc.get('batch', {}).get('schema') or any('task_goal' in c for c in doc['cases'])))
 
     def snapshot(self):
@@ -457,6 +485,7 @@ class Work:
         return {'lessonCandidates': tips, 'version': self.version, 'name': self.name, 'demo': self.demo, 'gold': self.gold, 'history': self.history,
                 'insights': overview,
                 'rowIdentity': [[getattr(row,'speaker','A'),getattr(row,'special_rules','')] for _,row in rows],
+                'rowFormats': [getattr(row,'source_format','draft') for _,row in rows],
                 'canonicalPublic': {key(row):public_row(row) for _,row in make_grid(self.doc)} if self.state[1] else {},
                 'undo': bool(self.undo), 'redo': bool(self.redo), 'kind': data['kind'], 'doc': self.doc, 'rows': rows,
                 'platform': data['platform'], 'notes': data['notes'], 'mismatch': self.state[1],
@@ -671,7 +700,10 @@ class Work:
         if mode == 'gold':
             if not self.gold:
                 raise ValueError('请先载入预置金集')
-            return GOLD_SHEET.name, GOLD_SHEET.read_bytes()
+            raw = GOLD_SHEET.read_bytes()
+            if digest_bytes(raw) != GOLD_SHA256:
+                raise ValueError('预置金集与随包版本不一致，请核对安装包。')
+            return GOLD_SHEET.name, raw
         if self.demo and mode == 'formal':
             raise ValueError('演示样例不能作为正式评测集导出')
         output_doc = (dict(self.doc,quality_pending={'kind':'local_demo'}) if self.demo and self.doc
@@ -737,6 +769,8 @@ class Work:
                         script = 'identity_memory.py'
                     if code.startswith(('COVER-','HOME-')) or code in ('GROUP-03','GROUP-04','MEM-60','SCN-04','DIFF-08','DIFF-09') or re.fullmatch(r'POINT-1[2-6]',code):
                         script = 'dataset_insights.py'
+                    if code in ('SCN-05','POINT-18','POINT-19','POINT-20'):
+                        script='criterion_review.py'
                     if code=='LANG-05':
                         script='language_checks.py'
                     if code in ('BR-13','BR-12'):

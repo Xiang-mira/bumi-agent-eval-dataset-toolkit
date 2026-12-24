@@ -19,6 +19,8 @@ def revision_matches(batch, declared):
 SCENES = {'知识与学习': ['知识问答', '实时查询', '看图识物'], '闲聊与陪伴': ['日常交流', '交互控制'],
           '玩乐与互动': ['表演互动', '语言娱乐'], '行动与办事': ['设备管理', '提醒管理']}
 PARENT = {task: s for s, tasks in SCENES.items() for task in tasks}
+# Read-only historical labels are excluded from new batch planning.
+HISTORICAL_TASKS = ('记忆检索','记忆管理')
 TOOLS = """get_robot_status adjust_volume set_tts_voice sleep_conversation
 capture_robot_camera locate_target identify_visible_people get_reminder_clock get_reminders create_reminder
 modify_reminder cancel_reminder move_robot perform_robot_action execute_robot_plan stop_robot_motion
@@ -273,7 +275,10 @@ def make_grid(doc):
     for case, n, t in iter_turns(doc):
         pts = t.get('points', {})
         task = clean(t.get('task'))
-        r = [clean(case.get('sample_id')), PARENT.get(task, ''), task, clean(t.get('difficulty')), f'T{n:02}',
+        scene = PARENT.get(task, '')
+        if task in HISTORICAL_TASKS and doc.get('legacy_archive'):
+            scene = '个性化记忆'
+        r = [clean(case.get('sample_id')), scene, task, clean(t.get('difficulty')), f'T{n:02}',
              clean(t.get('text')), clean(t.get('reply')), render_points(pts, 'yes'), render_points(pts, 'no'),
              ','.join(DIM[k] for k in DIM if pts.get(k)), clean(t.get('context')),
              'N/A', *['' if pts.get(d) else 'N/A' for d in DIM], '']

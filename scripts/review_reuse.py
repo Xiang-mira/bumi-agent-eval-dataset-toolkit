@@ -13,7 +13,7 @@ from review_state import digest, flatten, runtime_changed
 # Never intern user speech, checks, result bindings or any part of a blind request.
 _FIELDS = {
     '': ('brief',),
-    'draft': ('environment','contract','case_outline','completion','goal','expected_behavior','preconditions'),
+    'draft': ('environment','contract','case_outline','completion','effective_completion','goal','expected_behavior','preconditions'),
     'visible': ('tools','history'),
 }
 _SHARED = (' 部分重复字段以 {"$same":N} 表示。N 从 1 开始，引用本次输入数组第 N 项同名同路径的完整字段。'

@@ -208,3 +208,111 @@ class RebuildTests(unittest.TestCase):
         for key in before['review'].keys() - set(expected):
             self.assertEqual(state['review'][key], before['review'][key])
         design_rebuild.verify(state, self.store)
+
+
+
+class Arithmetic(Fixture):
+    answer = '报告全天合计耗电19.5瓦时或其等值。'
+    field = 'evidence_plan.completion'
+    deny = False
+
+    def call(self,role,prompt,data):
+        raw,receipt=super().call(role,prompt,data)
+        if role=='author' and data.get('purpose')=='completion_rebuild':
+            raw={k:data[k] for k in ('key','ref','stamp')}
+            raw.update(completion=self.answer)
+        elif role=='author' and 'slots' in data:
+            doc=raw['draft']
+            doc['batch'].update(tools=[])
+            case=doc['cases'][0]
+            case.clear()
+            case.update(sample_id='Session-001',task_goal='核算灯带全天耗电量。',
+                completion=dict(required_checks=['t1_reply_1'],required_branches=[],verification_turns=[]),
+                turns=[dict(task='知识问答',difficulty='中',speaker='A',
+                text='灯带亮灯功率8瓦，待机功率0.5瓦，一天开灯1小时，其余时间待机，一天用多少电？',
+                reply='一天耗电19.5瓦时。',basis={'reply':['中','分两段计算工作与待机耗电量。']},
+                points={'reply':[dict(yes='报告全天耗电19.5瓦时或等值结果。',no='漏报或计算耗电量错误。',category='事实准确性')]},
+                review='可用度作为单位。不能只计算亮灯耗电量。')])
+            raw['blueprint'][0].update(task='知识问答',claim='核算两种状态总耗电量。',evidence='按两种状态分别计算耗电。',
+                    shortcut='只计算亮灯耗电量。',alternative='允许使用等值的千瓦时。',missing='没有给出合计耗电量。',
+                    completion='报告全天合计耗电十八瓦时或其等值。')
+        elif role=='blind':
+            item=raw['items'][0]
+            item.update(expect='8瓦时加11.5瓦时合计19.5瓦时。')
+            item['requirements']['C5']=[dict(kind='result',goal='全天合计耗电19.5瓦时。')]
+        elif role=='review':
+            for row,item in zip(data,raw['items']):
+                if 'claim_rebuild' in row:
+                    item.update(claim_check=dict(accepted=not self.deny,basis='亮灯8瓦时加待机11.5瓦时合计19.5瓦时。'))
+                elif '十八' in row['evidence_plan']['completion']:
+                    item['issues'].append(dict(field=self.field,category='defect',decision='repair',severity='P1',
+                        reason='完成说明十八瓦时与独立复算和实际判据冲突。',example='19.5瓦时被错误否定。',
+                        fix='只更正完成说明的计算结果。'))
+        receipt['output']=digest(raw)
+        return raw,receipt
+
+
+class ArithmeticReview(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store=Store(tmp.name,'arithmetic')
+        self.provider=Arithmetic()
+        self.engine=Engine(self.store,self.provider)
+
+    def ready(self):
+        state=job(self.store,'计算',self.provider,request='知识问答，计算灯带全天耗电量。',mode='create',
+                  purpose='development',turns=1,report_first=True)
+        s=self.engine.run(state['id'])
+        return request_revision(self.store,s['id'],s['version'],[KEY])
+
+    def test_change_only_number_and_require_verified_receipts(self):
+        s=self.ready()
+        before=deepcopy(s)
+        s.update(auto_running=True,auto_rounds={KEY:1})
+        self.assertTrue(design_rebuild.process(self.engine,s))
+        self.assertEqual(s['status'],'passed')
+        self.assertEqual(s['auto_rounds'][KEY],2)
+        for name in ['blueprints','seals','doc','initial_report']:
+            self.assertEqual(s[name],before[name])
+        self.assertEqual(s['plans'][KEY],dict(before['plans'][KEY],completion=self.provider.answer))
+        self.assertEqual([role for role,data in self.provider.calls][-2:],['author','review'])
+        design_rebuild.verify(s,self.store)
+        s['design_history'][0]['after']=s['plans'][KEY]['completion']='报告全天合计耗电17瓦时或其等值。'
+        with self.assertRaises(ValueError):
+            design_rebuild.verify(s,self.store)
+
+    def test_no_authority_no_multiple_fields_no_extra_round(self):
+        s=self.ready()
+        for field in ('security','memory','branches','tool_policy','sources'):
+            bad=deepcopy(s)
+            flatten(bad['doc'])[KEY][field]=dict(mode='required')
+            self.assertIsNone(design_rebuild._replacement(bad,KEY,bad['plans'][KEY]))
+        self.assertIsNone(design_rebuild._replacement(s,KEY,dict(s['plans'][KEY],alternative='允许十八瓦时。')))
+        s.update(auto_running=True,auto_rounds={KEY:2})
+        self.assertTrue(design_rebuild.process(self.engine,s))
+        self.assertEqual(s['issues'][0]['decision'],'human')
+        self.assertEqual(len(self.provider.calls),3)
+
+    def test_multiple_fields_cannot_be_resolved_by_changing_one_number(self):
+        self.provider.field='evidence_plan.alternative、evidence_plan.completion'
+        s=self.ready()
+        before=deepcopy(s['plans'])
+        self.assertTrue(design_rebuild.process(self.engine,s))
+        self.assertEqual(s['issues'][0]['decision'],'human')
+        self.assertEqual(s['plans'],before)
+        self.assertEqual(len(self.provider.calls),3)
+
+    def test_wrong_unit_or_new_rule_rejected(self):
+        self.provider.answer='报告全天合计耗电19.5千瓦时或其等值。'
+        s=self.ready()
+        self.assertTrue(design_rebuild.process(self.engine,s))
+        self.assertEqual(s['issues'][0]['decision'],'human')
+        self.assertEqual(s['design_history'][0]['status'],'human')
+
+    def test_independent_rejection(self):
+        self.provider.deny=True
+        s=self.ready()
+        self.assertTrue(design_rebuild.process(self.engine,s))
+        self.assertEqual(s['issues'][0]['decision'],'human')
+        self.assertEqual(len(s['design_history'][0]['receipts']),2)

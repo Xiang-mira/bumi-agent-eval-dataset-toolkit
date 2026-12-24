@@ -61,7 +61,9 @@ class ThreeDimensions(unittest.TestCase):
         self.assertEqual((len(rows),len(case['cases'])),(500,104))
         self.assertEqual([r.source_cells for _,r in rows],
                          [x['values'] for x in case['quality_pending']['source_rows']])
-        self.assertTrue(all(len(r.source_cells)==16 for _,r in rows))
+        self.assertTrue(all(r.source_format=='gold' and len(r.source_cells)==12 for _,r in rows))
+        self.assertEqual([r.source_cells[11] for _,r in rows],
+                         [t['special_rules'] for c in case['cases'] for t in c['turns']])
         with TemporaryDirectory() as tmp:
             path=Path(tmp)/'gold.xlsx'
             workbook(path,make_grid(source()),fmt='gold')

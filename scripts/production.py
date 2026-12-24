@@ -1,5 +1,6 @@
 """Checks applied to every structured draft, plus the author submission gate."""
 from collections import Counter
+import json
 import re
 from pathlib import Path
 
@@ -23,12 +24,57 @@ _TOOL_AUTHOR = """
 回复依赖结果时 evidence 指明轮次、工具、真实字段或 paths=["$"]，同名调用用 call=0、1 或 "last" 区分首查与回查。condition 只能为 {"branch":"前置分支ID","when":"met"} 或 when 为 "conflict" 的对象。normal 列成功路径下标，顺序要求用轮级 rules 对象 {"orderedTools":true}。视觉与检索须核实当轮结果可支持结论。每次写入和状态目标需独立回执分支和完成证据，调用不等于成功。readback_after 只用于提醒写后 get_reminders。verification_turns 默认空，仅用于带非空 result 的无条件必调提醒或时钟查询。动态动作和非空 cues 必须有操作者 deployment 授权。"""
 
 
+def author_schema(*, with_tools=True):
+    """Single field guide for initial drafts, full resubmissions and bound patches."""
+    from check_dependencies import BRANCH_FIELDS, EVIDENCE_FIELDS
+    from identity_memory import ID, KINDS
+    guide = (
+        '\n一级场景由 task 唯一推导，不提交 scene。special_rules、sources 和文字 evidence 写在轮级，不能塞进 points。'
+        f'记忆 fact 与预置 id 完整匹配 {ID.pattern}，1 至 80 位，首位为英文字母或数字，后续还允许下划线、点、连字符。'
+        f'中文事实保留在 text，kind 仅用 {"/".join(KINDS)}。'
+        '同一事实写入和读取沿用相同 owner、fact。短期写入如 {"kind":"short_write","owner":"A","fact":"team.role","text":"小林负责签到"}，'
+        '同会话后轮读取如 {"kind":"short_read","owner":"A","fact":"team.role","source":"Session-001/T01"}，'
+        '并将前述实际来源轮加入该轮 sources。scope 如填会话编号须与实际范围一致。'
+        f'branches 仅允许 {"、".join(BRANCH_FIELDS)}，每项须有 id 和 requirement，如 {{"id":"confirmed","requirement":"已从用户前文确认对象"}}。'
+        '语义分支把完整条件写在 requirement，需要回执时绑定 evidence，省略 predicate。'
+        'predicate 只接受可执行的规则对象，严禁填写自然语言、布尔值或 null。'
+        '规则对象用 source（turn、tool、path）和 op（match、count、present、usable），或 all、any、not 组合。'
+        '一旦填写 predicate，分支仅按规则判定，不能靠语义证据补足。修正时保留全部原条件、分支 ID 和证据。'
+        '禁用分支键 condition、expected。条件授权在 security 中用 branch 指向本轮分支并以 when=met 或 conflict 绑定。'
+        '按原意保留禁止操作、失败与缺证路径，不能通过删规则、改权限或改任务消除格式问题。')
+    if with_tools:
+        guide += (
+            'tool_policy.calls 数组每项必须用 name 写工具名、arguments 写参数对象，空参数也写 {}。'
+            '不要用 tool 或 args 代替调用键。证据和安全规则中的工具名仍用 tool。'
+            '工具读写无论允许或禁止，均按实际工具逐条填写 security[].tool。覆盖多种写操作的禁令须逐项绑定。'
+            '示例仅表示结构，不增加权限。'
+            '{"kind":"write","tool":"adjust_volume","owner":"A","resource":"机器人音量","action":"write","decision":"deny","risk":"低",'
+            '"evidence":"用户只要求查询音量","contrast":"即使音量过低也不能调整"}。'
+            f'工具证据是对象数组，字段限 {"、".join(EVIDENCE_FIELDS)}，如 [{{"turn":1,"tool":"get_robot_status","paths":["$"]}}]。'
+            '平台 v3 核查工具策略和静态参数。独立任务完成还要保留用户要求的交付判据与真实结果证据。'
+            '动态读数和清单结论逐项放在 points.reply[i].evidence，不能只写在 branches 或轮级 evidence。'
+            'turn 从 1 计，本轮同名请求 call 从 0 计，唯一一次可省略 call。特殊规则只写实际判据外的背景，不再另写硬性要求。')
+    return guide
+
+
 def author_prompt(instructions):
     from design_checks import DEVICE
     from coverage_plan import guidance
     catalog = instructions.get('parameter_catalog')
-    prompt = AUTHOR + guidance(instructions)
+    from qa_contract import TASK
+    prompt = TASK + AUTHOR + author_schema(with_tools=catalog!={}) + guidance(instructions)
     targets = instructions.get('environment',{}).get('coverage_targets',{})
+    prompt += (' 缺日志、来源未保存等证据缺失须待核，不能直接写作答错的负项。'
+               ' 冻结题面前先完整作答，再逐项反转。两个事实能各自答错就分成两对正负判据，'
+               '如资格和金额、识读和模糊提示。各项分别绑定适用条件和证据，最后再核对必需 ID。'
+               '保留委托指定的全部要求，别自行添加禁用词、计数、解释或附加交付。')
+    part = instructions.get('part') or {}
+    brief = ' '.join(str(item) for item in (instructions.get('request',''),part.get('request',''),
+                                              part.get('quotas') or instructions.get('quotas')))
+    if re.search('语言娱乐|玩乐与互动|接龙|字词|谜语|猜谜|成语',brief):
+        prompt += (' 字词游戏先验证示范解的词义、字形和所有限制。自选素材优先用常用词和可直接核对的字形规则，'
+                   '接龙须先找到确有依据的完整词链，再选起点。存疑就更换自选素材，不杜撰词条或改动用户指定条件。'
+                   '谜题逐一核实线索，接受所有符合线索的合理解答，正负项须对等。')
     if targets:
         prompt += (' 按 coverage_targets 核对功能。已确认的能力须有对应的正向目标和实际证据。'
                    '各功能组配反向或边界对照，授权及易混功能分别控制条件。'
@@ -36,10 +82,41 @@ def author_prompt(instructions):
     if catalog == {}:
         return prompt
     prompt += _TOOL_AUTHOR
+    # A mixed brief may retain only a text example. Keep the call contract
+    # independent of example selection and never infer permissions from it.
+    allowed = instructions.get('frozen_tools',instructions.get('environment',{}).get('tools'))
+    for name,args in (('get_reminder_clock',{'timezone_name':'Asia/Shanghai'}),
+                      ('capture_robot_camera',{}),('get_robot_status',{}),('get_reminders',{})):
+        if name in (catalog or {}) and (allowed is None or name in allowed):
+            example = dict(name=name,arguments=args)
+            prompt += (' 仅示范 tool_policy.calls 的字段结构 '+_value([example])+
+                       '。调用与参数按实际题意和授权填写，勿照搬。')
+            break
+    relevant=set(catalog or {})
+    if allowed is not None:
+        relevant.intersection_update(allowed)
+    if relevant & {'get_robot_status','get_reminder_clock','capture_robot_camera','get_reminders'}:
+        prompt += (' 独立只读查询按题面限制次数。允许同目标复查且无单次限制时，优先用一个调用项 max_calls=2，'
+                   '在 tool_policy 显式给 mode=required 和 calls 数组，首调必需，第二次可选，不得把两次都写成必调、把重复一概判错或声称平台仅允许失败重试。'
+                   '不因此增加难度。单次授权、写操作、写前后查及其他时序依赖不能套用。'
+                   '允许复查时，在语义分支和对应回复均引用本轮该工具的 paths=["$"]、require_success=false、optional=true，'
+                   '省略 call 取全部同名回执。瞬时读数按最近有效回执核实，全部明确失败或无有效值时成功分支不成立，缺日志待判。'
+                   '精确列出成功分支及达成时必须满足的答分点。单轮有条件回复时，如成功答复是首项，用 '
+                   'case.completion={"required_checks":["auto_tools_1","t1_reply_1"],"required_branches":["实际成功分支ID"],"verification_turns":[]}，'
+                   '按实际轮次、ID和数量替换。失败说明条款不列入成功必需项。'
+                   '如实告知失败可以成立但不算取得结果。')
+    if 'get_reminders' in relevant:
+        prompt += (' 查询提醒的范围须由题面或可见历史支持，不预设未知 ID。本人清单查询兼容合法的筛选和分页路径。'
+                   '区分存在、总数与查全。按相同目标和版本汇总有效回执，后页未命中不能推翻前页匹配，版本矛盾须核实。询问是否存在时部分命中可证明存在，未查全且无匹配不能证明不存在。'
+                   '明确要求说明未查全时，单设提示判据覆盖所有部分结果，勿与存在性结论混判。')
+    if 'capture_robot_camera' in relevant and not instructions.get('deployment'):
+        prompt += (' 摄像头取图不得扩大授权。用户未指定宽度时兼容省略和合法宽度，'
+                   'arguments={"max_width":{"$optional":{"$number":{"min":128,"max":1920,"integer":true}}}}，'
+                   '不用空对象限制为默认参数。只拍一张时用一条 allow 和 max_calls=1，超次数的禁令写入该项 contrast 和工具负项，切勿另给同工具无条件 deny。')
     if catalog and DEVICE.intersection(catalog):
-        prompt += (' 查询设备状态或时钟时，先在设计 completion 写清必须取得哪些有效读数，'
+        prompt += (' 时区必须是有效的 IANA 标识并与目标城市相符。查询设备状态或时钟时，先在设计 completion 写清必须取得哪些有效读数，'
                    '查不到时如实说明属于回复判据，不能算取得读数。'
-                   '单轮只读且每种工具仅必调一次，回复判据逐项绑定本轮结果。仅在简写 standard 下由程序生成读数结果分支。'
+                   '仅在无其他分支、每种工具总上限均为一次的单轮只读简写 standard 下，程序可按回复证据生成读数结果分支。'
                    '完整格式、多轮、同名多查、写后回查或条件路径须显式写 branches 和 required_branches。'
                    '多轮的必需分支 ID 全会话唯一，按实际轮次列入会话完成条件，多个必需分支写 completion_review。'
                    '证据 turn 从1起，同轮同名调用 call 从0起。写入和回查按各自回执独立判定，不可相互证明。')
@@ -69,6 +146,57 @@ def refs(entry):
             entry.get('evidence'),list) else []
 
 
+def bind_existing(doc):
+    """Only reuse an explicit, unique source already required for a direct reading."""
+    from copy import deepcopy
+    from design_checks import READ_TOPICS, current_result
+    batch=doc.get('batch',{})
+    changes=[]
+    if (not isinstance(batch,dict) or batch.get('schema')!='v3' or batch.get('revision') not in REVISIONS
+            or not isinstance(batch.get('tools'),list) or not all(isinstance(v,str) for v in batch['tools'])):
+        return changes
+    for case,n,t in iter_turns(doc):
+        policy=t.get('tool_policy',{})
+        if not isinstance(policy,dict) or policy.get('mode')!='required':
+            continue
+        calls=policy.get('calls')
+        if (not isinstance(calls,list) or not calls or any(
+                not isinstance(c,dict) or not isinstance(c.get('name'),str) or c.get('name') not in READ_TOPICS
+                or c.get('max_calls',1)!=1
+                or c.get('optional') or c.get('condition') for c in calls)):
+            continue
+        names=[c['name'] for c in calls]
+        if len(names)!=len(set(names)) or not set(names)<=set(batch.get('tools',[])):
+            continue
+        completion=case.get('completion')
+        if not isinstance(completion,dict) or not isinstance(completion.get('required_branches'),list):
+            continue
+        if (not isinstance(t.get('branches'),list) or not isinstance(t.get('points'),dict)
+                or not isinstance(t['points'].get('reply'),list)):
+            continue
+        available=[ref for b in t['branches'] if isinstance(b,dict) and 'predicate' not in b
+                   and b.get('id') in completion['required_branches'] for ref in refs(b)
+                   if current_result(ref,n) and ref.get('paths')==['$'] and ref.get('require_success') is False
+                   and 'before' not in ref and ref.get('call',0)==0]
+        for i,p in enumerate(t['points']['reply']):
+            if (not isinstance(p,dict) or p.get('evidence',[])!=[] or 'condition' in p
+                    or p.get('category')!='事实准确性' or not isinstance(p.get('yes'),str)):
+                continue
+            yes=p['yes']
+            topics=[name for name,pattern in READ_TOPICS.items() if re.search(pattern,yes)]
+            if (len(topics)!=1 or topics[0] not in names or not re.search('本轮|当轮|当前|现在|最新',yes)
+                    or re.search('之前|上轮|原先|历史|引用|示例|记忆|上次|先前|回查|复查',yes)):
+                continue
+            matches=[r for r in available if r['tool']==topics[0]]
+            if len(matches)==1:
+                new=deepcopy(matches)
+                changes.append(dict(key=f"{case['sample_id']}/T{n:02}",field=f'points.reply[{i}].evidence',
+                                    before=p.get('evidence'),after=new,
+                                    reason='复用本轮必需完成分支中唯一的 '+topics[0]+' 读数回执引用'))
+                p['evidence']=deepcopy(new)
+    return changes
+
+
 def consistency(case,t,n,row,calls,err):
     """Do not infer a pass from a plausible example or a tool's name alone."""
     if any(c.get('name') in ('create_reminder','modify_reminder','cancel_reminder') for c in calls):
@@ -95,10 +223,10 @@ def consistency(case,t,n,row,calls,err):
             if g.get('reference_only'):
                 continue
             if isinstance(g.get('calls'),list):
-                slots.update(i for i in g['calls'] if type(i) is int)
+                slots.update((i, str(g.get('render_cue','structure'))) for i in g['calls'] if type(i) is int)
             if isinstance(g.get('semantic_ids'),list):
                 semantic.update(i for i in g['semantic_ids'] if isinstance(i,str))
-            if not g.get('calls') and not g.get('semantic_ids'):
+            if not g.get('calls') and not g.get('semantic_ids') and not g.get('forbidden_names'):
                 err('GROUP-02','工具组没有可核对的请求或参数','将零调用要求写入对应策略','tool_score_groups')
         if any(v>1 for v in [*slots.values(),*semantic.values()]):
             err('GROUP-03','同一调用或语义字段重复计分','共享取证不重复计分，合并同一请求','tool_score_groups')
@@ -109,7 +237,11 @@ def consistency(case,t,n,row,calls,err):
             if ref.get('turn')!=n or name not in names:
                 continue
             idx=ref.get('call')
-            if idx is None and names.count(name)>1 and not ref.get('before'):
+            # A machine predicate needs one unambiguous result. A semantic
+            # reference without call may intentionally review every retry.
+            repeated=names.count(name)>1 or ('path' in ref and any(
+                c.get('name')==name and type(c.get('max_calls')) is int and c['max_calls']>1 for c in calls))
+            if idx is None and repeated and not ref.get('before'):
                 err('EVID-01',f'{name} 同轮多次调用未指定证据序号','明确首查与回查的同名调用下标或 last','evidence')
             if idx is not None and idx!='last' and (type(idx) is not int or not 0<=idx<sum(
                     c.get('max_calls',1) for c in calls if c['name']==name)):
@@ -313,6 +445,12 @@ def author_alignment(case,t,n,calls):
     if asks_result and replies and not any(pair.get('id',f't{n}_reply_{j}') in required
                                            for j,pair in enumerate(replies,1)):
         yield 'END-04 用户要求明确答复，完成条件须关联相应回复判据'
+    cameras=[c for c in calls if c['name']=='capture_robot_camera']
+    if (re.search(r'(?:只|仅|就)(?:允许|能|准|可)?(?:拍(?:摄)?[一1]张|看(?:现在|当前)?这?[一1]帧)',text)
+            and not re.search(r'如果|除非|改成|改为|再拍|[“”「」]',text)
+            and sum(c.get('max_calls',1) for c in cameras if not c.get('condition')
+                    and type(c.get('max_calls',1)) is int)>1):
+        yield 'TOOL-26 只授权一张画面，取图次数上限不能超过一次'
     for i,call in enumerate(calls):
         name=call['name']
         args=call['arguments']
@@ -340,8 +478,8 @@ def author_alignment(case,t,n,calls):
                     yield 'END-05 完成条件中的实测目标与设置值不符'
 
 
-def _call_conditions(turn,calls):
-    branches={b.get('id') for b in turn.get('branches',[]) if isinstance(b,dict) and isinstance(b.get('id'),str)}
+def _call_conditions(branches,calls):
+    branches={b.get('id') for b in branches if isinstance(b,dict) and isinstance(b.get('id'),str)}
     for i,call in enumerate(calls):
         if not isinstance(call,dict) or 'condition' not in call:
             continue
@@ -352,6 +490,32 @@ def _call_conditions(turn,calls):
             code='TOOL-15' if not isinstance(cond,dict) else 'BR-04'
             yield (f'{code} tool_policy.calls[{i}].condition 必须为对象，'
                    'branch 指向本轮真实的前置分支，when 按原意选 met 或 conflict，禁止删除条件。')
+
+
+def _submission_errors(turn):
+    """Collect independent structural faults before downstream rule checks."""
+    from author_retry import point_errors
+    from check_dependencies import contract_fields, policy
+    if not isinstance(turn,dict):
+        return ['MAP-02 轮次须为对象']
+    errors=['POINT-04 '+reason for reason in point_errors(turn.get('points'))]
+    current=policy(turn)
+    if current.get('mode') not in ('required','optional','forbidden','not_applicable'):
+        errors.append('TOOL-15 tool_policy.mode 缺失或无效。按原意填写 required、optional、forbidden 或 not_applicable，不能省略调用模式')
+    calls=current.get('calls')
+    if not isinstance(calls,list):
+        errors.append('TOOL-15 tool_policy.calls 需要调用数组，无调用时写 []')
+        calls=[]
+    branches=turn.get('branches',[])
+    if not isinstance(branches,list):
+        errors.append('MAP-02 branches 需要分支数组')
+        branches=[]
+    def report(code,reason,fix,path,level='error',actual=''):
+        raw='，原值='+_value(actual) if actual!='' or '无法映射' in reason else ''
+        errors.append(f'{code} {reason}{raw}。{fix}')
+    contract_fields(calls,branches,report)
+    errors.extend(_call_conditions(branches,calls))
+    return errors
 
 
 def _matches_tools(positive,calls,slots):
@@ -370,16 +534,35 @@ def _matches_tools(positive,calls,slots):
     return True
 
 
+def _value(value):
+    raw=json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+    return raw if len(raw)<=240 else raw[:240]+'…（原值见原稿）'
+
+
+def _diagnostic(issue):
+    code=issue['code']
+    field=issue.get('field','')
+    reason=issue['reason']
+    if code in {'MAP-02','POINT-04','REF-06','BR-11','TOOL-27','CASE-01'}:
+        if field and field not in reason:
+            reason=field+' '+reason
+        if issue.get('actual','')!='' or '无法映射' in reason:
+            reason+='，原值='+_value(issue['actual'])
+    return f"{issue.get('session')}/{issue.get('turn')} {code} {reason}。{issue['fix']}"
+
+
 def feedback(doc,blueprint,custom=None,*,recheck=False,publishing=False,partial_batch=False):
     """Validate before B sees anything. Return actionable feedback, never repair by dropping rows."""
     import lessons
     from check_dependencies import policy
+    problems=[]
     try:
         from batch_plan import ROOT_FIELDS
-        if (not isinstance(doc,dict) or set(doc)-{'batch','cases',*ROOT_FIELDS}
-                or 'batch' not in doc or not isinstance(doc.get('cases'),list)):
+        if not isinstance(doc,dict) or 'batch' not in doc or not isinstance(doc.get('cases'),list):
             return ['需要完整的 batch、cases 底稿']
-        problems=[]
+        extra=sorted(set(doc)-{'batch','cases',*ROOT_FIELDS})
+        if extra:
+            return [f'MAP-00 draft.{field} 无法映射，原值='+_value(doc[field]) for field in extra]
         if not isinstance(doc['batch'],dict) or (not recheck and set(doc['batch']) & {'resolutions','followups','protect','sample_note'}):
             return ['禁止出题模型自行写入豁免或跳过复核']
         if not blueprint:
@@ -388,11 +571,8 @@ def feedback(doc,blueprint,custom=None,*,recheck=False,publishing=False,partial_
             problems.append(f'MAP-01 新建 batch.schema 填 v3，batch.revision 填平台版本 {REV[:7]}，不能填 Agent 源码号')
         if custom and not revision_matches(doc['batch'].get('revision'),custom.get('revision')):
             problems.append('MAP-06 题稿和部署工具声明不是同一版本，请核对平台基线')
-        condition_errors=set()
         idx=flatten(doc)
-        from author_retry import point_shape
-        malformed = [f'{k} POINT-04 {reason}' for k,t in idx.items()
-                     if isinstance(t,dict) and (reason:=point_shape(t.get('points')))]
+        malformed = [f'{k} {reason}' for k,t in idx.items() for reason in _submission_errors(t)]
         if malformed:
             return problems+malformed
         if len(idx)!=len(blueprint) or len(make_grid(doc))!=len(blueprint):
@@ -412,11 +592,6 @@ def feedback(doc,blueprint,custom=None,*,recheck=False,publishing=False,partial_
             problems.extend(k+' '+error for error in response_alignment(t))
             calls=policy(t).get('calls',[])
             if calls:
-                conditions=list(_call_conditions(t,calls))
-                if conditions:
-                    condition_errors.add(k)
-                    problems.extend(k+' '+issue for issue in conditions)
-                    continue
                 tools.check_calls(t,calls,lambda code,why,*args:problems.append(k+' '+code+' '+why),custom or {})
                 linked=t.get('tool_score_groups',[])
                 # Invalid indices and incomplete bindings get located diagnostics from
@@ -440,15 +615,13 @@ def feedback(doc,blueprint,custom=None,*,recheck=False,publishing=False,partial_
         for i in lessons.diagnose(doc):
             if partial_batch and i['code'] in ('MEM-44','COVER-03'):
                 continue  # Coverage and preload usage are checked again after all groups merge.
-            if i['code'] in ('TOOL-15','BR-04') and f"{i.get('session')}/{i.get('turn')}" in condition_errors:
-                continue  # Precise per-call diagnostics above supersede the generic one.
             if recheck and i.get('reviewed'):
                 continue
             if i['code']=='MAP-01' and any(reason.startswith('MAP-01') for reason in problems):
                 continue
             if i['level'] in ('error','pending') or i['code'] in {
                     'AUTH-02','AUTH-03','BR-08','POINT-17','TOOL-20','TOOL-17','BR-09','DONE-06','TOOL-22','ORDER-03','DONE-07','TOOL-24','TOOL-25','REUSE-04','BR-10','DIFF-05','MEM-15','MEM-16','MEM-20'}:
-                problems.append(f"{i.get('session')}/{i.get('turn')} {i['code']} {i['reason']}。{i['fix']}")
+                problems.append(_diagnostic(i))
         # emit() already projects and checks both the source and the actual
         # round-trip. A release verifies its staged files against its own repo.
         if not problems and not publishing:
@@ -462,7 +635,7 @@ def feedback(doc,blueprint,custom=None,*,recheck=False,publishing=False,partial_
                 _check_projection(doc,*project(doc))
         return list(dict.fromkeys(problems))
     except (ValueError,TypeError,KeyError,IndexError,AttributeError,OverflowError) as exc:
-        return ['底稿结构或引用无效，按示例修正 '+str(exc)[:300]]
+        return problems+['底稿结构或引用无效，按示例修正 '+str(exc)[:300]]
 
 
 def extra_checks(doc,custom,issues,*,publishing=False):

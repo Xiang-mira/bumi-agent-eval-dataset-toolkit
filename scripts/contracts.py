@@ -11,7 +11,7 @@ BIND = """ 每项结果必须逐字回传输入的 ref 和 stamp，禁止合并�
 JOINT = """ 分组一次交稿，只返回 {"blueprint":[...],"draft":{"batch":...,"cases":[...]}}。
 先按 slots 顺序逐轮设计，每个 blueprint 元素必须原样复制对应的 ref 和 stamp，另给 task（允许的二级任务）、anchors（默认 []，仅用户明确指定具体对象或场景时逐字摘自 request 或 part.request。禁止从规划题材、示例或工具清单摘录），以及以下六个各不少于六字的文本字段。
 claim 是考查的能力，evidence 是可核实的原话、授权、来源轮或回执字段，shortcut 是缺少能力也可能过关的反例，alternative 是应接受的等价做法，missing 是缺少证据时的处理，completion 是任务达成的可验证条件。不能要求不可见的心算过程。
-再按同一顺序写 draft。按会话顺序展开后，每一轮必须与对应设计一一匹配，设计和题稿轮数均等于 turns。ref 和 stamp 只放在 blueprint 中。普通承接不考记忆，记忆来源必须先于目标题。各组独立从 Session-001 编号。batch.execution 只写本组实际需要的步骤，不复制示例的执行清单。"""
+填写可复算的知识题时，在 evidence 记录已知条件，在 completion 描述要达成的结果和精度，alternative 描述可接受的等价表达。答案中的具体数值要按题面重新核算并与所有判据一致，不把未经复算的猜测写成冻结要求。排序题避免按答案顺序枚举对象。再按同一顺序写 draft。按会话顺序展开后，每一轮必须与对应设计一一匹配，设计和题稿轮数均等于 turns。ref 和 stamp 只放在 blueprint 中。普通承接不考记忆，记忆来源必须先于目标题。各组独立从 Session-001 编号。batch.execution 只写本组实际需要的步骤，不复制示例的执行清单。"""
 DRAFT_ONLY = """ 本组设计已锁定。只返回 {"draft":{"batch":...,"cases":[...]}}。严格沿用输入 blueprint 的逐轮任务、能力、证据和顺序，禁止生成或修改 blueprint。"""
 REVIEW = """ 每个结果另给 quote（逐字摘录本轮用户原话中至少8个连续字符，短则全文，优先选独有的对象或数字），alignment 对象含 met 布尔值和 basis 具体对照依据。按 brief 的原始委托、分组目标、配额及冻结的 evidence_plan 核查，不将草稿自述当作要求。偏离原始委托、分组或冻结能力目标才设 met=false。单纯答分点遗漏写到 coverage，不要重复判断为偏题。区分用户交付、场景背景、仅授权和环境负责的前置准备。若题面明确要求保存，应独立核实保存结果，不能仅凭授权推断已完成。未附额外需求时按题面目标核对。另给 observations 对象，键严格等于 draft.checks 的每个键，每个值包含 source（能独立证明或反驳此判据的具体事实）、observable 布尔值、duplicate_of（重复归责时填另一判据键，否则空串）。同源日志可以证明不同事实，不能把同一次答错直接归为多项失败。只需数值时不能要求不可见的推理过程。缺证、重复或偏题要如实报告。不要在 basis 中混入其他题的算式。"""
 REVIEW += qa_contract.REVIEW + question_review.PROMPT
@@ -41,7 +41,7 @@ def order(rows, answers, partial=False):
             raise ValueError(f'回执标识、内容摘要或所属批次不符，第{position}项 ref 缺失、重复或不属于本次输入')
         if answer.get('stamp')!=expected[ref]:
             # Only point to the correct source. A failed binding is never fixed locally.
-            raise ValueError(f'回执标识、内容摘要或所属批次不符，第{position}项 stamp 有误，请按 ref={ref} 找到对应输入，逐字回传其完整 stamp')
+            raise qa_contract.InvalidReference(f'回执标识、内容摘要或所属批次不符，第{position}项 stamp 有误，请按 ref={ref} 找到对应输入，逐字回传其完整 stamp')
         received[ref]=answer
     if not partial and len(received)!=len(rows):
         raise ValueError('模型回执有遗漏')

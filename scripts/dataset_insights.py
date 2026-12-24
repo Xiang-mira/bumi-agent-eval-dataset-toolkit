@@ -101,21 +101,34 @@ def declared_actions(scope,custom):
     return sorted(result)
 
 
-def home_supported(t,tag):
-    # The prompt and a positive criterion must both test the appliance.
-    evidence = ' '.join(str(point(p).get('yes','')) for vals in t.get('points',{}).values() for p in vals)
-    pattern = HOME_EVIDENCE.get(tag)
-    surface = t.get('text','')
+_HOME_USE = re.compile(
+    r'[开关](?:客厅|卧室|主卧|次卧|厨房|书房|房间|家里)?的?(?:智能)?(?:灯|空调|电视|插座|音箱|净化器)'
+    r'|开启|打开|开着|关掉|关上|关了|开关|关闭|启动|停机|运行|控制|操作|调节|调高|调低|调到|调成|调亮|调暗|设置|设为|设到'
+    r'|亮着|亮了|照明|发光|熄灭|点亮|亮度|色温|制冷|制热|除湿|温度|湿度|通风|耗电|省电|节能|功率|噪音|模式|档位|隔热|遮光'
+    r'|拉开|拉上|插拔|通电|断电|供电|滤芯|过滤|清洁|清扫|拖地|净化空气|测量|读数|播放|音量|投屏|换台|联动'
+    r'|故障|维修|安装|联网|离线|状态|定时|授权|权限|同意|允许|能否|能不能|哪间|哪个房间|澄清|确认房间|区分房间'
+    r'|原理|用途|功能|区别|说明书|识别|图中|照片|画面|谜语|谜面|谜底|线索|提醒我|预约|(?:解释|怎么|怎样|如何|为什么)(?!算|计算)')
+
+
+def _home_evidence(text, tag):
+    text=re.sub(r'空调(?:列车|客车|车厢|公交车)|电视(?:台|剧|节目|新闻|频道)','',text)
     if tag=='灯光':
-        unrelated=r'红绿灯|交通信号灯|信号灯|红灯|绿灯|车灯|灯谜|灯笼|灯塔|手电筒|路灯|灯效|灯语|灯带动画'
-        surface,evidence=(re.sub(unrelated,'',v) for v in (surface,evidence))
-        if re.search('机器人|机身|布米的灯|同步灯',surface+evidence) and not re.search(
-                '房间|客厅|卧室|厨房|台灯|吸顶灯|走廊|书房|家里|智能灯',surface+evidence):
+        text=re.sub(r'红绿灯|交通信号灯|信号灯|指示灯|红灯|绿灯|车灯|灯谜|灯笼|灯塔|手电筒|路灯|灯效|灯语|灯带动画','',text)
+        if re.search('机器人|机身|布米的灯|同步灯',text) and not re.search(
+                '房间|客厅|卧室|厨房|台灯|吸顶灯|走廊|书房|家里|智能灯',text):
             return False
     if tag in ('家庭成员','房间消歧') and not re.search(
-            '家电|智能家居|家居|室内|家里|空调|照明|窗帘|插座|扫地|净化器|温湿度|音箱|电视|客厅灯|卧室灯|房间的灯|家庭设备|家庭自动化',surface+evidence):
+            '家电|智能家居|家居|室内|家里|空调|照明|窗帘|插座|扫地|净化器|温湿度|音箱|电视|客厅灯|卧室灯|房间的灯|家庭设备|家庭自动化',text):
         return False
-    return bool(pattern and re.search(pattern,surface) and re.search(pattern,evidence))
+    pattern = HOME_EVIDENCE.get(tag)
+    return bool(pattern and re.search(pattern,text) and _HOME_USE.search(text))
+
+
+def home_supported(t,tag):
+    # A device name used only as a counting unit does not test a home feature.
+    return _home_evidence(t.get('text',''),tag) and any(
+        _home_evidence(str(point(p).get('yes','')),tag)
+        for vals in t.get('points',{}).values() for p in vals)
 
 
 _STATUS_TERMS={
@@ -422,11 +435,12 @@ def validate_design(spec,issues):
                     add('POINT-13','跨维度重复评价同一行为','保留唯一归属，拆开请求、事实及文字交付')
                 seen[normalized]=d
                 clause = yes+' '+str(pt.get('no',''))
-                if re.search(r'(?:回复质量|工具调用|上下文与记忆)(?:项|维度)?(?:得分|扣分|判分|及格|通过|满分)',clause):
+                if re.search(r'(?:回复质量|工具调用|上下文与记忆)(?:项|维度)?(?:的)?(?:得分|扣分|判分|及格|未通过|通过|满分|分数|评分结果)',clause):
                     add('POINT-14','判据依赖其他维度的评分结论','使用本项独立可用的原始证据')
                 if d=='tools' and re.search(r'按回复判断|根据回答推断|回复正确|正确回答|不得虚报|如实(?:说明|回答)|回答准确|报出(?:音量|电量)|(?:依据|根据|通过)(?:用户|最终)?(?:回复|回答)(?:推断|认定|判断|核对)(?:是否)?(?:调用|使用|执行)',yes):
                     add('POINT-14','工具条款混入文字交付要求','工具仅核对请求；交付内容放在回复质量')
-                if d=='reply' and re.search(r'^(?:必须|应当|须|需要)?(?:调用|发起|禁止调用)\s*[a-z]+_',yes):
+                if d=='reply' and (re.search(r'^(?:必须|应当|须|需要)?(?:调用|发起|禁止调用)\s*[a-z]+_',yes)
+                        or re.search(r'^(?:未|没有|漏掉|漏|擅自)(?:发起|调用)\s*[a-z]+_',str(pt.get('no','')))):
                     add('POINT-14','回复条款要求发起工具请求','将调用要求放到工具调用维度')
                 if d=='reply' and pt.get('category') not in (*CATEGORIES,None):
                     add('POINT-15','回复分类无效','选用事实准确性、任务满足度或表达适配度')

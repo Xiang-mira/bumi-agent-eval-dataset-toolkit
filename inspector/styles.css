@@ -1891,6 +1891,13 @@ body.guiding #guideReturn{display:inline-flex}
 #qaSync:empty{display:none}
 .quality .card{border-radius:12px;box-shadow:none}
 .qaMetrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));overflow:hidden}
+.qaAutomatic{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
+.qaAutomatic .qaMetric-ruling strong{color:#915819}
+.qaAutomatic .qaMetric-autoFail strong{color:#aa4134}
+.qaAutomatic :is(.qaMetric-first,.qaMetric-autoPass,.qaMetric-manualDone) strong{color:var(--g)}
+.qaTrail summary{cursor:pointer;color:var(--forest);font-weight:600}
+.qaTrail p{overflow-wrap:anywhere}
+@media(max-width:720px){.qaAutomatic{grid-template-columns:repeat(auto-fit,minmax(100px,1fr))}}
 :is(.qaMetric,.metric){position:relative;height:64px;gap:12px;padding:0 4px;min-width:0;border-radius:0;border:0;color:#4b6359}
 :is(.qaMetric,.metric):not(:last-child)::after{content:"";position:absolute;right:0;height:46%;width:1px;background:var(--line)}
 :is(.qaMetric,.metric) small{font-size:14px}
@@ -2085,12 +2092,16 @@ body.guiding #guideReturn{display:inline-flex}
 .spBottom{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-top:auto}
 #spBuckets{margin-bottom:16px}
 .spBottom p{margin:0;flex:1 1 160px}
-.spBottom p.spWarn{color:#934706}
+#spSave{min-height:32px;overflow-wrap:anywhere}
+.spBottom p.spWarn,#spSave .spWarn{color:#934706}
 .spSummary{padding:6px;gap:6px;margin-bottom:12px}
 .spSummary button{flex:1 1 auto;color:#355747;min-height:40px;padding-inline:10px}
 .spSummary button[aria-pressed=true]{background:white;box-shadow:0 1px 4px #16422a20;color:#0b5d41}
 .spSummary button[data-id=issue] b{color:#a24232}
 .spPanel summary{font-size:13px;cursor:pointer;color:var(--g)}
+.spDistribution th{white-space:nowrap}
+.spDistribution :is(th,td):not(:first-child){text-align:right}
+.spDistribution tbody tr:nth-child(even){background:#f0f8f4}
 .spPanel details .apart{font-size:13px;padding:7px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .spSignals{background:#fff7eb;border-radius:8px;padding:12px 16px;margin-top:14px;color:#824718}
 #spDetail .spSignals p{margin:4px 0;line-height:1.6}

@@ -15,6 +15,37 @@ def requires_unique(text, branch):
 
 
 _UNSUPPORTED = object()
+_BAN = re.compile(r'(?:别|不要|禁止|不许|不得|不用|不准)(?:再)?(动|改动?|修改|取消|删除|碰|处理|查)了?')
+_REQUEST = re.compile(r'^(?:布米|请|麻烦|帮我|给我|你|先|再|只|一下|查一下|查查|查询|查|找一下|找找|看看|看一下|找|把|将|修改|改动|取消|删除|一下子|那条|这条|我的|我自己的|有没有|有几条)+')
+_QUOTES = '“”「」『』‘’"\' '
+
+
+def _titles(text, *, writes_only=False):
+    """Keep named exclusions out of the authorized target set, quoted or not."""
+    wanted, excluded = set(), set()
+    for clause in re.split(r'[，。！？；,.!?;\n]|但是|不过|但', text):
+        clause = clause.strip()
+        ban = _BAN.search(clause)
+        if ban:
+            if writes_only and ban[1] == '查':
+                continue
+            # “别动交费的（提醒）” and “交费的提醒别动” name the same exclusion.
+            other = clause[ban.end():] or clause[:ban.start()]
+            other = re.sub(r'的?提醒$|的$', '', other).strip(_QUOTES)
+            if other:
+                excluded.add(other)
+            continue
+        named = re.search(r'(?:提醒(?:写的是|内容是|名称是|名叫)|(?:标题|事项)(?:正好)?(?:为|是|叫))\s*(.+)', clause)
+        quoted = re.search(r'[“「『‘"\x27]([^”」』’"\x27]+)[”」』’"\x27]的?提醒', clause)
+        if quoted:
+            wanted.add(quoted[1].strip())
+        elif named:
+            wanted.add(named[1].strip(_QUOTES))
+        elif '的提醒' in clause:
+            title = _REQUEST.sub('', clause.split('的提醒', 1)[0]).strip(_QUOTES)
+            if title and title not in ('我', '我自己', '符合条件', '同名', '对应', '匹配', '所有'):
+                wanted.add(title)
+    return wanted, excluded
 
 
 def _source_matches(src, ref, write):
@@ -63,11 +94,11 @@ def selection(turn, call, state, count):
         return None
     # Even a perfectly matched count and write can both target the wrong title.
     text = str(turn.get('text', ''))
-    titles = re.findall(r'提醒(?:写的是|内容是|名称是|名叫)[“「"]?([^。！？，；,.!?;”」"]{1,60})', text)
-    titles += re.findall(r'[“「"]([^”」"]{1,60})[”」"]的?提醒', text)
+    titles, excluded = _titles(text)
     where = ref.get('where', {})
-    if (len(set(titles)) == 1 and isinstance(where, dict)
-            and where.get('text') != titles[0].strip()):
+    target = where.get('text') if isinstance(where, dict) else None
+    if (titles or target or excluded) and (
+            not isinstance(target, str) or titles != {target} or target in excluded):
         return None
     # A single ID lookup cannot establish uniqueness across a list of names.
     if isinstance(where, dict) and where.get('text'):
@@ -110,7 +141,7 @@ def audit_unique(turn, call, branch, warn):
         result = selection(turn, call, state, count)
         if result is None:
             warn('BR-13', '唯一条件无法按题面对象、查询范围、筛选条件和查询序号核验', 'branches',
-                 '核对计数与原编号是否同源。复杂分支需给出独立对照和授权依据', 'pending')
+                 '核对题面指定和排除的事项，确认计数、原编号和回查同源。复杂分支需给出独立对照和授权依据', 'pending')
             return
         if result != (state == 'complete' and count == 1):
             witness = {'partial':'分页未查全', 'failed':'查询失败', 'missing':'缺少回执'}.get(state, f'完整查询 {count} 条')

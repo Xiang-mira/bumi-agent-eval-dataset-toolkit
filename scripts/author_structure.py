@@ -189,8 +189,26 @@ def _single_turn_aliases(case, occupied, counts):
     counts['tool_check_refs'] += len(aliases)-1
 
 
+def _call_keys(case, counts):
+    """Rename unambiguous author-only aliases before compact forms use the calls."""
+    for turn in case['turns']:
+        calls = policy(turn).get('calls', [])
+        if not isinstance(calls, list):
+            continue
+        for call in calls:
+            if not isinstance(call, dict):
+                continue
+            for alias, key, kind in (('tool','name',str),('args','arguments',dict)):
+                # Keep duplicate keys for explicit rejection, even if values match.
+                if key not in call and isinstance(call.get(alias),kind):
+                    call[key] = call.pop(alias)
+                    counts[alias + '_to_' + key] += 1
+
+
 def assemble(case, counts, *, v3=False):
     """Only fill structurally determined values. Preserve all conflicting input for rejection."""
+    if v3:
+        _call_keys(case,counts)
     _completion(case, counts, v3=v3)
     occupied = set()
     for turn in case['turns']:

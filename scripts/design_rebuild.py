@@ -1,4 +1,4 @@
-"""One opt-in correction of a frozen claim, without editing a question or its blind seal."""
+"""Review a single frozen description without editing the task or its blind seal."""
 from collections import Counter
 from copy import deepcopy
 import re
@@ -19,14 +19,74 @@ REVIEW = """ 这是独立的考点说明复核。对照 claim_rebuild 中的原�
 如只是组内与整批编号不同、改错对象、材料不足或发现新问题，拒绝通过并说明依据。"""
 
 
+NUMERIC_AUTHOR = """你是出题角色 A。独立依据题面计算，再比对参考答案和生效判据。仅允许将
+evidence_plan.completion 中唯一错误的数值改为相同单位的阿拉伯数字，其他字词、标点和单位原样保留。
+不得修改实际完成条件。任何其他字段冲突、授权不清或不能确定，completion 返回空字符串。
+只返回 {"key":"原题号","ref":"原标识","stamp":"原摘要","completion":"更正后的说明"}。"""
+NUMERIC_REVIEW = """ 独立复算题面，检查 claim_rebuild 中的 completion 数值更正。原说明确有计算错误且
+新值与复算、盲审、参考答案、全部判据一致，其他文字、单位、授权及实际完成规则完全不变时才允许。
+检查 alternative 等其余字段，任一冲突不得通过。另给 claim_check 对象，accepted 为布尔值，basis 写出复算依据。"""
+
+
+def _replacement(s, key, plan):
+    """One exact quantity independently present in the sealed result, answer and criterion."""
+    from design_checks import NUMBER, _number
+    case = next(c for c in s['doc']['cases'] if c['sample_id']==key.split('/')[0])
+    t = case['turns'][0]
+    pts = t['points']
+    finish = case.get('completion', {})
+    if (plan.get('task')!='知识问答' or t['task']!='知识问答' or len(case['turns'])!=1
+            or case.get('allow_web_search') or case.get('preconditions') or plan.get('anchors')
+            or any(t.get(f) for f in ('memory','security','sources','branches','rules','tool_semantics','tool_score_groups'))
+            or t.get('tool_policy',{}).get('mode','not_applicable')!='not_applicable'
+            or t.get('tool_policy',{}).get('calls') or t.get('context') or t.get('evidence')
+            or t.get('special_rules','N/A')!='N/A' or pts.get('tools') or pts.get('context_memory')
+            or len(pts.get('reply',[]))!=1 or finish.get('required_branches') or finish.get('verification_turns')):
+        return
+    point = pts['reply'][0]
+    if (not isinstance(point,dict) or point.get('category')!='事实准确性' or point.get('condition')
+            or point.get('evidence') or finish.get('required_checks')!=[point.get('id','t1_reply_1')]):
+        return
+    blind = s['seals'][key]['value']
+    results = [r['goal'] for items in blind['requirements'].values() for r in items if r['kind']=='result']
+    if len(results)!=1 or any(r['kind'] in ('action','limit','order') for items in blind['requirements'].values() for r in items):
+        return
+    before = plan['completion']
+    # Never convert units, round a result or replace a threshold, duration or quantity of steps.
+    unit = r'(千瓦时|瓦时|度电|元|千米|米|千克|克|毫升|升|件|本|个)'
+    pattern = r'(?<![\d.负－+\-两一二三四五六七八九十百千万点])(' + NUMBER + r'(?:\.\d+)?)\s*' + unit
+    tokens = list(re.finditer(pattern,before))
+    if len(tokens)!=1 or re.search('至少|至多|超过|不足|低于|高于|不满|不少|不得|如果|仅当|上限|下限|约|阈值|每',before):
+        return
+    token=tokens[0]
+    if not re.search('合计|共计|总计|总量|总价|结果|总共|答案|应付|应摊|总数|总额',before[:token.start()]):
+        return
+    def numbers(text):
+        return {m[1] for m in re.finditer(pattern,text) if m[2]==token[2]}
+    values = [numbers(x) for x in (results[0],t['reply'],point['yes'])]
+    if len(values[0])!=1 or not values[0]==values[1]==values[2] or not values[0]<=numbers(blind['expect']):
+        return
+    new = next(iter(values[0]))
+    if not re.fullmatch(r'\d+(?:\.\d+)?',new) or numbers(plan.get('alternative',''))-values[0]:
+        return
+    old = token[1]
+    if '.' in old and not old[0].isdigit():
+        return
+    from decimal import Decimal
+    if Decimal(new)==(Decimal(old) if old[0].isdigit() else _number(old)):
+        return
+    return before[:token.start(1)]+new+before[token.end(1):]
+
+
 def effective(s, plans):
     """Replay approved single-field deltas on a fresh copy of the original designs."""
     result = dict(plans)
     seen = set()
     for event in s.get('design_history', []):
         k = event['key']
-        if (k in seen or k not in plans or digest(plans[k]) != event['original']
-                or event['before'] != plans[k]['claim'] or event['brief'] != digest(s['briefs'][k])
+        field = event.get('field','claim')
+        if (field not in ('claim','completion') or k in seen or k not in plans or digest(plans[k]) != event['original']
+                or event['before'] != plans[k][field] or event['brief'] != digest(s['briefs'][k])
                 or event['status'] not in ('approved', 'human')
                 or any(s['receipt_hashes'].get(r['call']) != r['receipt'] for r in event['receipts'])):
             raise ValueError('考点说明的题号、原设计或回执无法对应')
@@ -37,7 +97,9 @@ def effective(s, plans):
                     or event['after'] == event['before']
                     or any(not _approved(v) for v in event['review'].values())):
                 raise ValueError('考点说明缺少独立复核依据')
-            result[k] = dict(plans[k], claim=event['after'])
+            if field=='completion' and event['after']!=_replacement(s,k,plans[k]):
+                raise ValueError('完成说明不能更改原任务、判据或独立复算值')
+            result[k] = dict(plans[k], **{field:event['after']})
     return result
 
 
@@ -64,7 +126,7 @@ def verify(s, store=None):
             raw, _ = pair
             if index:
                 actual.update(map(digest, raw['items']))
-            elif raw['key'] != event['key'] or raw['claim'].strip() != event['after']:
+            elif raw['key'] != event['key'] or raw.get(event.get('field','claim'),'').strip() != event['after']:
                 raise ValueError('新说明与出题角色的原始回执不一致')
         if actual != Counter(map(digest, event['review'].values())):
             raise ValueError('考点重建复核结果与独立回执不一致')
@@ -83,12 +145,19 @@ def _conflicts(s, key):
     original = s['review'][key]
     if original['alignment']['met'] is not True:
         return []
+    pending = [i for i in s['issues'] if i['key']==key]
+    fields = {'evidence_plan.claim'}
+    if any('evidence_plan.completion' in str(i['field']) for i in pending):
+        if (len(pending)!=1 or pending[0]['field']!='evidence_plan.completion'
+                or len([q for q in original['issues'] if q['category']!='advice'])!=1):
+            return []
+        fields = {'evidence_plan.completion'}
     ids = {digest([key, q])[:24] for q in original['issues']
-           if q['field'] == 'evidence_plan.claim' and q['category'] == 'defect'
+           if q['field'] in fields and q['category'] == 'defect'
            and q['decision'] == 'repair' and not re.search(
                r'Session-\d+|会话号|题号|(?:会话|来源|组内|分组|重)编号|合并改号|行号', q['reason'] + q['fix'], re.I)}
     return [i for i in s['issues'] if i['key'] == key and i['code'] == 'SEM-01'
-            and i['decision'] == 'repair' and i['id'] in ids and i['field'] == 'evidence_plan.claim']
+            and i['decision'] == 'repair' and i['id'] in ids and i['field'] in fields]
 
 
 def _approved(item):
@@ -109,12 +178,14 @@ def _ask(engine, s, event, role, prompt, data):
 
 def _proposal(engine, s, event, row):
     key = event['key']
-    data = dict(purpose='claim_rebuild', key=key, brief=row['brief'], draft=row['draft'],
+    field = event.get('field','claim')
+    prompt = NUMERIC_AUTHOR if field=='completion' else AUTHOR
+    data = dict(purpose=field+'_rebuild', key=key, brief=row['brief'], draft=row['draft'],
                 sources=row['sources'], evidence_plan=row['evidence_plan'], issues=event['issues'])
     if 'numbering' in row:
         data['numbering'] = row['numbering']
     data, = contracts.bind([data], [s['id'], s['cycle'], key], 'author')
-    request = dict(role='author', instructions=AUTHOR, data=data)
+    request = dict(role='author', instructions=prompt, data=data)
     call = engine.request_key(s, request)
     if 'design_pending' in s:
         if s['design_pending'] != dict(key=key, call=call):
@@ -125,22 +196,26 @@ def _proposal(engine, s, event, row):
         # A crash before publishing the model receipt must not grant a second attempt.
         s['design_pending'] = dict(key=key, call=call)
         engine.store.save(s, '登记单题考点说明重建', s['design_pending'])
-    answer = _ask(engine, s, event, 'author', AUTHOR, data)
-    if (not isinstance(answer, dict) or set(answer) != {'key', 'ref', 'stamp', 'claim'}
+    answer = _ask(engine, s, event, 'author', prompt, data)
+    if (not isinstance(answer, dict) or set(answer) != {'key', 'ref', 'stamp', field}
             or any(answer[k] != data[k] for k in ('key', 'ref', 'stamp'))
-            or not reason_valid(answer['claim']) or len(answer['claim'].strip()) < 6
-            or re.sub(r'\W', '', answer['claim']) == re.sub(r'\W', '', event['before'])):
+            or not reason_valid(answer[field]) or len(answer[field].strip()) < 6
+            or re.sub(r'\W', '', answer[field]) == re.sub(r'\W', '', event['before'])
+            or field=='completion' and answer[field].strip()!=_replacement(s,key,s['plans'][key])):
         return None
-    return answer['claim'].strip()
+    return answer[field].strip()
 
 
 def _check(engine, s, event, views):
     key = event['key']
     candidate = deepcopy(s)
     candidate['qa_proofs'] = {}
-    candidate['plans'][key] = dict(candidate['plans'][key], claim=event['after'])
+    field = event.get('field','claim')
+    candidate['plans'][key][field] = event['after']
     _, _, make_input = engine.review_materials(candidate, candidate['static'])
     delta = {k: event[k] for k in ('key', 'before', 'after')}
+    if field=='completion':
+        delta['field']='completion'
     delta['evidence_plan'] = candidate['plans'][key]
     delta['question'] = views[key]['user']
     keys = event['affected']
@@ -148,7 +223,8 @@ def _check(engine, s, event, views):
         group = keys[start:start+s['limit']]
         items = [dict(make_input(k), claim_rebuild=delta) for k in group]
         rows = contracts.bind(items, [s['id'], s['cycle'], digest(items)], 'review')
-        raw = _ask(engine, s, event, 'review', evidence.REVIEW + contracts.REVIEW + REVIEW + contracts.BIND, rows)
+        prompt = NUMERIC_REVIEW if field=='completion' else REVIEW
+        raw = _ask(engine, s, event, 'review', evidence.REVIEW + contracts.REVIEW + prompt + contracts.BIND, rows)
         try:
             answers = contracts.order(rows, raw['items'])
             evidence.parse_review(dict(items=answers), len(group))
@@ -184,6 +260,9 @@ def _queue(s):
         if not s['issues'] and blockers(lessons.diagnose(s['doc'])):
             raise ValueError('考点复核后仍有结构问题')
         s['status'] = 'reviewed' if s['issues'] else 'passed'
+        if s.pop('auto_running',False):
+            s.pop('revision_requested',None)
+            s.pop('revision_available',None)
 
 
 def process(engine, s):
@@ -196,6 +275,17 @@ def process(engine, s):
             continue
         issues = _conflicts(s, key)
         if not issues:
+            # A normal turn patch cannot resolve a frozen, multi-field discrepancy.
+            disputed = [q for q in s['issues'] if q['key']==key and q['code']=='SEM-01'
+                        and 'evidence_plan.completion' in str(q['field'])]
+            if not disputed:
+                continue
+            for q in disputed:
+                q.update(decision='human', impact='完成说明与多个字段冲突或缺少独立依据，保留原稿核对。')
+            _queue(s)
+            engine.store.save(s,'完成说明须人工核对',dict(key=key))
+            if s['status']!='repair':
+                return True
             continue
         if s.get('checkedVersion') != contracts.version(s):
             raise ValueError('考点重建前的题稿或核验结果已变化')
@@ -208,11 +298,15 @@ def process(engine, s):
         evidence.verify_seals(s, views)
         if 'design_pending' not in s:
             engine.store.audit_calls(s['id'], s['receipt_hashes'])
-        event = dict(key=key, cycle=s['cycle'], before=plan['claim'], after=None,
+        field = issues[0]['field'].split('.')[-1]
+        event = dict(key=key, field=field, cycle=s['cycle'], before=plan[field], after=None,
                      original=digest(plan), brief=digest(s['briefs'][key]), affected=affected,
                      issues=deepcopy(issues), receipts=[], review={}, status='human',
                      document=digest(s['doc']), seals=digest(s['seals']))
-        if not any(old['key'] == key for old in s.get('design_history', [])):
+        automatic = bool(s.get('auto_running'))
+        if (not any(old['key'] == key for old in s.get('design_history', []))
+                and (not automatic or s.get('auto_rounds',{}).get(key,0)<2)
+                and (field=='claim' or _replacement(s,key,plan))):
             event['after'] = _proposal(engine, s, event, deepcopy(make_input(key)))
             if event['after'] and _check(engine, s, event, views):
                 event.update(status='approved', reason=event['review'][key]['claim_check']['basis'])
@@ -223,7 +317,10 @@ def process(engine, s):
             s.pop('design_pending', None)
             s.setdefault('design_history', []).append(event)
         if event['status'] == 'approved':
-            s['plans'][key] = dict(plan, claim=event['after'])
+            if automatic:
+                counts = s.setdefault('auto_rounds',{})
+                counts[key] = counts.get(key,0)+1
+            s['plans'][key] = dict(plan, **{field:event['after']})
             s['review'].update(deepcopy(event['review']))
             resolved = {i['id'] for i in issues}
             s['issues'] = [q for q in s['issues'] if q['key'] != key or q['id'] not in resolved]
@@ -231,6 +328,8 @@ def process(engine, s):
             event['reason'] = '考点说明重建未获核准或已尝试过，保留原说明并转人工核对。'
             for q in issues:
                 q.update(decision='human', impact=event['reason'])
+            if automatic:
+                s['auto_failed'] = sorted(set(s.get('auto_failed',[])) | {key})
         _queue(s)
         verify(s, engine.store)
         s['checkedVersion'] = contracts.version(s)

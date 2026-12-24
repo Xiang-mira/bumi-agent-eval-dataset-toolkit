@@ -107,7 +107,7 @@ class Window:
         return next((t for t in self.waiting if self.active[t[1]]<self.roles[t[1]]),None)==ticket
 
     @contextmanager
-    def request(self,state,role,key,request,cached):
+    def request(self,state,role,key,request,cached,*,recoverable=()):
         track = uuid4().hex
         queued,group = _runnable.get() or (time.monotonic(),None)
         _runnable.set(None)
@@ -124,6 +124,7 @@ class Window:
             info.update(group_ids=list(state['_pipeline_group']), batch_turns=len(request['data']))
         if role=='author' and isinstance(request['data'],dict) and 'group' in request['data']:
             info['attempt']=request['data'].get('rejection',{}).get('attempt',0)+1
+            info['group_revision']=state.get('group_revisions',{}).get(str(group),0)
         side='A' if role in ('author','repair') else 'B'
         ticket=(track,side)
         admitted=False
@@ -164,7 +165,8 @@ class Window:
             code=code or type(exc).__name__
             # The group coordinator drains independent work before pausing a
             # recoverable request. A global failure still closes the whole window.
-            if '_pipeline_group' not in state or not isinstance(exc,(Unavailable,ValueError,OSError)):
+            if (not isinstance(exc,recoverable) and
+                    ('_pipeline_group' not in state or not isinstance(exc,(Unavailable,ValueError,OSError)))):
                 self.stop(exc)
             raise
         finally:
@@ -227,6 +229,8 @@ def first_result(state):
 
 
 def finish(store,state):
+    if state.get('failed_groups'):
+        return  # Retriable group rejections are recorded by Store.save.
     if state['mode']!='create':
         _write(store,state['id'],'outcome',dict(status=state['status'],ready=False))
         return
@@ -267,17 +271,17 @@ def summary(store,k):
         elif kind=='queue' and not e['cached']:
             queued.add(e['id'])
             if e.get('role')=='author' and e.get('attempt'):
-                author_queue[e['id']]=(e['group'],e['attempt'])
+                author_queue[e['id']]=(e['group'],e.get('group_revision',0),e['attempt'])
         elif kind=='start':
             active.add(e['id'])
             queued.discard(e['id'])
             stats['peak']=max(stats['peak'],e['active'])
             stats['calls']+=1
             if e['id'] in author_queue:
-                group,attempt=author_queue[e['id']]
+                group,revision,attempt=author_queue[e['id']]
                 if attempt>1:
-                    resubmissions.setdefault((group,attempt),dict(group=group,attempt=attempt,
-                        gap_s=_duration(completed.get((group,attempt-1)),e['at'])))
+                    resubmissions.setdefault((group,revision,attempt),dict(group=group,revision=revision,attempt=attempt,
+                        gap_s=_duration(completed.get((group,revision,attempt-1)),e['at'])))
         elif kind=='capacity':
             stats.update(effective=e['effective'],reason=e['reason'])
         elif kind=='notice':
@@ -292,6 +296,9 @@ def summary(store,k):
                 completed[attempt]=e['at']
         elif kind=='milestone':
             stats['milestones'].setdefault(e['stage'],_duration(origin,e['at']))
+        elif kind=='group_rejected' and state.get('failed_groups') and state['status']=='author_rejected':
+            end=e['at']
+            stats.update({a:v for a,v in e.items() if a not in ('kind','at')})
         elif kind=='outcome' and end is None:
             end=e['at']
             # Retain a first-pass counter alongside the live lifetime counters.

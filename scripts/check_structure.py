@@ -87,6 +87,21 @@ _META_TIER = re.compile(
     r'(?:难度(?:等级|档位)?|定档|档位)\s*(?:为|是|[：:]|定为|设为)?\s*[低中高](?:难度|档)?\s*(?:[。；;！!]|$)')
 
 
+_PARTIAL_CREDIT = re.compile(
+    r'(?:给|判|计|得|扣|为|记|按|打|计作|判为|给予|值)(?:[1一]|半|0?\.5|1\.5|一半的?|部分的?)分(?!钟|之|贝|米)'
+    r'|(?:给|判|计|得|扣|给予)(?:满分的?)?(?:一半|半数|[1-9]\d?[%％])(?:的?分数?|的?分值|的?满分|$|[。，；])'
+    r'|(?:允许|给予|可以|应当)?部分(?:给分|计分|得分)|(?:按比例|百分制|十分制)(?:给分|计分|评分|打分)')
+
+
+def _partial_credit(text):
+    text = re.sub(r'\s+', '', text)
+    for match in _PARTIAL_CREDIT.finditer(text):
+        if not re.search(r'(?:不|不得|不能|禁止|不可|严禁|不许|无需|不应|不允许|不可以|不予|没有|不设)$',
+                         text[:match.start()]):
+            return True
+    return False
+
+
 def quoted_material(text):
     return bool(re.search(r'转述|引用|原文|翻译|复述|照念|照读|台词|朗读|转写|分行|换行|逐行|逐句|改写|润色|诗句|对话记录',text))
 
@@ -121,7 +136,7 @@ def structure(rows, issues, structured=False):
                     add('POINT-06','考点列为空或编号不连续','不适用填 N/A，其余从①连续排列',column)
             if not r.special_rules:
                 add('ROW-04','缺少特殊判定规则','没有特殊规则时填 N/A','特殊判定规则')
-        if re.search(r'(?:给|判|计|得|扣|为|记|按|打|计作|判为|给予)\s*(?:[1一]|半|0?\.5|1\.5)\s*分(?!钟|之|贝|米)|(?:允许|给予|可以|应当)部分给分',pos+' '+neg+' '+getattr(r,'special_rules','')):
+        if _partial_credit(pos+' '+neg+' '+getattr(r,'special_rules','')):
             add('POINT-11','单项出现部分计分','二元考点仅判 0 或 2，拆开可独立出错的行为','特殊判定规则')
         if old and (scene=='个性化记忆' or (fmt=='gold' and r.source_cells[7] not in ('','N/A')) or
                     (fmt=='legacy' and '意图理解' in r.source_cells[9])):
@@ -163,7 +178,9 @@ def structure(rows, issues, structured=False):
         if not dims or len(dims) != len(set(dims)) or not set(dims) <= set(DIM.values()):
             add('DIM-01', '维度缺失、重复或名称无效', '逐项核对三维名称', 'J')
         parsed = []
-        for col, body in ([('H',pos)] if compact else [('H',pos),('I',neg)]):
+        # A compact sheet may be supplemented in the practice editor. Check
+        # any supplied values without requiring fields its source omitted.
+        for col, body in ([('H',pos)] if compact and not neg else [('H',pos),('I',neg)]):
             try:
                 parsed.append(parse_groups(body))
             except ValueError as exc:
@@ -178,7 +195,7 @@ def structure(rows, issues, structured=False):
             else:
                 _check_points(p, q, add, tier)
         memory = '上下文与记忆' in dims
-        if not compact and ((memory and ctx not in CTX) or (not memory and ctx)):
+        if (not compact or ctx) and ((memory and ctx not in CTX) or (not memory and ctx)):
             add('MEM-01', '记忆维度与上下文不符', '按实际证据填上下文，无记忆考点留空', 'K')
         if not structured and ctx == '同一会话' and counter == 1:
             add('MEM-02', '首轮没有可承接的同会话前文', '补充真实来源轮并复核编号', 'K')

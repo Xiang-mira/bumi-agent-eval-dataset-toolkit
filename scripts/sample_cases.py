@@ -20,18 +20,20 @@ def _rewrite(case, visit):
         suffix=match.string[match.end():]
         return visit(match) if re.match(r'\s*/?\s*T\d{2,}(?!\d)',suffix,re.I) else match[0]
 
-    def walk(value, prose=False):
+    def walk(value, prose=False, *, memory=False):
         if isinstance(value, str) and prose:
             return _REF.sub(dialogue if prose=='dialogue' else visit, value)
         if isinstance(value, dict):
             return {k: walk(v, 'dialogue' if k in {'text','reply'} and isinstance(v,str) else
                                     k in {"task_goal", "expected_behavior", "text", "reply",
                                      "basis", "yes", "no", "requirement", "review",
-                                     "evidence", "sources", "points", "source", "last_mention", "special_rules"} or (prose and k in DIM))
+                                     "evidence", "sources", "points", "source", "last_mention", "special_rules"}
+                                    or (memory and k == "scope") or (prose and k in DIM),
+                            memory=k == 'memory')
                     if k not in {"arguments", "rules", "predicate", "preconditions", "result"}
                     else deepcopy(v) for k, v in value.items()}
         if isinstance(value, list):
-            return [walk(v, prose) for v in value]
+            return [walk(v, prose, memory=memory) for v in value]
         return value
 
     # A target ID can also be a local ID. Every text field, including [yes, no]

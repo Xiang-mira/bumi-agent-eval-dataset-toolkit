@@ -1,4 +1,4 @@
-"""Run a sealed independent cohort through up to three automatic repair cycles, with no answer key."""
+"""Run a sealed independent cohort through up to two automatic repair cycles, with no answer key."""
 import argparse
 import os
 from pathlib import Path
@@ -30,7 +30,7 @@ def carry_history(current, previous):
         for tag in ('seen','cycle','stalled','rounds','changed','source','revisions'):
             if tag in old:
                 s[tag]=old[tag]
-        s['eligible']=[key for key in s['eligible'] if key not in s.get('stalled',[]) and s['rounds'].get(key,0)<3]
+        s['eligible']=[key for key in s['eligible'] if key not in s.get('stalled',[]) and s['rounds'].get(key,0)<2]
         if not s['eligible']:
             s['status']='waiting'
         store.save(s,'保留历史修订次数和授权范围')
@@ -41,9 +41,14 @@ def validate_predictions(out,docs):
     if set(sealed)!=set(docs):
         raise ValueError('预测与初始任务集合不一致')
     st=Store(out/'isolated','holdout')
+    meta=read_json(out/'frozen.json')
+    expected='全批复检' if meta.get('prior_state') else '对抗质检'
     for item,data in sealed.items():
         h=st.history(data['job'])
-        record=next(x for x in h if x['action']=='对抗质检')
+        matches=[x for x in h if x['action']==expected]
+        if len(matches)!=1:
+            raise ValueError('预测与审核记录不符，缺少唯一的'+expected)
+        record=matches[0]
         if record['status']!=data['status'] or record['change']['issues']!=data['issues']:
             raise ValueError('预测与审核记录不符')
     return sealed
@@ -53,7 +58,7 @@ def run(args):
     current=args
     previous=None
     history=[]
-    for cycle in range(4):
+    for cycle in range(3):
         os.environ['BUMI_LESSONS_DIR']=str(current.out.resolve()/'empty')
         bench=Acceptance(current)
         if not (current.out/'predictions.json').exists():
@@ -63,7 +68,7 @@ def run(args):
         history.append(dict(round=cycle,rows=len(prediction),**counts))
         atomic(args.out/'cycles.json',history)
         print('Sealed',history[-1],flush=True)
-        if cycle>=3 or not counts['repair']:
+        if cycle>=2 or not counts['repair']:
             break
         if previous is not None:
             carry_history(current,previous)

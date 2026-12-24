@@ -17,7 +17,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
 from dataset_io import read_json,save
 from dual import Engine, job, Store, Native
-from review_state import digest,flatten,location,blockers
+from review_state import digest,flatten,location,blockers,reason_valid
 from assurance import severity
 import evidence,lessons,contracts,qa_contract as qa,production
 from dataset_io import revision_matches
@@ -44,6 +44,39 @@ def verify_split(groups):
                 if seen.setdefault(token,label)!=label:
                     raise ValueError('开发资料与独立验收资料存在同源交叉，需隔离该题族')
     return digest(seen)
+
+
+def verify_sources(split,docs,development,excluded):
+    """Check provenance before a paired run. Human labels are never loaded here."""
+    ids=set(docs)
+    removed={k for k,_ in excluded}
+    names=split['families']
+    disputes=split.get('disputed_ids',[])
+    if (not isinstance(names,dict) or set(names)!=ids|removed or not isinstance(disputes,list)
+            or not set(disputes)<=removed or len(set(disputes))!=len(disputes)
+            or not isinstance(split.get('used_families'),list)
+            or not development or not reason_valid(split.get('history_basis'))
+            or not re.fullmatch('[0-9a-f]{64}',split['labels_sha256'])):
+        raise ValueError('缺少冻结标注摘要、开发对照、题族、争议清单或历史核查依据')
+    blocked=split['used_families']+[names[k] for k in removed]
+    if (not all(isinstance(x,str) and x.strip() for x in [*names.values(),*blocked])
+            or {x.strip().casefold() for x in blocked}.intersection(names[k].strip().casefold() for k in ids)):
+        raise ValueError('验收题族与开发、经验或排除题族同源')
+    from dataset_io import read_grid
+    def norm(text):
+        return re.sub(r'[\W_\d零一二三四五六七八九十百两]+','',text.casefold())
+    gold=ROOT/'assets/gold-500.xlsx'
+    # The shared reader normalizes all supported source layouts to the same text slot.
+    seen={norm(row[5]) for _,row in read_grid(gold) if row[5]}
+    seen.update(norm(t['text']) for _,d in development+excluded for t in flatten(d).values())
+    sources=set()
+    for doc in docs.values():
+        turns=flatten(doc)
+        sequence=tuple(norm(t['text']) for t in turns.values())
+        if not sequence or any(x and x in seen for x in sequence) or sequence in sources:
+            raise ValueError('发现与历史金表、开发集、排除题或验收集内部同源的题稿')
+        sources.add(sequence)
+    return hashlib.sha256(gold.read_bytes()).hexdigest()
 
 
 def batches(tasks,limit,budget):
@@ -84,6 +117,7 @@ class Acceptance:
             raise ValueError('工具声明与验收题稿版本不一致')
         if not self.docs:raise ValueError('没有题稿')
         self.prior={}
+        self.continuation={}
         previous=getattr(args,'previous',None)
         if previous:
             if args.items.resolve()!=(previous/'auto-revised').resolve():
@@ -97,7 +131,10 @@ class Acceptance:
                 if old['purpose']!='holdout' or old['doc']!=d or old['status']!='pending' or not old['revisions']:
                     raise ValueError('复检材料与上次授权修订不一致')
                 self.prior[i]=old['revisions'][-1]
+                self.continuation[i]={tag:deepcopy(old[tag]) for tag in
+                    ('unresolved','cycle','rounds','auto_rounds','seen','stalled','changed','source','revisions') if tag in old}
             self.record['prior_digest']=digest(self.prior)
+            self.record['prior_state']=digest(self.continuation)
         excluded=[]
         split=getattr(args,'split',None)
         if split is not None:
@@ -120,6 +157,16 @@ class Acceptance:
         self.record['division']=verify_split({'development':existing+excluded,'independent':list(self.docs.items())})
         self.record['development_checked']=bool(existing)
         self.record['excluded_checked']=len(excluded)
+        if split and 'labels_sha256' in split:
+            self.record['gold']=verify_sources(split,self.docs,existing,excluded)
+        if 'gold' in self.record or previous and read_json(previous/'frozen.json').get('paired'):
+            import native_session
+            self.record.update(paired=True,native=type(self.provider) is native_session.Native)
+        self.fresh=getattr(args,'fresh',False)
+        if self.fresh:
+            if args.static or any(self.out.iterdir()):
+                raise ValueError('独立复测须在全新空目录进行，不能使用静态检查或历史回执')
+            self.record['fresh']=uuid4().hex
         self.record['cases']={i:digest(d) for i,d in self.docs.items()}
         manifest=self.out/'frozen.json'
         if manifest.exists() and read_json(manifest)!=self.record:
@@ -135,20 +182,26 @@ class Acceptance:
             prompt+=contracts.REVIEW
         processed=0
         responses={}
-        def run(rows):
+        def run(rows,instructions=prompt,*,retry=False):
             payload=[v for k,v in rows]
             payload=contracts.bind(payload,[digest(self.record),digest([k for k,v in rows])],role)
-            key=digest([self.record['implementation'],role,prompt,payload])
+            key=digest([self.record['implementation'],role,instructions,payload])
             p=self.cache/(key+'.json')
+            if self.fresh and p.exists():
+                raise ValueError('独立复测禁止缓存命中')
+            if not self.fresh and role=='review' and not retry and not p.exists():
+                retry_key=digest([self.record['implementation'],role,instructions+qa.REFERENCE_RETRY,payload])
+                if (self.cache/(retry_key+'.json')).exists():
+                    return run(rows,instructions+qa.REFERENCE_RETRY,retry=True)
             if p.exists():
                 data=read_json(p)
                 output,receipt=data['response'],data['receipt']
                 if digest(data['items'])!=data['checksum']:
                     raise ValueError('验收缓存不完整')
             else:
-                output,receipt=self.provider.call(role,prompt,payload)
+                output,receipt=self.provider.call(role,instructions,payload)
             from native_session import verify
-            verify(receipt,dict(role=role,instructions=prompt,data=payload),
+            verify(receipt,dict(role=role,instructions=instructions,data=payload),
                    self.args.author if role=='repair' else self.args.reviewer)
             if receipt.get('output')!=digest(output):
                 raise ValueError('回执与内容不一致')
@@ -162,13 +215,21 @@ class Acceptance:
                     raise ValueError('修订响应包含其他组或遗漏题号')
                 items=[by_key[k] for k,v in rows]
             else:
-                ordered=contracts.order(payload,output['items'])
-                items=fn(dict(items=ordered),len(rows))
-                if role=='blind':
-                    for entry,a in zip(payload,items,strict=True):qa.targets(entry,a)
-                if role=='review':
-                    for entry,a in zip(payload,items,strict=True):
-                        contracts.alignment(entry,a)
+                try:
+                    ordered=contracts.order(payload,output['items'])
+                    items=fn(dict(items=ordered),len(rows))
+                    if role=='blind':
+                        for entry,a in zip(payload,items,strict=True):qa.targets(entry,a)
+                    if role=='review':
+                        for entry,a in zip(payload,items,strict=True):
+                            contracts.alignment(entry,a)
+                except qa.InvalidReference:
+                    if role!='review' or retry or p.exists():
+                        raise
+                    print('retry review invalid reference',flush=True)
+                    return run(rows,instructions+qa.REFERENCE_RETRY,retry=True)
+            if p.exists() and digest(items)!=data['checksum']:
+                raise ValueError('已验证的模型回执与验收缓存记录不符')
             if not p.exists():
                 atomic(p,dict(receipt=receipt,items=items,checksum=digest(items),response=output))
             return dict(zip([k for k,v in rows],items,strict=True))
@@ -178,7 +239,9 @@ class Acceptance:
                 try:
                     responses.update(task.result())
                 except Exception as exc:
-                    print('incomplete',role,type(exc).__name__,flush=True)
+                    group=digest([k for k,_ in pending[task]])[:12]
+                    detail=str(exc)[:140] if isinstance(exc,ValueError) else ''
+                    print('incomplete',role,group,type(exc).__name__,detail,flush=True)
                 processed+=1
                 print(role,processed,'/',len(work),'validated',len(responses),flush=True)
         if len(responses)!=len(entries):
@@ -215,25 +278,31 @@ class Acceptance:
         for i,d in self.docs.items():
             index=evidence.bundles(d,self.contract)
             position={k:n for n,k in enumerate(index)}
+            prior=self.continuation.get(i,{}).get('unresolved',[])
             for k,t in index.items():
                 view=maps[i,k]
+                risks=[a for a in blockers(static[i]) if location(a)==k]
+                risks.extend(dict(a,origin='先前待核对问题') for a in prior
+                             if a['key']==k and not any(z.get('id')==a['id'] for z in risks))
                 row=t['turn']
                 records[i,k]=dict(key=k,**qa.records(unique[view],blind[view],t),
                     brief=None,evidence_plan=None,sources={q:index[q]['turn']['text'] for q in row.get('sources',[]) if q in position and position[q]<position[k]},
-                    risks=[a for a in blockers(static[i]) if location(a)==k],
+                    risks=risks,
                     probes=probes(row,int(k.rsplit('T',1)[1]))+list(contrast(row)),ruling=None,tips=[])
         checks=self.run_phase('review',evidence.REVIEW,sorted(records.items(),key=lambda x:digest(x[0])),
                                 evidence.parse_review,8,50000)
         result={}
         store=Store(self.out/'isolated','holdout')
         engine=Engine(store,self.provider)
+        proof=digest([self.record,{p.name:digest(read_json(p)) for p in self.cache.glob('*.json')}])
         for i,d in self.docs.items():
             s=job(store,digest(i),self.provider,d,mode='revise',purpose='holdout',tool_contract=self.contract or None)
+            s['acceptance_proof']=proof
             s['review']={k:checks[i,k] for k in flatten(d)}
             s['seals']={k:blind[maps[i,k]] for k in flatten(d)}
             s['probes']={k:records[i,k]['probes'] for k in flatten(d)}
             if i in self.prior:
-                s['revisions']=[self.prior[i]]
+                s.update(self.continuation[i])
             engine.resolve(s,static[i])
             result[i]=dict(status=s['status'],issues=s['issues'],advice=s.get('advice',[]),job=s['id'])
         if store.tips() or store.rules(False) or freeze()!=self.fingerprint:
@@ -250,8 +319,9 @@ if __name__=='__main__':
     p.add_argument('--reviewer',required=True)
     p.add_argument('--workers',type=int,choices=[1,2,3,4],default=2)
     p.add_argument('--static',action='store_true')
+    p.add_argument('--fresh',action='store_true',help='仅用于独立复测，强制全新目录和全新原生会话')
     p.add_argument('--tool-contract',type=Path,help='与正式质检相同版本的部署工具声明')
-    p.add_argument('--split',type=Path,help='独立分组清单，只有 eligible_ids 和 excluded_ids')
+    p.add_argument('--split',type=Path,help='独立分组清单，对照验收另含冻结标注摘要及来源说明')
     p.add_argument('--development',type=Path,help='开发对照目录，拒绝相同或数字变体跨组')
     args=p.parse_args()
     os.environ['BUMI_LESSONS_DIR']=str(args.out.resolve()/'empty')

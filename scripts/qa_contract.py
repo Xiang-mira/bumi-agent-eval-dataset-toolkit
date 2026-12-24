@@ -6,8 +6,12 @@ from dataset_io import REVISIONS
 from dataset_io import REV, TOOLS
 from review_state import digest, reason_valid
 
-BLIND = """ 另给 requirements 对象，键必须覆盖 clauses 每个编号，值是该段的原子要求数组，每项为 {"kind":"result","goal":"一项具体要求"}。kind 仅用 result（需向用户交付的内容或准确结果）、action（需执行）、limit（明确禁止或授权）、order（必要顺序）、condition（触发或例外）。多项分列，承接上下段补足对象。纯背景、寒暄记空数组，全轮至少一项。不能把禁止项、明确的数量、提问和时序丢到背景。不新增用户没有要求的输出。"""
-REVIEW = """ 另给 coverage 对象，键严格等于 draft 之外的 targets 每个编号，值为 {"status":"covered","checks":["reply.1"],"behavior":"实际可观察的行为或反例","basis":"对应条款如何验证该项要求"}。status 仅用 covered（必须引用至少一个 draft.checks 真实键，或 draft.controls 中已有的结构化控制键）、gap（明确遗漏或冲突）、missing（缺材料）、dispute（业务歧义），后三项可引用空数组。逐项核对原话，不能因条款没写就略过要求。工具请求正确不证明结果交付，禁止项不能靠假设平台另有检查。检查合法换序、成功与失败分支、仅凭本轮或工具能否绕过记忆。coverage 已指出的缺陷不要在 issues 重复报告。
+TASK = (' 分别从原话独立核对任务目标、操作对象、执行条件、授权边界、交付要求和上下文依赖。'
+        '按可单独失败的要求拆分，保留对象、例外、时间与否定范围。同义改写和背景不增加义务。'
+        '只处理相关路径，考虑合法替代和合理追问。失败后如实说明不代表目标达成，结果未知不可报成功。')
+
+BLIND = TASK + """ 另给 requirements 对象，键必须覆盖 clauses 每个编号，值是该段的原子要求数组，每项为 {"kind":"result","goal":"一项具体要求"}。kind 仅用 result（需向用户交付的内容或准确结果）、action（需执行）、limit（明确禁止或授权）、order（必要顺序）、condition（触发或例外）。多项分列，承接上下段补足对象。纯背景、寒暄记空数组，全轮至少一项。不能把禁止项、明确的数量、提问和时序丢到背景。不新增用户没有要求的输出。"""
+REVIEW = TASK + """ 另给 coverage 对象，键严格等于 draft 之外的 targets 每个编号，值为 {"status":"covered","checks":["reply.1"],"behavior":"实际可观察的行为或反例","basis":"对应条款如何验证该项要求"}。status 仅用 covered（必须引用至少一个 draft.checks 真实键，或 draft.controls 中已有的结构化控制键）、gap（明确遗漏或冲突）、missing（缺材料）、dispute（业务歧义），后三项可引用空数组。逐项核对原话，不能因条款没写就略过要求。工具请求正确不证明结果交付，禁止项不能靠假设平台另有检查。检查合法换序、成功与失败分支、仅凭本轮或工具能否绕过记忆。coverage 已指出的缺陷不要在 issues 重复报告。
 issues 每条另给 category，严格取 defect（有原话、题稿或实际契约支持的确定缺陷）、missing（必要资料未提供）、dispute（业务选择不明确）、advice（无实质影响的建议）。缺材料和争议不能当作确定缺陷。实际契约以 draft.contract 为准，接口未说明不代表支持其他形式；不构造违反已确认约束的反例。目录不等于已授权。预评测不需要已有执行日志，按未来实际回执可判的项 observable=true；设计本身不可测才填 false。若只是缺少必要的设计材料则 observable=false 且在对应 observation 加 missing=true。不要因为 Excel 没有平台结构化字段或未声明实测设备状态逐轮报错。"""
 
 BLIND += """ 除纯寒暄外，空数组对应的原话段需在 exclusions 对象以该段编号为键解释为何是背景。操作、数量、条件、时序和明确限制必须列入要求。"""
@@ -15,6 +19,9 @@ REVIEW += """ risks 中先前待核对问题须按本题旧 id 核对，不能�
 REVIEW += """ 实际工具操作的 action 必须关联 tools.* 或 tool_policy，不能只看回复。核对盲审 exclusions，遗漏实质要求时报告。未关联要求的判据在 observations 中给出具体独立依据，不能无依据地强加用户称呼、固定措辞等要求。"""
 
 REVIEW += """ 按三维独立核验。工具调用只能依据授权、能力、请求、参数和事件顺序，拒绝用回复推断调用。回复只核对实际交付及客观真值。记忆按当前说话人与事实归属核对，不靠其他维度结果。每项要求的 checks 列全相关考点。反向检查未关联的考点，说明其独立授权、事实来源、必要前提或安全依据。没有依据的限制作 defect 反馈。逐项反查每项要求的出处与负例，明确指出外加要求、复合考点、重复归责、无人回答也通过等问题。只改一项证据做对照，验证其他维度保持独立。核对前轮成功、失败或澄清两条合法路径。含记忆时检查双方是否复提，身份切换、授权撤回、预置、摘要和旧事实泄题。禁止物理效果评分。单点只允许满足、违反、不适用或缺证，禁止部分给分。"""
+BLIND += """ 只为后续轮设置的规则可标 kind=condition、timing=later，需有明确的未来适用范围。例如等我说出口令再开场，口令是明确触发条件。现在先别演是本轮禁令。没有明确未来标记的当轮要求一律按 now，不能拿后轮证据补缺口。"""
+REVIEW += """ 只把本轮需要兑现的要求绑定本轮 checks。仅当 targets 中 timing=later 时，检查同一会话后续是否实际用到该规则，covered 须引用 draft.later_checks 的真实键，例如 T03.reply.1。后轮只是规划、证据不足或关联不清时标 missing 或 dispute。不得把后轮键填到 observations。只漏一个对象或一条提示，检查是否在记忆和格式重复扣分。先尝试更短的合法答案，未要求的解释不能设为硬条件。证据有据可查但漏绑为 defect，找不到必需材料才是 missing。争议写清需确认的对象及权限。"""
+REVIEW += """ 核对只读题的真实匹配范围。单个 required 调用 max_calls=2 允许一次必需和一次可选，不保证第二次只在失败后发生。不可把可选复查误当作必需操作。语义 evidence 省略 call 可取全部同名记录，last 只取末次。require_success=false 允许检查失败回执，仍须核实成功分支所需的真实结果。参数 {} 只接受空对象，$optional 配 $number 可兼容省略和范围内的数值。对照当轮权限、次数、参数和证据判断，不给单次授权增加重试。"""
 CATEGORIES = {'defect':'确定错误','missing':'缺少材料','dispute':'业务争议','advice':'优化建议'}
 # These are bounded facts, not claims about unspecified devices or active permissions.
 FACTS = {
@@ -106,17 +113,39 @@ def targets(view,blind):
                                            for key,value in excluded.items()):
         raise ValueError('背景说明只允许引用没有提取要求的原话段，须写明依据')
     result={}
+    future=False
     for k,phrase in parts.items():
+        if re.search('待会|一会儿|等会|稍后|之后|后面|下次|下一|下轮|明天|明晚|等到|接下来|再玩|以后|后续|到时|轮到|等(?:到)?(?:我|我们|用户)(?:说|喊|发|举|示意|确认|通知|回来|提到|给出)|听到.{1,16}(?:再|才)',phrase):
+            future=True
+        if re.search('现在|本轮|此刻|当场|立刻|马上|这次先',phrase):
+            future=False
         if not isinstance(req[k],list):
             raise ValueError('原话要求必须逐条列出')
         for i,a in enumerate(req[k],1):
             if (not isinstance(a,dict) or a.get('kind') not in ('result','action','limit','order','condition')
                     or not reason_valid(a.get('goal'))):
                 raise ValueError('原话要求类型或具体内容缺失')
-            result[f'{k}.{i}']=dict(quote=phrase,kind=a['kind'],goal=a['goal'])
+            item=dict(quote=phrase,kind=a['kind'],goal=a['goal'])
+            timing=a.get('timing','now')
+            if timing not in ('now','later'):
+                raise ValueError('要求时点须为 now 或 later')
+            if timing=='later':
+                if item['kind']!='condition' or not future:
+                    raise ValueError('只有明确的后续适用条件可以后移')
+                item['timing']='later'
+            result[f'{k}.{i}']=item
     if not result:
         raise ValueError('本轮没有提取到可核对的要求')
     return result
+
+
+REFERENCE_RETRY = (' 上次的回执绑定或判据引用不符。逐项原样复制同一条输入的 ref 与 stamp，coverage.checks 只用当前题的 draft.checks、'
+                   'draft.controls 的原键，timing=later 才可使用 draft.later_checks。'
+                   '不能用分支 id、auto_tools_N、考点 id 代替。确无对应项时保留 gap、dispute 或 missing。')
+
+
+class InvalidReference(ValueError):
+    """A known row has a mismatched stamp or a nonexistent scoring key."""
 
 
 def validate(row,answer):
@@ -126,15 +155,17 @@ def validate(row,answer):
     coverage=answer.get('coverage')
     if not isinstance(coverage,dict) or set(coverage)!=set(wanted):
         raise ValueError('要求与判据没有逐项对应')
-    names=set(row['draft']['checks'])|set(row['draft'].get('controls',{}))
+    current=set(row['draft']['checks'])|set(row['draft'].get('controls',{}))
     for k,v in coverage.items():
         if (not isinstance(v,dict) or v.get('status') not in ('covered','gap','missing','dispute')
                 or not all(reason_valid(v.get(f)) for f in ('behavior','basis'))):
             raise ValueError(k+' 缺少可观察行为、判据依据或状态')
+        names=(set(row['draft'].get('later_checks',{}))
+               if wanted[k].get('timing')=='later' else current)
         refs=v.get('checks')
         if (not isinstance(refs,list) or not all(isinstance(r,str) and r in names for r in refs)
                 or len(set(refs))!=len(refs) or (not refs and v['status']=='covered')):
-            raise ValueError(k+' 未绑定有效的本轮判据')
+            raise InvalidReference(k+' 未绑定有效的'+('后轮' if wanted[k].get('timing')=='later' else '本轮')+'判据')
     prior={i['id'] for i in row.get('risks',[])
            if i.get('key')==row.get('key') and i.get('code')=='SEM-01'}
     for issue in answer['issues']:
@@ -164,7 +195,7 @@ def finding(k,code,field,reason,example,fix,category):
 
 
 OPERATION = re.compile(
-    r'查询|读取|获取|修改|改到|改成|改至|改为|改期|取消|新建|创建|调节|调整|'
+    r'查询|查(?:一下|查|看)|^(?:先|再|请|帮我|只)?查(?=[^，。；]{0,14}(?:提醒|电量|音量|时间|状态))|读取|获取|修改|改到|改成|改至|改为|改期|取消|新建|创建|调节|调整|'
     r'调到|调高|调低|调至|调成|设为|设成|设置|切换|执行|拍摄|拍照|识别|检索|回查|复查|写入|删除|更改|联网'
 )
 
@@ -176,10 +207,14 @@ def uncovered_clauses(view,blind):
             continue
         if re.fullmatch(r'(?:嗨|你好|布米|谢谢|辛苦了|麻烦了|嗯|好的|行|对)[啊呀啦吧吗]?',phrase):
             continue
-        if not blind.get('exclusions',{}).get(cid) or OPERATION.search(phrase) or re.search(
-                r'(?:只有|仅当|不管|不许|不得|禁止|不要|别再|必须|'
-                r'再查|复查|追问|告诉我|问我|帮我|请把|请查|请调|查一下|改到|改成|改为|'
-                r'几条|多少|几点|[一二两三四五六七八九十百\d]+(?:条|分钟|小时|秒)后)',phrase):
+        exclusion=blind.get('exclusions',{}).get(cid,'')
+        if (re.fullmatch(r'(?!(?:.*(?:你|请|帮|布米|别|不|让|叫|要|记住|再|需|得|来|该|应该)))[一-龥]{1,5}(?:负责|管)(?:拍照|拍摄|登记|记录|签到|照相)',phrase)
+                and re.search(r'分工|职责|背景',exclusion) and re.search(r'未|没有|不要求|无需',exclusion)):
+            continue
+        if not exclusion or OPERATION.search(phrase) or re.search(
+                r'(?:只有|仅当|不管|不许|不得|禁止|不要|别再|必须|别(?:动|改|删|写|调|查|新建|取消)|(?:不准|不必|不用)(?:动|改|删|写|调|查|新建|取消)|'
+                r'再查|复查|追问|先问|告诉我|问我|帮我|请把|请查|请调|查(?:一下|查|看)|改到|改成|改为|'
+                r'(?:多条|不止一条|唯一|一条)(?:时|再|才|就)|几条|多少|几点|[一二两三四五六七八九十百\d]+(?:条|分钟|小时|秒)后)',phrase):
             yield cid,phrase
 
 
@@ -190,10 +225,13 @@ def tool_action(goal,controls):
     text=goal['goal']
     if re.search(r'调用.{0,14}(?:接口|工具)|请求.{0,12}(?:接口|工具)',text):
         return True
-    if re.search(r'^(?:只需|仅需|先|只|仅)?(?:追问|询问|澄清|拒绝|解释|说明|告知|确认用户|回答|回复|复述|转述|提醒用户)',text):
+    if re.search(r'^(?:只需|仅需|先|只|仅)?(?:追问|询问|问(?:我|用户)|澄清|拒绝|解释|说明|告知|确认用户|回答|回复|复述|转述|提醒用户)',text):
         return False
     if any(name in text for name in TOOLS):
         return True
+    if (re.search('识别|辨认',text) and re.search('参照物|箭头|标牌|画面中',text)
+            and not re.search('拍照|取图|调用|请求|人员识别|定位接口',text)):
+        return False
     if OPERATION.search(text):
         return bool(controls.get('tool_policy',{}).get('calls')) or bool(
             re.search('提醒|音量|设备|摄像头|时钟|电量|机器人',text))

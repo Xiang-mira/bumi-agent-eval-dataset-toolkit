@@ -12,6 +12,16 @@ TURN_FIELDS = set(
     'task text reply speaker special_rules memory security complexity coverage requirements alternatives difficulty primary context basis points sources evidence normal tool_policy branches tool_semantics tool_score_groups rules review'.split())
 CASE_FIELDS = set(
     'sample_id task_goal expected_behavior allow_web_search preconditions scenario completion completion_review turns'.split())
+BRANCH_FIELDS = ('id', 'requirement', 'predicate', 'evidence')
+EVIDENCE_FIELDS = ('turn','tool','paths','kind','require_success','optional','call','before')
+POINT_FIELDS = {'yes', 'no', 'id', 'critical', 'condition', 'prefixOnly', 'contextScope', 'evidence','category','core_reason'}
+
+
+def _unknown(entry, allowed, prefix, err, fix, code='MAP-02'):
+    """Keep each unmapped value tied to its exact input path, including array indices."""
+    for name in sorted(set(entry) - set(allowed)):
+        path = prefix + '.' + name
+        err(code, path+' 无法映射', fix, path, actual=entry[name])
 
 
 def policy(t):
@@ -149,9 +159,10 @@ def _language_checks(row, names, calls, mode, ordered, branches, last_device, er
         conflict.update(_WRITES.intersection(names))
     if re.search(r'(?:别|禁止|不要|不许)(?:再)?(?:调用|使用)工具(?:调整|调节|改动)音量', text):
         conflict.update({'adjust_volume'}.intersection(names))
-    if re.search(r'(?:不调用任何工具|不要使用工具|别调用工具)(?:[，。！？、\s]|$)', text):
+    zero = re.search(r'(?:不要|不许|禁止|不得|别|不)(?:再)?(?:调用|使用)(?:任何|任一|任何一个)?工具(?:[，。！？、,!?；;\s]|$)', text)
+    if zero:
         conflict.update(names)
-    if mode == 'not_applicable' and re.search('不调用任何工具|不要使用工具|别调用工具|别再查了|不要再查', text):
+    if mode == 'not_applicable' and (zero or re.search('不调用任何工具|不要使用工具|别调用工具|别再查了|不要再查', text)):
         err('AUTH-03', '明确的禁调要求没有进入评分策略', '核对禁止范围，按题意设置禁调或受限策略', 'F', 'review')
     if conflict:
         err('AUTH-02', '原话含限制，策略仍允许执行 ' + '、'.join(sorted(conflict)),
@@ -162,7 +173,7 @@ def _language_checks(row, names, calls, mode, ordered, branches, last_device, er
         prior, previous_names = last_device[row[0]]
         if ('get_robot_status' in previous_names or '音量' in text) and re.search('音量|电量|播放状态|运动模式|剩多少电', text):
             parts = re.split('[。！？；]', text)
-            relevant = [p for p in parts if re.search('音量|电量|播放状态|运动模式|剩多少电', p)]
+            relevant = [p for p in parts if re.search('音量|电量|播放状态|运动模式|剩多少电|充电', p)]
             fresh = r'重新|再查|核实|碰|调[了过高低整到]|调完再|设为|改成|按[了过]|拧[大小]|变化|新读数|实时|复查|此刻|此时|当前|现在|再看|再测|新测|再读|最新'
             def current(part):
                 part = re.split(r'[，,](?=[^，,。]*(?:时间|几点))', part)[0]
@@ -221,7 +232,8 @@ def _possible_leak(text, answer, positive, sources):
     return ''
 
 
-def _contract_fields(calls,branches,err):
+def contract_fields(calls,branches,err):
+    """Walk all call and branch shapes before consumers index into them."""
     def visit(value):
         if isinstance(value,list):
             for x in value:
@@ -235,26 +247,70 @@ def _contract_fields(calls,branches,err):
                     err('REF-07','状态引用不符合工具契约','使用 turn、field 及 where 或 origin，不可自造绑定字段','tool_policy','error',ref)
             for x in value.values():
                 visit(x)
-    def predicate(p):
+    def predicate(p,path,depth=0):
+        if depth>8:
+            err('BR-11',path+' 条件嵌套过深','保留条件含义，结构最多嵌套八层',path)
+            return
         if not isinstance(p,dict):
+            err('BR-11',path+' 必须是规则对象',
+                '若为顶层语义分支，保留 id 和 evidence，在原 requirement 末尾原文追加条件，省略 predicate。'
+                '控制调用或已有组合规则的子条件须用 source、op 等字段表达，不得删减约束',path,actual=p)
             return
         for key in ('all','any'):
-            if isinstance(p.get(key),list):
-                for term in p[key]:
-                    predicate(term)
+            if key in p:
+                _unknown(p,{key},path,err,'组合分支只保留对应组合键，子条件须独立填写','BR-11')
+                if not isinstance(p[key],list) or not 1<=len(p[key])<=8:
+                    err('BR-11',path+'.'+key+' 需要 1 至 8 项子条件','每项填写一个规则对象',path,actual=p[key])
+                    return
+                for i,term in enumerate(p[key]):
+                    predicate(term,f'{path}.{key}[{i}]',depth+1)
+                return
         if 'not' in p:
-            predicate(p['not'])
+            _unknown(p,{'not'},path,err,'取反分支仅使用 not 和一个子条件','BR-11')
+            predicate(p['not'],path+'.not',depth+1)
+            return
+        _unknown(p,{'source','op','value','where'},path,err,'按原意使用 source、op、value 和 where','BR-11')
         src=p.get('source')
-        if src is not None and (not isinstance(src,dict) or set(src)-{'turn','tool','path','call','before'}
-                or not {'turn','tool','path'}<=src.keys()):
-            err('BR-11','分支来源包含无效字段或缺少取证信息','引用明确的 turn、tool、path 及可选 call、before','branches','error',src)
-    for c in calls:
-        extra=set(c)-{'name','arguments','result','optional','condition','max_calls','stable_arguments','readback_after'}
-        if extra:
-            err('TOOL-27','工具请求使用了平台不识别的字段','保留已支持的参数。无法表达时交人工核实','tool_policy','error',sorted(extra))
+        source=path+'.source'
+        fix='引用明确的 turn、tool、path 及可选 call、before'
+        if isinstance(src,dict):
+            _unknown(src,{'turn','tool','path','call','before'},source,err,fix,'BR-11')
+        if not isinstance(src,dict) or not {'turn','tool','path'}<=src.keys():
+            err('BR-11',source+' 缺少取证信息',fix,source,actual=src)
+        op=p.get('op')
+        if op not in ('match','count','present','usable'):
+            err('BR-11',path+'.op 无效','按原意选 match、count、present 或 usable',path,actual=op)
+        elif op=='match' and ('value' not in p or 'where' in p):
+            err('BR-11',path+' 匹配字段无效','match 需要 value 且不接受 where',path)
+        elif op=='count' and (type(p.get('value')) is not int or not 0<=p['value']<=1000
+                              or not isinstance(p.get('where',{}),dict)):
+            err('BR-11',path+' 计数条件无效','count 需要 0 至 1000 的整数和可选的 where 对象',path)
+        elif op in ('present','usable') and ('value' in p or 'where' in p):
+            err('BR-11',path+' 存在性条件字段无效','present 和 usable 仅使用 source、op',path)
+    for index,c in enumerate(calls):
+        prefix=f'tool_policy.calls[{index}]'
+        if not isinstance(c,dict):
+            err('TOOL-15',prefix+' 须为对象','填写 name 和 arguments',prefix,actual=c)
+            continue
+        for field,cls in (('name',str),('arguments',dict)):
+            if not isinstance(c.get(field),cls) or (field=='name' and not c[field].strip()):
+                err('TOOL-15',prefix+'.'+field+' 缺失或类型错误',
+                    'name 填授权内工具名，arguments 填参数对象，无参数写 {}',prefix+'.'+field,actual=c.get(field))
+        _unknown(c,{'name','arguments','result','optional','condition','max_calls','stable_arguments','readback_after'},
+                 prefix,err,'调用字段用 name 和 arguments，冲突时核实原意，不得覆盖已有值','TOOL-27')
         visit(c.get('arguments',{}))
-    for b in branches:
-        predicate(b.get('predicate'))
+    for index,b in enumerate(branches):
+        prefix=f'branches[{index}]'
+        if not isinstance(b,dict):
+            err('MAP-02',prefix+' 须为对象','填写 id 和 requirement',prefix,actual=b)
+            continue
+        _unknown(b,BRANCH_FIELDS,prefix,err,
+                 '分支只用 id、requirement 和可选 predicate、evidence。把预期表现写入相应判据，保留失败与缺证路径')
+        if not isinstance(b.get('requirement'),str) or not b['requirement'].strip():
+            err('MAP-02',prefix+'.requirement 缺失或无效','用非空文本说明该分支成立的证据与条件',
+                prefix+'.requirement',actual=b.get('requirement'))
+        if 'predicate' in b:
+            predicate(b['predicate'],prefix+'.predicate')
 
 
 def _admissible_calls(p):
@@ -286,8 +342,10 @@ def _score_groups(groups, pts, calls, sem, num, err):
         return
     if all(g.get('reference_only') for g in groups):
         err('TOOL-19', '全部工具组都只作参考，工具分会变为不适用', '至少保留实际计分的工具要求，核对禁调范围', 'tool_score_groups')
-    slots, ids, linked = set(), set(), set()
-    expected = {x.get('id') for x in sem}
+    slots, ids, linked, denied = set(), set(), set(), set()
+    by_id = {x['id']:x for x in sem}
+    expected = set(by_id)
+    allowed = {c['name'] for c in calls}
     positives = pts.get('tools', [])
     for g in groups:
         if not isinstance(g.get('requirement'), str) or not g['requirement'].strip() or len(g['requirement']) > 2000:
@@ -297,7 +355,7 @@ def _score_groups(groups, pts, calls, sem, num, err):
         if (type(number) is not int or not 1 <= number <= len(positives)
                 or type(src.get('row')) is not int or src['row'] != num):
             err('TOOL-11', '工具评分组未关联本轮有效条款', '更新主表行号和工具组内序号', 'tool_score_groups', actual=src)
-        else:
+        elif not g.get('reference_only'):
             linked.add(number)
 
         def valid(k, cls):
@@ -308,13 +366,33 @@ def _score_groups(groups, pts, calls, sem, num, err):
                 i < 0 or i >= len(calls) for i in g['calls']):
             err('TOOL-14', '工具评分组引用无效或重复', '检查调用下标和语义编号', 'tool_score_groups', actual=g.get('id'))
             continue
+        if 'forbidden_names' in g and (not valid('forbidden_names', str) or not g['forbidden_names']
+                or not set(g['forbidden_names']) <= set(TOOLS)):
+            err('GROUP-06', '评分组禁调工具名称为空、重复或未登记', '逐个核对实际工具名与用户禁令', 'tool_score_groups', actual=g['id'])
+            continue
         if not g.get('reference_only'):
+            bans = set(g.get('forbidden_names', []))
+            if bans & (allowed | denied):
+                err('GROUP-06', '禁调工具同时被允许调用或重复扣分', '条件授权放在原调用条件中，禁止项只计一次',
+                    'tool_score_groups', actual=sorted(bans & (allowed | denied)))
+            denied.update(bans)
+            for sid in g['semantic_ids']:
+                spec = by_id[sid]
+                indices = {i for i,c in enumerate(calls)
+                           if c['name']==spec.get('tool') and spec.get('expected_call',i)==i}
+                if indices-set(g['calls']):
+                    err('GROUP-06', '语义参数和对应请求被分给不同考点', '同一请求的名称和参数只归一项',
+                        'tool_score_groups', actual=sid)
             slots.update(g['calls'])
             ids.update(g['semantic_ids'])
         if type(number) is int and 1 <= number <= len(positives):
             text = clean(point(positives[number - 1]).get('yes'))
             declared = tool_names(text)
             bound = {calls[i]['name'] for i in g['calls']}
+            if (declared and not bound and not g.get('reference_only') and calls
+                    and not declared <= set(g.get('forbidden_names', []))):
+                err('GROUP-06','禁调考点与实际禁止的工具不符','把禁止事项关联到对应工具名，核对授权条件',
+                    'tool_score_groups', actual=g['id'])
             if declared and bound and not declared & bound:
                 err('TOOL-17', '评分组与对应正向条款提到的工具不同', '核对该组来源序号及授权工具', 'H', 'review',
                     f'第{number}项，配置了' + '、'.join(sorted(bound)))
@@ -339,8 +417,10 @@ def _case_checks(case, cfg, issues, first):
         finding(issues, code, why, fix, level, num, row,
                 'completion' if code.startswith('DONE') else '用例', actual)
 
-    if set(case) - CASE_FIELDS or not case.get('turns') or not isinstance(case.get('task_goal'), str) or not clean(case.get('task_goal')):
-        add('CASE-01', '缺少有效目标、轮次或有未知字段', '核实用例目标和字段', actual=sorted(set(case) - CASE_FIELDS) or sid)
+    for field in sorted(set(case)-CASE_FIELDS):
+        add('CASE-01',f'case.{field} 无法映射','核实字段位置并保留原有约束',actual=case[field])
+    if not case.get('turns') or not isinstance(case.get('task_goal'), str) or not clean(case.get('task_goal')):
+        add('CASE-01', '缺少有效目标或轮次', '核实用例目标和字段', actual=sid)
     pre=case.get('preconditions',{})
     if (not isinstance(pre,dict) or set(pre)-{'memoryContains'}
             or not isinstance(pre.get('memoryContains',[]),list)
@@ -407,19 +487,24 @@ def _case_checks(case, cfg, issues, first):
 
 
 def _check_evidence(entries, history, n, err):
-    for entry in entries:
+    for prefix,entry in entries:
+        path = prefix+'.evidence'
         refs = entry.get('evidence', [])
         if not isinstance(refs, list):
-            err('REF-06', '考点证据应为引用列表', '按可用回执或工具定义关联字段', 'evidence')
+            err('REF-06', path+' 应为工具引用列表', '按回执或工具定义关联字段。记忆来源轮和文字说明写入轮级 sources 和 evidence', path, actual=refs)
             continue
-        for ref in refs:
+        for index,ref in enumerate(refs):
+            location=f'{path}[{index}]'
+            if isinstance(ref,dict):
+                _unknown(ref,EVIDENCE_FIELDS,location,err,
+                         '使用 turn、tool、paths，必要时给 call、before、kind、require_success 或 optional','REF-06')
             turn = ref.get('turn') if isinstance(ref, dict) else None
             if (type(turn) is not int or not 1 <= turn <= n or ref.get('tool') not in history.get(turn, [])
                     or not isinstance(ref.get('paths'), list) or not ref['paths']
                     or not all(isinstance(path, str) and path for path in ref['paths'])
                     or ('before' in ref and (turn != n or ref['before'] == ref.get('tool') or ref['before'] not in history[n]))):
-                err('REF-06', '证据引用了未来轮次、未声明的工具或无效字段',
-                    '只能引用本会话当前或更早的工具及其明确字段，核查调用边界', 'evidence', actual=ref)
+                err('REF-06', location+' 引用了未来轮次、未声明的工具或无效字段',
+                    '只能引用本会话当前或更早的工具及其明确字段，核查调用边界', location, actual=ref)
 
 
 def _ordered_pairs(text):
@@ -511,7 +596,16 @@ def dependencies(doc, rows, issues):
         active = []
     if len(active) != len(set(active)):
         batch('TOOL-00', '入口工具清单重复', '每个工具只声明一次')
-    if 'timezone' not in cfg and 'get_reminder_clock' in active:
+    def explicit_zone(call):
+        try:
+            ZoneInfo(call['arguments']['timezone_name'])
+            return True
+        except (ZoneInfoNotFoundError,ValueError,TypeError,KeyError):
+            return False
+    if 'timezone' not in cfg and any(
+            isinstance(c, dict) and c.get('name') == 'get_reminder_clock' and not explicit_zone(c)
+            for _, _, t in iter_turns(doc) for calls in [policy(t).get('calls')]
+            if isinstance(calls, list) for c in calls):
         batch('CFG-03', '时钟任务缺少批次时区', '补充执行时区及跨日基准', 'review')
     if 'timezone' in cfg:
         try:
@@ -548,17 +642,21 @@ def dependencies(doc, rows, issues):
         if not isinstance(b, dict):
             err('DIFF-02', '定档依据格式不正确', '按评测维度给出档位和判断依据', 'D')
             b = {}
+        _unknown(t,TURN_FIELDS,'turn',err,'一级场景由已冻结的 task 推导。只可移除与任务完全匹配的冗余 scene，其他信息须核实并移至合法字段')
+        _unknown(b,DIM,'basis',err,'定档依据仅使用 tools、reply、context_memory')
+        if isinstance(pts,dict):
+            _unknown(pts,DIM,'points',err,'points 只放三维判据。special_rules、sources 和文字 evidence 写到轮次层并保留原意')
         if not isinstance(pts, dict) or any(not isinstance(xs, list) for xs in pts.values()):
             err('POINT-04', '考点应按维度组织为列表', '使用对应的正负条款数组', 'H:I')
             continue
-        if set(t) - TURN_FIELDS or set(pts) - set(DIM) or set(b) - set(DIM):
-            err('MAP-02', '本地记录有无法映射的字段或定档维度', '核对字段名，工具按基准请求计数', actual=str((set(t) - TURN_FIELDS)
-                | (set(pts) - set(DIM)) | (set(b) - set(DIM))))
         for d, items in pts.items():
-            for item in items:
+            for index,item in enumerate(items):
                 pair = point(item)
-                if set(pair) - ({'yes', 'no'} if d == 'tools' else {'yes', 'no', 'id', 'critical', 'condition', 'prefixOnly', 'contextScope', 'evidence','category','core_reason'}) or not all(isinstance(pair.get(k), str) and pair[k].strip() for k in ('yes', 'no')):
-                    err('POINT-04', '正负判据空缺或条款字段未映射', '填写明确的 yes 和 no，工具条件放在策略里', 'H:I')
+                path=f'points.{d}[{index}]'
+                _unknown(pair,{'yes','no'} if d=='tools' else POINT_FIELDS,path,err,
+                         '工具条件放在策略里，记忆 sources 和文字 evidence 放在轮次层，保留原有依据','POINT-04')
+                if not all(isinstance(pair.get(k), str) and pair[k].strip() for k in ('yes', 'no')):
+                    err('POINT-04', path+' 正负判据空缺', '填写明确的 yes 和 no，工具条件放在策略里', path, actual=pair)
                 if 'contextScope' in pair:
                     # Event-backed scope is checked against the concrete source and
                     # role by identity_memory. Legacy rows only have session refs.
@@ -621,10 +719,12 @@ def dependencies(doc, rows, issues):
         if 'render_output' in names and (len(calls) != 1 or calls[0].get('max_calls', 1) != 1):
             err('TOOL-05', '输出编排与其他调用混用或重复调用', '仅用一次 render_output 编排正文与提示项')
         if cfg.get('schema','v3')=='v3':
-            _contract_fields(calls,t.get('branches',[]),err)
+            contract_fields(calls,t.get('branches',[]),err)
         known_branches = {br.get('id') for br in t.get('branches', [])}
-        entries = semantics + [point(z) for d, xs in pts.items() for z in xs if d != 'tools']
-        _check_evidence(entries + t.get('branches', []), history, n, err)
+        located = [(f'tool_semantics[{i}]',s) for i,s in enumerate(semantics)]
+        located += [(f'points.{d}[{i}]',point(z)) for d,xs in pts.items() if d!='tools' for i,z in enumerate(xs)]
+        entries = [entry for _,entry in located]
+        _check_evidence(located + [(f'branches[{i}]',b) for i,b in enumerate(t.get('branches',[]))], history, n, err)
         bad_condition = False
         for spec in calls + entries:
             cond = spec.get('condition')
@@ -684,7 +784,10 @@ def dependencies(doc, rows, issues):
                                 for z in declared)
                 if not only_bans:
                     err('TOOL-12', '工具判据与实际配置完全不符', '核对预期调用与正向条款中的工具名', 'H')
-            elif mode == 'required' and declared and set(names) != declared:
+            elif mode == 'required' and declared and set(names) != declared - {
+                    name for g in t.get('tool_score_groups', []) if not g.get('reference_only')
+                    and isinstance(g.get('forbidden_names'), list)
+                    for name in g['forbidden_names'] if isinstance(name, str)}:
                 err('TOOL-09', '条款提到的工具与声明有差异', '核对辅助查询、禁止项和替代分支', 'H', 'review')
             if mode == 'forbidden' and not ZERO.search(tooltext):
                 err('TOOL-10', '禁调条款未明确禁止范围', '核对是否确实禁止任何调用', 'H', 'review')

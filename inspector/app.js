@@ -310,7 +310,7 @@ function matches(i) {
 function listView() {
   const isData = active === 'data';
   const field = (id, ph, value) => `<label class="search">${icon('search')}<input id="${id}" type="search" placeholder="${ph}" aria-label="${ph}" value="${e(value)}"></label>`;
-  $('#list').innerHTML = `<div class="head apart"><div class="h"><h2>${isData?'全部轮次':'问题清单'}</h2><span class="count" id="listSize"></span></div>${isData?btn('batch','批次配置','cog','link small',!S.canEdit):btn('filters','筛选','cog',showAll||level?'pale small':'link small')}</div><div class="filters">${isData?field('dataQ','搜索题号、原话或回复',dataQ)+`<select id="sc" aria-label="一级场景">${opt('',sc,'全部场景')+opts(Object.keys(M.scenes),sc)}</select><select id="tier" aria-label="难度">${opt('',tier,'全部难度')+opts(['低','中','高'],tier)}</select><select class="all" id="person" aria-label="说话人">${opt('',person,'全部说话人')+opts([...new Set(S.rows.map((_,n)=>speakerAt(n)))],person)}</select>`:field('q','搜索题号、问题或代码',q)+`<select id="group" aria-label="问题类型">${opt('',group,'全部类型')+opts([...new Set(issues.map(i=>i.category))],group)}</select>${showAll||level?`<div class="h all"><select id="level" aria-label="问题状态">${levels.map(([v,t])=>opt(v,level,t)).join('')}</select>${btn('clearFilter','清空筛选','','link small')}</div>`:''}`}</div><div class="scroll" id="picks"></div><div class="leftfoot apart"><span id="range"></span><div class="h" id="paginate"></div></div>`;
+  $('#list').innerHTML = `<div class="head apart"><div class="h"><h2>${isData?'全部轮次':'问题清单'}</h2><span class="count" id="listSize"></span></div>${isData?btn('batch','批次配置','cog','link small',!S.canEdit):btn('filters','筛选','cog',showAll||level?'pale small':'link small')}</div><div class="filters">${isData?field('dataQ','搜索题号、原话或回复',dataQ)+`<select id="sc" aria-label="一级场景">${opt('',sc,'全部场景')+opts(Object.keys(report.coverage.scenes||M.scenes),sc)}</select><select id="tier" aria-label="难度">${opt('',tier,'全部难度')+opts(['低','中','高'],tier)}</select><select class="all" id="person" aria-label="说话人">${opt('',person,'全部说话人')+opts([...new Set(S.rows.map((_,n)=>speakerAt(n)))],person)}</select>`:field('q','搜索题号、问题或代码',q)+`<select id="group" aria-label="问题类型">${opt('',group,'全部类型')+opts([...new Set(issues.map(i=>i.category))],group)}</select>${showAll||level?`<div class="h all"><select id="level" aria-label="问题状态">${levels.map(([v,t])=>opt(v,level,t)).join('')}</select>${btn('clearFilter','清空筛选','','link small')}</div>`:''}`}</div><div class="scroll" id="picks"></div><div class="leftfoot apart"><span id="range"></span><div class="h" id="paginate"></div></div>`;
   fillList()
 }
 let offset = 0;
@@ -321,7 +321,7 @@ function archivedColumns(id){
   const item=source?.source_rows?.find(x=>x.values?.[0]+'/'+x.values?.[4]===id);
   if(!item||!['legacy','gold'].includes(item.format))return '';
   return '<details><summary>历史原表字段（仅供迁移核对）</summary>'+
-    (item.format==='legacy'?readout('正负判据与原标签',item.values.slice(7,11)):readout('已退役的原意图列',item.values[7]))+
+    (item.format==='legacy'?readout('正负判据与原标签',item.values.slice(7,11)):['会话编号','一级场景','二级场景','难度','轮次','用户指令','参考回答','意图理解','上下文记忆','工具决策','回复质量','特殊判定规则'].map((name,i)=>readout(name,item.values[i])).join(''))+
     '</details>';
 }
 function visible() {
@@ -423,15 +423,16 @@ function pane() {
   }).map(([v, n]) => btn('tab:' + v, n, '', page === v ? 'active' : '')).join('');
   let body = '';
   if (page === 'basic') {
-    const parent = Object.keys(M.scenes).find(x => M.scenes[x].includes(t.task)) || '';
+    const scenes = S.doc?.legacy_archive && ['记忆检索','记忆管理'].includes(t.task) ? {...M.scenes,'个性化记忆':[t.task]} : M.scenes;
+    const parent = Object.keys(scenes).find(x => scenes[x].includes(t.task)) || '';
     const p = t.tool_policy || {
       mode: 'not_applicable',
       calls: []
     };
     const path = t.normal || p.calls?.map((_, j) => j).filter(j => p.mode === 'required' && !p.calls[j].optional && !p.calls[j].condition) || [];
     const dims = Object.keys(M.dims).filter(d => t.points?.[d]?.length);
-    body = `<div class="row tri">${field('一级场景','parent',parent,['',...Object.keys(M.scenes)])}${field('二级任务','task',t.task,['',...(M.scenes[parent]||[])])}${field('难度','difficulty',t.difficulty,['','低','中','高'])}</div>`;
-    body += field('说话人', 'speaker', t.speaker??'A', ['A','B','C'], '只标发言者。使用 C 需注明第三人参与的理由');
+    body = `<div class="row tri">${field('一级场景','parent',parent,['',...Object.keys(scenes)])}${field('二级任务','task',t.task,['',...(scenes[parent]||[])])}${field('难度','difficulty',t.difficulty,['','低','中','高'])}</div>`;
+    body += field('说话人', 'speaker', t.speaker??'A', ['A','B','C'], S.doc?.legacy_archive?'原表无说话人列，练习副本默认用 A':'只标发言者。使用 C 需注明第三人参与的理由');
     if (path.length) body += hint('正常路径需调用 '+path.length+' 次工具。请结合认知和执行复杂度定档。');
     body += field('用户原话', 'text', t.text, '', '', 'user') + field('参考回复', 'reply', t.reply, '', '可接受其他等效答法', 'note');
     body += field('特殊判定规则','special_rules',t.special_rules||'','','只写适用条件与判断依据');
@@ -593,7 +594,7 @@ function goldToolCoverage(c) {
   const counts=Object.entries(c.normal_calls).map(([n,count])=>tag(`${n} 次调用 · ${count} 轮`,'mint'));
   return `<div class="bxFacts">${summary.map(([title,n,unit])=>`<div>${title}<b>${e(n)} ${unit}</b></div>`).join('')}</div>
     <div class="tags">${counts.join('')}${tag('联网与其他工具同轮 '+c.web_combo_turns+' 轮，其中 '+c.web_combo_ordered+' 轮有先后依赖')}</div>
-    <p class="sub" style="margin-top:12px">按金集原始基准路径统计。同一轮多次使用同一工具只计 1 轮，调用次数逐次计入。实际执行可能因条件分支而变化。</p>
+    <p class="sub" style="margin-top:12px">按第三批金集的成功路径统计。可合查的请求合并计数，缺证补查和重试不计入。同一轮多次使用同一工具只计 1 轮，调用次数逐次计入。实际执行可能因条件分支而变化。</p>
     ${table(['工具名称','涉及轮数','基准调用次数'],tools.map(([id,v])=>[
       `${e(names[id]||id)} <code>${e(id)}</code>`,e(v?.turns),e(v?.requests)]),'goldTools')}`;
 }
@@ -606,7 +607,7 @@ function coverageView() {
   const gold = c.tool_source==='gold_baseline' && c.tools;
   const tools = !gold && c.tools ? table(['工具名称', '涉及轮数', '正常路径调用次数', '声明轮数'], Object.entries(c.tools).map(([k, v]) => [`<code>${e(k)}</code>`, e(v?.turns), e(v?.requests), e(v?.declared_turns)])) : '';
   return `<div class="grid">${panel('场景分布（轮）',c.scenes)}${panel('难度分布（轮）',{...c.difficulty,'无效标签':c.invalid_difficulty})}${panel('评测维度（同一轮可计入多项）',c.dimensions)}${panel('记忆来源（轮）',mem)}</div>
- <div class="card widecard"><h2>任务分布与会话长度</h2>${table(['一级场景','轮数','二级任务与轮数'],Object.entries(M.scenes).map(([k,a])=>[e(k),e(c.scenes[k]),a.map(x=>tag(x+' '+(c.tasks[x]||0),'mint')).join(' ')]))}<div class="tags">${Object.entries(c.session_lengths||{}).map(([k,v])=>tag(k+' 轮会话 '+v+' 个')).join('')}</div></div>
+ <div class="card widecard"><h2>任务分布与会话长度</h2>${table(['一级场景','轮数','二级任务与轮数'],Object.keys(c.scenes).map(k=>[e(k),e(c.scenes[k]),(M.scenes[k]||['记忆检索','记忆管理']).map(x=>tag(x+' '+(c.tasks[x]||0),'mint')).join(' ')]))}<div class="tags">${Object.entries(c.session_lengths||{}).map(([k,v])=>tag(k+' 轮会话 '+v+' 个')).join('')}</div></div>
  <div class="card widecard" id="toolCoverage"><h2>工具覆盖</h2>${gold?goldToolCoverage(c):tools?`<div class="tags">${Object.entries(c.normal_calls||{}).map(([k,v])=>tag(k+' 次调用 · '+v+' 轮','mint')).join('')}${tag('联网与其他工具同轮使用 '+c.web_combo_turns+' 轮')}${tag('有调用顺序要求 '+c.web_combo_ordered+' 轮')}</div><p class="sub" style="margin-top:12px">按题稿的正常路径统计，共需调用工具 ${e(c.normal_requests)} 次。不计可跳过的调用、内部动作和重试。</p>${tools}`:hint(S.gold?'当前副本与金集基准记录不匹配。请先保存修改，再重新载入金集以查看原表统计。':'主表缺少完整的工具调用规则，无法统计调用次数。')}</div>`
 }
 const pathNames = {
@@ -1261,7 +1262,7 @@ document.addEventListener('change', ev => {
   }
 });
 window.addEventListener('beforeunload', event => {
-  if (dirty || $('#qaReason')?.value.trim() || (modal.open && typeof qaDialog!=='undefined' && qaDialog && $('#qaWhy')?.value.trim())) {
+  if (dirty || sampling.unsaved() || $('#qaReason')?.value.trim() || (modal.open && typeof qaDialog!=='undefined' && qaDialog && $('#qaWhy')?.value.trim())) {
     event.preventDefault();
     event.returnValue = ''
   }
@@ -1374,11 +1375,12 @@ function installGuide() {
 }
 
 // Keep both workspaces in the original script set so running inspectors can reload safely.
-// Sampling uses only the current inspector snapshot. No batch writes or model requests.
+// Standalone files stay in memory. Managed samples persist separately from the batch.
 const sampling=(()=>{
   const axes={speaker:'说话人',scene:'一级场景',task:'二级任务',tier:'难度',combo:'维度组合',length:'会话长度'};
   const modes={balanced:'均匀分配',proportional:'按原比例',random:'完全随机',custom:'自定义数量'};
   const labels={todo:'待核对',ok:'未发现问题',issue:'发现问题'};
+  const origins={target:'抽中目标',session:'会话补入',source:'来源补入'};
   function allocate(caps,n,mode){
     const counts=caps.map(()=>0),total=caps.reduce((a,b)=>a+b,0);
     if(!Number.isInteger(n)||n<0||n>total)throw Error('抽检数量超出可选范围');
@@ -1465,7 +1467,7 @@ const sampling=(()=>{
     }else{
       rows=S.rows.map(([num,r],i)=>({id:String(i),key:[r[0],r[4]].join('/'),num,scene:r[1],task:r[2],
         tier:r[3],speaker:speakerAt(i),special:S.rowIdentity?.[i]?.[1],text:r[5],reply:r[6],dims:String(r[9]||'').split(/[,，、;；\n]/).map(v=>v.trim()).filter(Boolean),
-        sources:flat[i]?.t?.sources||[],positive:r[7],negative:r[8]}));
+        sources:flat[i]?.t?.sources||[],positive:r[7],negative:r[8],compact:['gold','current'].includes(S.rowFormats?.[i])}));
       const lookup=new Map(rows.map(r=>[r.num,r.id])),keys=new Map(rows.map(r=>[r.key,r.id]));
       for(const q of issues)if(q.level!=='info'&&!q.reviewed)
         add(lookup.get(q.row)??keys.get(ikey(q)),[q.code,q.reason].filter(Boolean).join(' · '));
@@ -1485,7 +1487,7 @@ const sampling=(()=>{
       if(!String(r.reply||'').trim())add(r.id,'缺少参考回复');
       if(Array.from(String(r.reply||'')).length>100)add(r.id,'参考回复超过 100 字，请核对口播长度');
       if(!r.dims.length)add(r.id,'缺少评测维度');
-      if(!m&&(!r.positive||!r.negative))add(r.id,'正向或负向答分点缺失');
+      if(!m&&(!r.positive?.trim()||(!r.compact&&!r.negative?.trim())))add(r.id,'正向或负向答分点缺失');
       if((M.tools||[]).some(t=>String(r.reply||'').includes(t)))add(r.id,'参考回复直接提到了工具名');
     }
     for(const same of seen.values())if(same.length>1)for(const r of same)add(r.id,'原话在题库中重复出现，共 '+same.length+' 轮');
@@ -1497,6 +1499,113 @@ const sampling=(()=>{
     return rows.filter(r=>r.status!=='unseen');
   }
   const memory={};
+  // Preserve this tab’s copy if the batch changes before the last save succeeds.
+  const previous=new Map();
+  // Draws and notes use a private counter. Never change the batch revision
+  // until the user explicitly submits an issue.
+  function restore(w,store){
+    if(!store)return;
+    w.store=store;
+    const saved=store.current;
+    if(!saved)return;
+    const {draft,settings,distribution,inclusionCounts}=saved;
+    const items=draft.rows.map(([key,origin,mark,note])=>({r:w.index.get(key),origin,mark,note}));
+    if(items.some(x=>!x.r)){
+      w.problem='旧抽检样本与当前可见题号不匹配，请刷新批次';
+      return;
+    }
+    w.token=saved.token;
+    Object.assign(w.config,{axis:settings.axis,mode:settings.mode,scope:settings.scope,filters:{...settings.filters},
+      unit:settings.percent==null?'count':'percent',size:settings.percent??settings.count,
+      priority:priorities(w.rows,settings.axis),quotas:new Map(distribution.map(g=>[g.category,g.selected]))});
+    w.sample={items,distribution,inclusionCounts,config:settings,filter:draft.filter,
+      selected:items.find(x=>x.r.id===draft.selected)};
+    w.restored=true;
+  }
+  async function sampleApi(w,op,body){
+    const response=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Bumi':tok},
+      body:JSON.stringify({action:'quality',sid,version:S.version,op,job:w.job,revision:w.version,...body})});
+    const answer=await response.json();
+    if(!response.ok)throw Error(answer.error||'本机服务暂不可用');
+    return answer;
+  }
+  function saveStatus(w){
+    const status=$('#spSave');
+    if(!status||memory.batch!==w)return;
+    const message=w.problem?'保存失败 · '+w.problem:w.changed||w.pending?'正在保存抽检进度…':
+      w.restored?'已从本机恢复抽检进度':'抽检进度已保存到本机';
+    status.innerHTML=`<span class="${w.problem?'spWarn':'spHint'}">${e(message)}</span>${w.problem?
+      button('retry','重试保存')+button('reload','重新载入')+(w.configuring?button('report','下载本页副本'):''):''}`;
+  }
+  function saveSoon(w,delay=0){
+    if(!w.store||!w.sample)return;
+    w.changed=true;
+    w.restored=false;
+    clearTimeout(w.timer);
+    saveStatus(w);
+    w.timer=setTimeout(()=>flush(w),delay);
+  }
+  async function flush(w,retry=false){
+    if(!w.store)return true;
+    if(w.saving)return w.saving;
+    if(w.problem&&!retry)return false;
+    w.problem='';
+    clearTimeout(w.timer);
+    w.saving=(async()=>{
+      try{
+        while(w.pending||w.changed){
+          if(!w.pending){
+            const s=w.sample;
+            const draft={rows:s.items.map(({r,origin,mark,note})=>[r.id,origin,mark,note]),
+              selected:s.selected?.r.id||null,filter:s.filter};
+            w.pending={draft,request:crypto.randomUUID(),token:w.token,
+              report:w.newDraw?reportData(w):undefined};
+            w.changed=false;
+            w.newDraw=false;
+          }
+          const result=await sampleApi(w,'sample-save',w.pending);
+          if(w.pending.report&&w.token){
+            w.store.history.unshift({id:w.token[0],version:w.version,count:w.oldCount});
+          }
+          w.token=result.token;
+          w.pending=null;
+        }
+        return true;
+      }catch(err){
+        w.problem=err.message;
+        return false;
+      }finally{
+        saveStatus(w);
+      }
+    })();
+    const ok=await w.saving;
+    w.saving=null;
+    return ok;
+  }
+  async function archive(w,id){
+    const {report,draft}=await sampleApi(w,'sample-report',{id:Number(id)});
+    const stats={...report.summary,todo:0,ok:0,issue:0};
+    draft.rows.forEach(([,origin,mark,note],i)=>{
+      Object.assign(report.rows[i],{inclusion:origins[origin],decision:labels[mark],note});
+      stats[mark]++;
+    });
+    report.summary=stats;
+    download(fileFor(report));
+  }
+  async function canSwitch(){
+    return !unsaved()||await flush(memory.batch)||confirm('有未保存的抽检记录。请先下载本页副本，确认放弃并切换批次吗？');
+  }
+  function unsaved(){
+    const w=memory.batch;
+    return !!(w&&(w.changed||w.pending||w.problem));
+  }
+  function changeBatch(job,switched){
+    const w=memory.batch;
+    if(switched||!job)previous.clear();
+    else if(w?.sample&&w.job===job.id&&w.version!==job.version)
+      previous.set(String(w.version),snapshot(w));
+    delete memory.batch;
+  }
   function priorities(rows,axis){
     return new Map(shuffle([...new Set(rows.map(r=>r[axis]))]).map((name,i)=>[name,i]));
   }
@@ -1509,10 +1618,11 @@ const sampling=(()=>{
     const scope=m?'batch':'file';
     const token=m?[m.j.id,m.j.version]:[sid,S.version,S.source];
     const identity=JSON.stringify(token);
-    if(memory[scope]?.identity!==identity){
+    if(memory[scope]?.identity!==identity||m&&!m.r.running&&memory[scope].running){
       const rows=buildRows(m);
       memory[scope]={identity,rows,index:new Map(rows.map(r=>[r.id,r])),batch:!!m,
-        config:defaults(rows,!!m),title:m?m.j.title:S.name,version:token[1],job:m?.j.id};
+        config:defaults(rows,!!m),title:m?m.j.title:S.name,version:token[1],job:m?.j.id,running:m?.r.running};
+      if(m&&!m.r.viewOnly&&!m.r.running&&m.j.protocolCurrent!==false)restore(memory[scope],m.j.samples);
     }
     return memory[scope];
   }
@@ -1566,11 +1676,11 @@ const sampling=(()=>{
     const c=w.config,p=plan(w.rows,c);
     if(p.error)return toast(p.error,true);
     if(w.sample?.items.some(x=>x.mark!=='todo'||x.note)&&
-        !confirm('重新抽取将替换当前抽检记录。如需保留，请先下载报告。确定重新抽取吗？'))return;
+        !confirm(w.store?'当前抽检将归档供下载。确定重新抽取吗？':'重新抽取将替换当前抽检记录。如需保留，请先下载报告。确定重新抽取吗？'))return;
     let ids=draw(p);
-    const picked=new Set(ids);
+    const picked=new Set(ids),targets=new Set(ids.map(id=>w.index.get(id).session));
     if(c.scope==='sessions'){
-      const sessions=new Map(),required=new Set(ids.map(id=>w.index.get(id).session));
+      const sessions=new Map(),required=new Set(targets);
       for(const r of w.rows)sessions.set(r.session,r.history);
       for(const session of required){
         const linked=sessions.get(session);
@@ -1581,11 +1691,26 @@ const sampling=(()=>{
       }
       ids=w.rows.filter(r=>required.has(r.session)).map(r=>r.id);
     }
-    const items=ids.map(id=>({r:w.index.get(id),mark:'todo',note:''}));
-    const distribution=p.groups.map(g=>({category:g.label,available:g.ids.length,selected:g.ids.filter(id=>picked.has(id)).length}));
-    w.sample={items,distribution,selected:items[0],filter:'all',config:{axis:c.axis,mode:c.mode,scope:c.scope,totalWithContext:items.length,filters:{...c.filters},
+    const groups=new Map(),inclusionCounts={target:0,session:0,source:0};
+    function group(category,available=0){
+      if(!groups.has(category))groups.set(category,{category,available,selected:0,sessionAdded:0,sourceAdded:0,totalWithContext:0});
+      return groups.get(category);
+    }
+    for(const g of p.groups)group(g.label,g.ids.length);
+    const items=ids.map(id=>{
+      const r=w.index.get(id),origin=picked.has(id)?'target':targets.has(r.session)?'session':'source';
+      const g=group(r[c.axis]);
+      g[{target:'selected',session:'sessionAdded',source:'sourceAdded'}[origin]]++;
+      g.totalWithContext++;
+      inclusionCounts[origin]++;
+      return {r,origin,mark:'todo',note:''};
+    });
+    w.oldCount=w.sample?.items.length;
+    w.newDraw=true;
+    w.sample={items,distribution:[...groups.values()],inclusionCounts,selected:items[0],filter:'all',config:{axis:c.axis,mode:c.mode,scope:c.scope,totalWithContext:items.length,filters:{...c.filters},
       available:p.pool.length,count:p.count,percent:c.mode!=='custom'&&c.unit==='percent'?Number(c.size):null}};
     w.configuring=false;
+    saveSoon(w);
   }
   function summary(sample){
     const stats={all:sample.items.length,hints:0,todo:0,ok:0,issue:0};
@@ -1596,21 +1721,21 @@ const sampling=(()=>{
   function result(w){
     const s=w.sample,stats=summary(s),list=visibleItems(s);
     if(!list.includes(s.selected))s.selected=list[0];
-    const name={all:'已抽取',hints:'有提示',...labels};
+    const name={all:'全部样本',hints:'有提示',...labels};
     const metric=Object.entries(stats).map(([id,n])=>`<button data-spot="filter" data-id="${id}" aria-pressed="${id===s.filter}">${name[id]} <b>${n}</b></button>`).join('');
     return `<div class="card spPanel spResult">
       <div class="apart"><h2>抽检结果</h2><div class="actions">${button('configure','调整设置')}${button('report','下载报告','primary')}</div></div>
       <div class="spSummary">${metric}</div>
-      <details><summary>${modes[s.config.mode]} · 按${axes[s.config.axis]}查看实际分布</summary>
-        ${s.distribution.map(g=>`<div class="apart"><span>${e(g.category)}</span><b>${g.selected} / ${g.available} 轮</b></div>`).join('')}</details>
-      <p class="spHint">提示来自现有检查和本地规则，需人工判断。已核对 ${stats.all-stats.todo} / ${stats.all} 轮。${!stats.todo?(stats.issue?'请查看「发现问题」中的记录。':'已核对的样本均未发现问题。'):''}记录仅保留在当前页面，刷新或版本变化前请下载报告。</p>
+      <details><summary>${modes[s.config.mode]} · 按${axes[s.config.axis]}查看分布 · ${Object.entries(origins).map(([k,v])=>v+' '+s.inclusionCounts[k]+' 轮').join(' · ')}</summary>
+        ${table([axes[s.config.axis],'可选目标',...Object.values(origins),'全部样本'],s.distribution.map(g=>[e(g.category),g.available,g.selected,g.sessionAdded,g.sourceAdded,g.totalWithContext]),'spDistribution')}</details>
+      <p class="spHint">提示来自现有检查和本地规则，需人工判断。已核对 ${stats.all-stats.todo} / ${stats.all} 轮。${!stats.todo?(stats.issue?'请查看「发现问题」中的记录。':'已核对的样本均未发现问题。'):''}${w.store?'标记和备注自动保存，不改变题稿。':'本页记录仅暂存，切换或关闭前请下载报告。'}</p>
     </div>
     ${list.length?`<div class="qaGrid">
       <aside class="card qaSidebar"><div class="apart"><strong>${name[s.filter]} · ${list.length} 轮</strong>${button('next','下一待核对','link','',!stats.todo)}</div>
         <div class="qaKeys">${list.map(x=>`<div class="qaEntry ${x===s.selected?'current':''}">
         <button data-spot="pick" data-id="${e(x.r.id)}" aria-pressed="${x===s.selected}">
           <span class="apart"><b>${e(qaNumber(x.r.key))}</b>${tag(labels[x.mark],x.mark==='ok'?'mint':x.mark==='issue'?'error':'ghost')}</span>
-          <span class="qaExcerpt">${e(x.r.text)}</span><span class="spHint">${e(x.r.task)}${x.r.hints.length?' · 有提示':''}</span>
+          <span class="qaExcerpt">${e(x.r.text)}</span><span class="spHint">${origins[x.origin]} · ${e(x.r.task)}${x.r.hints.length?' · 有提示':''}</span>
         </button></div>`).join('')}</div></aside>
       ${detail(w,s.selected,list)}</div>`:noData('此分类暂无记录','选择其他分类继续检查。','circle',button('filter','全部样本','line','all'))}`;
   }
@@ -1618,11 +1743,11 @@ const sampling=(()=>{
     const {r,mark,note}=x,i=list.indexOf(x),prior=r.history.slice(0,r.history.indexOf(r));
     const m=w.batch?qaModel():null;
     const canFlag=m?.writable&&!m.j.protected?.some(k=>k===r.id||k===r.session)&&!m.j.isolated.includes(r.id);
-    const rubric=w.batch?rowRubric(r.row):`<details><summary>评分判据</summary><b>得分条件</b><p>${e(r.positive)}</p><b>失分条件</b><p>${e(r.negative)}</p></details>`;
+    const rubric=w.batch?rowRubric(r.row):`<details><summary>评分判据</summary><b>得分条件</b><p>${e(r.positive)}</p><b>失分条件</b><p>${r.compact&&!r.negative?'原表未单列失分条件，可配合完整底稿核对。':e(r.negative)}</p></details>`;
     return `<section class="card qaBlock" id="spDetail">
       <div class="apart"><b>${e(r.key)}${r.num!=null?' · 第 '+e(r.num)+' 行':''}</b><div class="actions">
       ${button('pick','上一题','line small',list[i-1]?.r.id,!i)}${button('pick','下一题','line small',list[i+1]?.r.id,i===list.length-1)}</div></div>
-      <p class="spHint">${m?qaBadge(m,r.id)+' ':''}${e(['说话人 '+r.speaker,r.scene,r.task,r.tier+'难度',r.combo].join(' / '))}</p>
+      <p class="spHint">${m?qaBadge(m,r.id)+' ':''}${origins[x.origin]} · ${e(['说话人 '+r.speaker,r.scene,r.task,r.tier+'难度',r.combo].join(' / '))}</p>
       ${prior.length?`<details><summary>会话前文（${prior.length} 轮）</summary>${prior.map(v=>`<p>${e(v.key)} 【${e(v.speaker)}】 ${e(v.text)}</p>`).join('')}</details>`:''}
       <div class="qaDialogue"><span>用户原话</span><h2>${e(r.text)}</h2><div class="qaReply"><b>参考回复</b><div>${e(r.reply||'未提供')}</div></div></div>
       ${rubric}${r.special?readout('特殊判定规则',r.special):''}
@@ -1633,27 +1758,46 @@ const sampling=(()=>{
         ${canFlag&&mark==='issue'?button('flag','提交批次反馈','line'):''}</div>
       <p class="spHint">标记和备注只写入抽检报告。${canFlag?'提交批次反馈需单独确认。':''}</p></section>`;
   }
-  function download(w){
+  function reportData(w){
     const s=w.sample;
     const report={source:w.title,job:w.job,version:w.version,scope:'抽检记录，仅代表本次样本',settings:s.config,
-      distribution:s.distribution,summary:summary(s),rows:s.items.map(({r,mark,note})=>({
+      distribution:s.distribution,inclusionCounts:s.inclusionCounts,summary:summary(s),rows:s.items.map(({r,origin,mark,note})=>({
+        inclusion:origins[origin],
         key:r.key,speaker:r.speaker,special_rules:r.special,row:r.num,reviewStatus:r.status,scene:r.scene,task:r.task,difficulty:r.tier,dimensions:r.dims,length:r.length,
         text:r.text,reply:r.reply,signals:r.hints,decision:labels[mark],note}))};
+    return report;
+  }
+  function snapshot(w){return fileFor(reportData(w))}
+  function fileFor(report){
+    return {blob:new Blob([JSON.stringify(report,null,2)],{type:'application/json'}),version:report.version,count:report.rows.length};
+  }
+  function download({blob,version,count}){
     const a=document.createElement('a');
-    a.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
-    a.download='布米抽检报告-'+s.items.length+'轮.json';
+    a.href=URL.createObjectURL(blob);
+    a.download='布米抽检报告-v'+version+'-'+count+'轮.json';
     a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
   }
-  function page(m){
-    const w=workspace(m);
-    if(!w.rows.length)return noData('暂无可抽检的轮次',m?'请等待批次完成质检。':'请导入含逐轮题目的主表或建集稿。','search');
+  function page(){
     return '<div id="spotPage"></div>';
   }
   function render(w=workspace(active==='quality'?qaModel():null)){
     const host=$('#spotPage');
     if(!host)return;
+    const archive=w.batch&&previous.size?`<section class="card spPanel" role="status">
+      <h2>批次已换版 · 本页抽检副本</h2>
+      <p class="spHint">如有未保存的笔记，请下载本页副本。以下记录不能向当前版本提交反馈。</p>
+      <div class="actions">${[...previous].reverse().map(([id,file])=>button('report','下载版本 '+id+' 报告（'+file.count+' 轮）','line',id)).join('')}</div></section>`:'';
     const setting=!w.sample||w.configuring;
-    host.innerHTML=setting?setup(w):result(w);
+    const files=w.store?.history||[];
+    const saved=files.length?`<details class="card spPanel"><summary>历史抽检 · ${files.length} 份（仅供下载）</summary>
+      <div class="actions">${files.map(f=>button('archive','版本 '+f.version+' · #'+f.id+'（'+f.count+' 轮）','line',f.id)).join('')}</div></details>`:'';
+    if(!w.rows.length){
+      host.innerHTML=archive+saved+noData('暂无可抽检的轮次',w.batch?'请等待批次完成质检。':'请导入含逐轮题目的主表或建集稿。','search');
+      return;
+    }
+    host.innerHTML=archive+(w.store&&w.sample?'<div class="actions" id="spSave" role="status"></div>':'')+
+      (setting?setup(w):result(w))+saved;
+    saveStatus(w);
     if(setting)preview(w);
     else{
       const cur=host.querySelector('.qaEntry.current');
@@ -1663,13 +1807,22 @@ const sampling=(()=>{
   function current(){
     return workspace(active==='quality'?qaModel():null);
   }
-  function action(el){
+  async function action(el){
     const {spot,id}=el.dataset,w=current(),s=w.sample,c=w.config;
     const x=s?.selected;
     switch(spot){
       case 'reset':w.config=defaults(w.rows,w.batch);break;
-      case 'draw':start(w);break;
-      case 'report':return download(w);
+      case 'draw':
+        if(w.store&&unsaved()&&(!await flush(w)||memory.batch!==w))return;
+        start(w);break;
+      case 'retry':return flush(w,true);
+      case 'reload':
+        if(confirm('重新载入前请先下载本页副本。放弃未保存的改动并读取本机最新进度吗？')){
+          await qualityLoad({job:w.job,reloadDraft:true});
+        }
+        return;
+      case 'archive':return archive(w,id);
+      case 'report':return download(id?previous.get(id):snapshot(w));
       case 'configure':w.configuring=true;c.priority=priorities(w.rows,c.axis);break;
       case 'back':w.configuring=false;break;
       case 'filter':s.filter=id;break;
@@ -1679,7 +1832,8 @@ const sampling=(()=>{
         return batchAction('open-row',x.r.id,el);
       case 'flag':
         if(!x.note.trim())return toast('请先填写问题说明',true);
-        qaFlag(qualityState.current,x.r.id);
+        if(w.store&&(!await flush(w)||memory.batch!==w||x!==s.selected||x.mark!=='issue'))return;
+        qaFlag(qualityState.current,x.r.id,w.token);
         $('#qaWhy').value=x.note;
         return;
       case 'issue':
@@ -1697,6 +1851,7 @@ const sampling=(()=>{
       }
     }
     render(w);
+    if(['filter','pick','next','issue','ok','todo'].includes(spot))saveSoon(w);
     if(['draw','back','configure'].includes(spot))$('#spotPage').scrollIntoView({block:'start'});
     if(['next','pick'].includes(spot)&&innerWidth<=800)$('#spDetail')?.scrollIntoView({block:'start'});
   }
@@ -1704,7 +1859,7 @@ const sampling=(()=>{
     document.addEventListener('click',ev=>{
       const el=ev.target.closest('#spotPage [data-spot]');
       if(!el||el.disabled||waiting)return;
-      try{action(el)}catch(err){warning(err)}
+      action(el).catch(warning)
     });
     document.addEventListener('input',ev=>{
       const t=ev.target;
@@ -1713,6 +1868,7 @@ const sampling=(()=>{
       if(t.id==='spNote'){
         const x=w.sample.selected;
         x.note=t.value;
+        saveSoon(w,180);
         if(x.mark==='issue'&&!x.note.trim()){
           x.mark='todo';
           w.sample.filter='all';
@@ -1746,5 +1902,5 @@ const sampling=(()=>{
     });
   }
   if(typeof document!=='undefined')listen();
-  return {page,render,allocate,plan,draw,summary};
+  return {page,render,allocate,plan,draw,summary,changeBatch,unsaved,canSwitch};
 })();

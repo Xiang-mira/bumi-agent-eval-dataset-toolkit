@@ -93,6 +93,18 @@ class Design(unittest.TestCase):
         self.dev['tool_policy']['calls'][1]['arguments']['timezone_name'] = 'Asia/Tokyo'
         self.assertIn('TOOL-24', codes(self.d))
 
+    def test_optional_second_read_is_not_a_total_limit(self):
+        self.dev['tool_policy']['calls'][0]['max_calls']=2
+        for phrase in ('允许同范围复查一次','可以再查一次','按需回查一次','必要时补查一次'):
+            self.dev['points']['tools'][0][0]='调用 get_robot_status，'+phrase+'。'
+            self.assertNotIn('TOOL-26',codes(self.d),phrase)
+        for phrase in ('只查一次','最多查询一次','仅调用一次','只能读取一遍','帮我查一次'):
+            self.dev['text']=phrase+'当前音量，然后告诉我北京时间。'
+            self.assertIn('TOOL-26',codes(self.d),phrase)
+        self.dev['text']='查询现在的音量和时间。'
+        self.dev['points']['tools'][0][0]='调用 get_robot_status，总共只查一次。'
+        self.assertIn('TOOL-26',codes(self.d))
+
     def test_cardinality_and_cost(self):
         self.dev['text'] = '帮我查一次当前音量和电量。'
         calls = self.dev['tool_policy']['calls']

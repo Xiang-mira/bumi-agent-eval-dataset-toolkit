@@ -84,6 +84,9 @@ def repair(args):
                 if set(extra)-{'completion','completion_review'}:
                     raise ValueError('不允许在此处改变原目标')
                 cases[key.split('/')[0]].update(extra)
+            # Exercise the same scope and permission guards on an isolated copy.
+            if bench.record.get('paired'):
+                s['auto_running']=True
             engine.apply(s,d,s['eligible'])
             if s['status']=='pending':
                 atomic(outputs/(i+'.json'),s['doc'])

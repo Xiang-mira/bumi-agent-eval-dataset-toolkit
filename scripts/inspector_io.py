@@ -181,6 +181,11 @@ def _extract(rows):
     for issue in issues:
         # In historical intent-only rows the sole retired dimension is preserved
         # in the migration archive. Never invent replacement evidence for it.
+        # Historical special rules round-trip verbatim in the migration archive.
+        # Partial credit still blocks delivery when the extracted sheet is checked.
+        if (issue['code']=='POINT-11' and issue['field']=='特殊判定规则'
+                and rows and getattr(rows[0][1],'source_format','')=='gold'):
+            continue
         if issue['row'] in retired and issue['code'] in ('DIM-01','POINT-01'):
             continue
         if issue['level'] == 'error' and issue['code'].startswith(

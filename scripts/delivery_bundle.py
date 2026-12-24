@@ -150,6 +150,8 @@ def companion(stage, doc, packages, mapping, *, review=None, revisions=None, pla
     save(reports/'问题修订记录.json',dict(issues=audit['issues'],changes=audit['changes'],
                                     revisions=revisions or [],review=review))
     copyfile(stage/'draft.json',source/'draft.json')
+    from completion_contract import effective
+    goals = {c['sample_id']:effective(c, doc['batch']) for c in doc['cases']}
     by_turn = {m['session']+'/'+m['turn']:m for m in mapping}
     if platform_checked and (len(by_turn)!=len(mapping) or set(by_turn)!=set(detail['turns'])):
         raise ValueError('平台题号映射不完整，不能生成交付附件')
@@ -158,6 +160,7 @@ def companion(stage, doc, packages, mapping, *, review=None, revisions=None, pla
     for event in detail['memory']['trace']:
         trace.setdefault(event['turn'],[]).append(event)
     for key,t in detail['turns'].items():
+        t['effective_completion'] = goals[key.split('/')[0]]
         t['mapping'] = by_turn[key]['links'] if platform_checked else []
         t['review'] = review.get(key)
         r = t['review'] or {}

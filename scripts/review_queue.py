@@ -17,7 +17,7 @@ def editable(state):
 
 
 def clear(state):
-    for field in ('candidates', 'candidate_base', 'checkedVersion', 'error', 'eligible', 'revision_requested', 'revision_available'):
+    for field in ('candidates', 'candidate_base', 'checkedVersion', 'error', 'eligible', 'revision_requested', 'revision_available', 'auto_running'):
         state.pop(field, None)
 
 
@@ -29,9 +29,38 @@ def _meta(case):
     return {f: case[f] for f in CASE_FIELDS if f in case}
 
 
+def fail_auto(state, keys):
+    if state.get('auto_running'):
+        state['auto_failed'] = sorted(set(state.get('auto_failed', [])) | set(keys))
+
+
+def schedule(state, keys):
+    """Freeze a work list within the checked version. Never split a disputed component."""
+    from evidence import related_sessions
+    blocked = set(state.get('auto_hold', [])) | set(state.get('auto_failed', []))
+    blocked.update(k for k,n in state.get('auto_rounds', {}).items() if n >= 2)
+    blocked.intersection_update(keys)
+    blocked.update(i['key'] for i in state['issues'] if i['decision'] == 'human')
+    blocked.update(state.get('isolated', []))
+    for group in related_sessions(state['doc']):
+        if any(key.split('/')[0] in group for key in blocked):
+            blocked.update(key for key in keys if key.split('/')[0] in group)
+    work = [k for k in keys if k and k not in blocked and '' not in blocked]
+    if not work:
+        return False
+    state.update(status='repair', revision_requested=work, eligible=work,
+                 revision_available=[], auto_running=True)
+    return True
+
+
 def finish_without_preview(state):
     """An opt-in attempt must not consume unselected, independent findings."""
     state['status'] = 'waiting'
+    if state.pop('auto_running', False):
+        state.pop('revision_requested', None)
+        state.pop('revision_available', None)
+        state['eligible'] = []
+        return
     if not state.get('revision_requested'):
         return
     import contracts
@@ -114,7 +143,7 @@ def _separate_tool_errors(state, edited, keys, invalid, errors):
 
 
 def prepare(engine, state, edited, keys, *, shared_basis=None, invalid=None, tool_errors=None):
-    """Validate but never replace the actual draft before confirmation."""
+    """Apply validated automatic work atomically or publish an explicit preview."""
     invalid = dict(invalid or {})
     isolated = _separate_tool_errors(state, edited, keys, invalid, tool_errors) if tool_errors else {}
     remaining = [k for k in keys if k not in isolated]
@@ -146,6 +175,7 @@ def prepare(engine, state, edited, keys, *, shared_basis=None, invalid=None, too
             x['key'] == k and x['code'].startswith(('REVIEW-', 'DONE-', 'LINK-')) for x in state['issues']))
         if k not in changed or not meaningful:
             stalled.add(k)
+            fail_auto(state, [k])
             state['rounds'][k] = state['rounds'].get(k, 0) + 1
             for issue in state['issues']:
                 if issue['key'] == k:
@@ -164,6 +194,8 @@ def prepare(engine, state, edited, keys, *, shared_basis=None, invalid=None, too
         candidates[k] = candidate
     state.update(candidates=candidates, candidate_base=digest(before), stalled=sorted(stalled),
                  status='preview' if candidates else 'waiting')
+    if candidates and state.get('auto_running'):
+        return _apply(engine, state, list(candidates))
     if not candidates:
         finish_without_preview(state)
     engine.store.save(state, '修订稿待确认' if candidates else '无实质进展，转人工',
@@ -251,7 +283,7 @@ def _apply(engine, state, keys):
     return engine.apply(state, doc, keys)
 
 
-def mutate(store, k, revision, op, *, keys=None, key=None, turn=None, reason=None):
+def mutate(store, k, revision, op, *, keys=None, key=None, turn=None, reason=None, sample=None):
     from dual import Engine
     with store.executing(k):
         state = _load(store, k, revision)
@@ -262,6 +294,8 @@ def mutate(store, k, revision, op, *, keys=None, key=None, turn=None, reason=Non
             return _apply(engine, state, keys)
         if op not in ('edit', 'flag') or key not in flatten(state['doc']):
             raise ValueError('请选择当前批次的一道题')
+        if op == 'flag' and sample is not None:
+            store.check_sample(k, revision, sample, key)
         protect = state['doc']['batch'].get('protect', [])
         if key in protect or key.split('/')[0] in protect or key in state.get('isolated', []):
             raise ValueError('当前题目受保护或已隔离，无法修改')
@@ -289,6 +323,9 @@ def mutate(store, k, revision, op, *, keys=None, key=None, turn=None, reason=Non
         state.setdefault('flags', {})[key] = issue
         retract = bool(state.get('learned'))
         state.update(learned=None, status='repair', eligible=[key], cycle=state['cycle'] + 1)
+        if state['frozen'].get('auto_apply') and not schedule(state, [key]):
+            issue.update(decision='human', impact='请先处理关联争议、已撤销的修订或已达上限的反馈')
+            state.update(status='waiting', eligible=[])
         return store.save(state, '抽检反馈已退回出题角色', issue, retract=retract)
 
 
@@ -312,8 +349,7 @@ def download(store, k, revision, kind, repo):
         else:
             from delivery_bundle import companion, published_reviews
             companion(folder,state['doc'],[],[],review=published_reviews(state),
-                      revisions=[{key:r.get(key) for key in ('changes','reasons','linked')}
-                                 for r in state.get('revisions',[])],plan=state['frozen'].get('plan'))
+                      revisions=[public_revision(r) for r in state.get('revisions',[])],plan=state['frozen'].get('plan'))
             data = BytesIO()
             with ZipFile(data, 'w', ZIP_DEFLATED) as archive:
                 for path in sorted(folder.rglob('*')):
@@ -324,3 +360,37 @@ def download(store, k, revision, kind, repo):
         if store.rules() != state['frozen']['rules'] or store.get(k)['version'] != revision:
             raise ValueError('审核版本变化，请刷新后复核')
         return f'bumi-{kind}-v{revision}.zip', content
+
+
+def public_revision(entry):
+    return {k:entry[k] for k in ('changes','reasons','linked','automatic','cycle','keys','verified','verified_keys')
+            if k in entry}
+
+
+def reviewed(state,issues):
+    """Only the next complete, independent pass can mark a revision verified."""
+    failures=set(state.get('auto_failed',[]))
+    frozen=set(state.get('auto_hold',[]))
+    for issue in issues:
+        key=issue['key']
+        if key in frozen:
+            issue.update(decision='human',impact='用户已撤销该题修改，请核对后手动处理。')
+        elif (key in failures or (issue['decision']=='repair' and
+                                  state.get('auto_rounds',{}).get(key,0)>=2)):
+            failures.add(key)
+            issue.update(decision='human',impact='自动修正未通过，保留最近版本及各轮差异。')
+    state['auto_failed']=sorted(failures.intersection(i['key'] for i in issues))
+    if not state.get('revisions'):
+        return
+    entry=state['revisions'][-1]
+    if entry.get('cycle')!=state['cycle']:
+        return
+    from evidence import related_sessions
+    groups=list(related_sessions(state['doc']))
+    outstanding={i['key'].split('/')[0] for i in issues}
+    verified=[]
+    for key in entry['keys']:
+        sessions=next(g for g in groups if key.split('/')[0] in g)
+        if '' not in outstanding and not outstanding.intersection(sessions):
+            verified.append(key)
+    entry.update(verified_keys=verified,verified=len(verified)==len(entry['keys']))

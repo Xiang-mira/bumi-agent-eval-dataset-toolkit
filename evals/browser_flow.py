@@ -85,6 +85,12 @@ def main(args):
         wait()
         assert inspect("active==='data' && S.gold && S.rows.length===500 && S.report.coverage.sessions===104")
         assert inspect("S.rows[0][1][0]==='Session-001' && S.rows[499][1][0]==='Session-104'")
+        assert inspect("S.doc.legacy_archive.source_rows.every(r=>r.format==='gold' && r.values.length===12)")
+        assert inspect("S.rows.every((r,i)=>S.rowIdentity[i][1]===S.doc.legacy_archive.source_rows[i].values[11])")
+        assert inspect("S.report.coverage.scenes['个性化记忆']===100 && S.report.coverage.normal_requests===440")
+        page.locator('#sc').select_option('个性化记忆')
+        assert inspect("visible().length===100")
+        page.locator('#sc').select_option('')
         assert page.locator('[data-a="demo-fix"]').count()==0
         if args.screenshot:
             page.screenshot(path=str(args.screenshot))

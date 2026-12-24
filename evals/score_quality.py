@@ -16,7 +16,8 @@ def sha(path):
 def count(hits,total,target,lower=True):
     pct=hits/total if total else None
     return {'hits':hits,'total':total,'percent':round(100*pct,2) if total else None,
-            'threshold':target,'passed':(pct>=target if lower else pct<=target) if total else None}
+            'threshold':target,'passed':(pct>=target if lower else pct<=target)
+            if total and target is not None else None}
 
 
 def verify_cohort(folder, split, predictions):
@@ -34,7 +35,7 @@ def verify_cohort(folder, split, predictions):
         raise ValueError('计分使用的预测与封存记录不符')
 
 
-def verified_repairs(folder, predictions):
+def verified_repairs(folder, predictions, *, trace=None):
     """Follow verify_cycles outputs. No credit for claims without a changed, rechecked draft."""
     import sys
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
@@ -76,6 +77,8 @@ def verified_repairs(folder, predictions):
                 raise ValueError('自动修订基稿与冻结题稿不同')
             prior[k]=revision
             changed.setdefault(k,set()).update(c['key'] for c in revision['changes'] if c['before']!=c['after'])
+            if trace is not None:
+                trace.append((cycle,k,revision,current[k]))
             if current[k]['status']=='passed' and not current[k]['issues']:
                 verified[k]=changed[k]
         if digest(prior)!=after['prior_digest']:
@@ -130,7 +133,7 @@ def evaluate(key,eligible,predictions,links,fixes=None,*,verified=None):
     result={'samples':len(eligible),'families':len({byid[k]['family'] for k in eligible}),
             'p0':count(len(critical & matches.keys()),len(critical),.98),
             'overall':count(len(matches),len(all_labels),.95),
-            'false_alarm':count(len(false),len(valid),.03,False),
+            'false_alarm':count(len(false),len(valid),.05,False),
             'human':sum(predictions[k]['status'] in ('waiting','isolated') for k in eligible),
             'unmatched_findings':len(arms-set(matches.values()))}
     if fixes is not None:

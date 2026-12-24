@@ -4,7 +4,7 @@ from pathlib import Path
 import html
 import json
 from check_dependencies import MODES, normal, policy
-from dataset_io import CTX, DIM, LEVELS, PARENT, SCENES, TOOLS, iter_turns, labels, save
+from dataset_io import CTX, DIM, LEVELS, PARENT, SCENES, HISTORICAL_TASKS, TOOLS, iter_turns, labels, save
 
 STATUS = {"error": "明确错误", "review": "需复核", "pending": "待核验", "info": "提示"}
 MODE_LABELS = {"required": "必调", "optional": "可选", "forbidden": "禁调", "not_applicable": "不评工具"}
@@ -57,6 +57,8 @@ def _tool_coverage(doc):
                   for k in TOOLS},
         "tool_modes": _ordered(counts, MODES), "normal_calls": distribution,
         "normal_requests": sum(requests.values()), "optional_turns": optional,
+        "unexercised_tools": sorted(t for t in (doc.get('batch',{}).get('tools') or []) if t in TOOLS and not declared[t]),
+        "outside_normal_path": sorted(t for t in declared if not involved[t]),
         "web_combo_turns": combined, "web_combo_ordered": ordered,
         "unresolved_paths": unresolved,
     }
@@ -88,6 +90,10 @@ def coverage(rows, doc=None):
         "context": _ordered((scopes.get((r[0],r[4]),r[10]) if getattr(r,"source_format","") in ("current","gold") else r[10] for r in data), CTX),
         "tools": None,
     }
+    historical = Counter(r[2] for r in data if r[1]=='个性化记忆' and r[2] in HISTORICAL_TASKS)
+    if historical:
+        result['scenes']['个性化记忆'] = sum(historical.values())
+        result['tasks'].update(historical)
     if doc is not None:
         result.update(_tool_coverage(doc))
     return result
@@ -143,7 +149,8 @@ def _markdown(report):
         ("记忆类型（轮）", _counts(c["context"])),
     ])
     _table(out, ("一级场景", "轮数", "二级任务及轮数"),
-           ((s, c["scenes"][s], _counts({k: c["tasks"][k] for k in tasks})) for s, tasks in SCENES.items()))
+           ((s, c["scenes"][s], _counts({k: c["tasks"].get(k,0) for k in tasks})) for s, tasks in
+            (SCENES | ({'个性化记忆':HISTORICAL_TASKS} if '个性化记忆' in c['scenes'] else {})).items()))
     out.append("## 工具覆盖")
     if c.get("tool_source") == "gold_baseline":
         out.extend(["", f"预置金集基准路径涉及 {len(c['tools'])} 种工具，{c['tool_turns']} 轮共 {c['normal_requests']} 次预期请求。"

@@ -313,10 +313,15 @@ def prepare_outline(data, frozen):
     # Keep selection of a tool separate from permission to call it. No
     # operation is required just because it is available on this platform.
     brief = _DECLARATION.sub('',data['request']+' '+data['part'].get('request',''))
-    if re.search(r'只读|仅查|只查|(?:禁止|不许|不得|不能|不可|不要|不考|不含|不允许|不涉及|不执行).{0,12}(?:调用|写|创建|调整|修改|设置|改动)',brief):
+    if re.search('智能家居|智能家电|家庭设备',brief) and not re.search('(?:禁止|排除|不要|不涉及|不含|不考|无需|不需要).{0,5}(?:智能家居|智能家电|家庭设备)',brief):
+        data['planning_aid']['home_context']=(
+            '按本组任务选合适的家居需求，例如房间消歧、成员权限、提醒或故障解释。'
+            '检验实际决策，不把题材名词算成功能覆盖，不新增场景，无接口不能虚构控制成功。')
+    if re.search(r'只读|仅查|只查|只考确认|(?:严禁|禁止|不许|别|不得|不能|不可|不要|不考|不含|排除|不允许|不涉及|不执行).{0,12}(?:调用|写|创建|新建|调|修改|设置|取消|改动)',brief):
         return
     tools = set(context.get('tools',()))
-    tasks = {'设备管理':('get_robot_status','adjust_volume'), '提醒管理':('get_reminders','create_reminder')}
+    tasks = {'设备管理':('get_robot_status','adjust_volume'),
+             '提醒管理':('get_reminders','create_reminder','modify_reminder','cancel_reminder')}
     earlier = Counter(t['task'] for p in frozen['plan'][:data['group']-1] for t in p.get('outline',[]))
     for row,slot in zip(data['planning_aid']['layout'],data['part']['outline'],strict=True):
         task = slot.get('task')
@@ -325,8 +330,19 @@ def prepare_outline(data, frozen):
                                      (data.get('quotas') or {},data['part'].get('quotas',{}))):
             # A tool inventory is not a commission to write. Alternate
             # readback and boundary decisions, never prescribe a mutation.
-            row['operation_option'] = ('核对授权边界，识别仅查询、暂缓或明确执行'
-                                       if earlier[task]%2 else '在委托允许时依据查询结果作答，区分失败和未找到')
+            if task=='提醒管理' and 'get_reminders' not in choices:
+                choices=[name for name in choices if name=='create_reminder']
+            writes=[name for name in choices if name in ('adjust_volume','create_reminder','modify_reminder','cancel_reminder')]
+            hints={'create_reminder':'新建|创建|添加|设提醒','modify_reminder':'修改|变更|改期',
+                   'cancel_reminder':'取消|删除|撤销','adjust_volume':'调节|调整|调高|调低|设置音量'}
+            candidates=[name for name in writes if re.search(hints[name]+'|写入|增删改',brief)]
+            if earlier[task] and writes:
+                if candidates:
+                    row['candidate_tool']=candidates[(earlier[task]-1)%len(candidates)]
+                row['operation_option']=('如委托允许设计写入题，考虑明确授权、'
+                    '条件未满足、回执失败或缺证的对照。以本轮用户授权为准，不为凑覆盖调用。')
+            else:
+                row['operation_option']='在委托允许时依据查询结果作答，区分失败和未找到'
         earlier[task] += 1
 
 
@@ -347,8 +363,9 @@ def output_hint(frozen):
         return guidance
     return guidance + (' 省略 batch 的 schema、revision、sessions、turns、计划配额 quotas。'
             '轮级可写 orderedTools=true。评分组通常只交 calls，程序补编号、来源、正项描述与空语义列表。'
-            '全部非工具判据和必调或禁调策略均必需时，可用 completion="standard"。已有分支时必须用 '
-            '{"required_checks":"standard","required_branches":["选定编号"]}。'
+            '仅当全部非工具判据无条件且全部必需、策略为必调或禁调时可用 completion="standard"。'
+            '同样前提下已有分支时写 {"required_checks":"standard","required_branches":["选定编号"]}。'
+            '任何答分点有 condition 时禁止 standard，逐项给成功路径的实际检查 ID 数组。'
             'v3 下整轮可选、仅有无条件只读查询也可用 standard 检查策略，不强制查询。'
             '有条件、调用级可选、语义参数或部分考点时明确列出 required_checks。空 verification_turns、无分支时的空 required_branches 可省略。'
             '设计 completion 仍写具体达成条件。')

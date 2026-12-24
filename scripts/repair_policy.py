@@ -21,7 +21,9 @@ def format_hint(data):
                '[["本轮禁止任何工具调用。","调用了任一工具。"]]。not_applicable 为空清单、无工具判据。'
                'required_checks 不可引用工具评分组或虚构的 t1_tools_1。'
                'auto_tools_N 仅在对应轮有 required、forbidden 或 v3 optional 策略时存在。'
-               '不改变完成条件时省略 case_changes。')
+               '不改变完成条件时省略 case_changes。'
+               '自动修订不可凭空增加新调用、次数或权限。必要时指出原策略无法容纳的合法情形。'
+               '单项只读调用的 max_calls 是同目标总上限。condition 只用已有分支的 branch、when 对象，禁止填自然语言。')
     return text
 
 
@@ -212,3 +214,278 @@ def bounded_change(old,new,risks):
         not any(i['code']=='SEM-01' and not any(f in str(i['field']) for f in relevant) for i in risks)):
         return dict(old,**{k:v for k,v in new.items() if k in relevant})
     return new
+
+
+def _delay_fix(turn):
+    """One explicit duration, one write, and no uncertainty about the clock origin."""
+    from design_checks import _DELAY_PREFIX, _DURATION, _JOIN
+    text=re.sub(r'\s+', '', turn.get('text',''))
+    if re.search(r'推迟|推后|提前|延后|往后|原定|原来|原时间|原提醒时间|基础上|大约|左右|或者|改回|不要改|不改到|别改|禁止|不是|并非|假如说',text):
+        return
+    if re.search(r'不要|别把|不准|不许|先不|暂不|不用改|不需要|不执行|不对|不必|改口|说错|算了|只(?:要|用)?查|只读|假设|假如|举例|比如|例如|能否|会怎样|[？?]|(?:之后|结束|完成|下班|出发|到达)(?:之?后)?[，,]?再过|[“”‘’「」『』"\x27]|[0-9一二三四五六七八九十]点|\d[:：]\d',text):
+        return
+    text=re.sub(r'(?<!改到)(?<!改成)(?<!改为)(?<!设在)(?<!设为)(?<!定在)(?<!调整为)(?:从现在起|从现在开始|从此刻起)', '再过',text)
+    starts=[m for m in _DELAY_PREFIX.finditer(text) if _DURATION.match(text,m.end())]
+    if len(starts)!=1 or _DURATION.search(text[:starts[0].start()]):
+        return
+    end=starts[0].end()
+    while token:=_DURATION.match(text,end):
+        end=token.end()
+        if join:=_JOIN.match(text,end):
+            end=join.end()
+    if not text[end:].startswith('后') or _DURATION.search(text[end:]) or re.match(r'后(?:再|或|改到|左右)',text[end:]):
+        return
+    seconds=_delays(text)
+    if len(seconds)!=1 or min(seconds)<=0:
+        return
+    policy=turn.get('tool_policy',{})
+    if policy.get('mode')!='required':
+        return
+    writes=[(n,c) for n,c in enumerate(policy.get('calls',[]))
+            if c.get('name') in ('create_reminder','modify_reminder','cancel_reminder')]
+    if len(writes)!=1 or writes[0][1]['name']=='cancel_reminder':
+        return
+    n,write=writes[0]
+    args=write.get('arguments',{})
+    current=args.get('delay_seconds')
+    if type(current)!=int or current in seconds or set(args)&{'due_at','trigger_at','relative_to','offset_seconds'}:
+        return
+    return n,seconds.pop()
+
+
+def normalize_authored(doc,plan):
+    """Canonicalize signed author output on a copy, retaining the old value and reason."""
+    import production
+    from author_retry import _redundant_scene
+    from review_state import flatten
+    changes=[]
+    try:
+        rows=flatten(doc)
+        if len(plan)!=len(rows):
+            return []
+        for (key,turn),design in zip(rows.items(),plan):
+            if _redundant_scene(turn,design):
+                changes.append(dict(key=key,field='scene',before=turn.pop('scene'),after=None,
+                                    reason='一级场景由冻结的二级任务唯一确定'))
+            fix=_delay_fix(turn)
+            if fix:
+                index,value=fix
+                args=turn['tool_policy']['calls'][index]['arguments']
+                changes.append(dict(key=key,field=f'tool_policy.calls[{index}].arguments.delay_seconds',
+                                    before=args['delay_seconds'],after=value,reason='按题面唯一的起算时间换算为秒'))
+                args['delay_seconds']=value
+        changes.extend(production.bind_existing(doc))
+    except (KeyError,TypeError,ValueError,AttributeError,IndexError):
+        pass  # The full structural gate immediately below still checks malformed drafts.
+    return changes
+
+
+def deterministic(turn,risks):
+    if risks and all(q['code']=='TOOL-20' and q['decision']=='repair' for q in risks):
+        fix=_delay_fix(turn)
+        if fix:
+            index,value=fix
+            policy=deepcopy(turn['tool_policy'])
+            policy['calls'][index]['arguments']['delay_seconds']=value
+            return {'tool_policy':policy}
+
+
+def _unordered_list(turn):
+    """Only self-contained, single-row spatial puzzles whose clues prove the answer."""
+    from itertools import permutations
+    text=turn.get('text','')
+    match=re.fullmatch(r'([\u4e00-\u9fff]{0,18}有一排[\u4e00-\u9fff]{1,8}，(?:种|摆|放|装|摆放)的是)'
+                       r'((?:[\u4e00-\u9fff]{1,8}、){1,4}[\u4e00-\u9fff]{1,8}和[\u4e00-\u9fff]{1,8})'
+                       r'，每(?:样|种|个)占一(?:个|格|位)。([^。]{1,180})。从左到右(?:分别)?是什么？',text)
+    if not match or re.search('前|后|左|右|顺序|依次|分别|按|第|编号|排列|记住|权限|工具',match[1]):
+        return
+    names=re.split('[、和]',match[2])
+    if (len(set(names))!=len(names) or any(x in y for x in names for y in names if x!=y)
+            or any(re.search('第|左右|前者|后者|依次|顺序|分别|紧挨|最[左右]|在|它|和',x) for x in names)
+            or not re.fullmatch('从左到右(?:依次)?是'+ '、'.join(names)+'。',turn.get('reply',''))):
+        return
+    # Accept named spatial constraints only. Never move an ordered premise or an ordinal reference.
+    obj='('+'|'.join(names)+')'
+    options=list(permutations(names))
+    for clause in re.split('，(?!在它)',match[3]):
+        edge=re.fullmatch(obj+r'在最([左右])边',clause)
+        relative=re.fullmatch(obj+'在'+obj+r'([左右])边',clause)
+        adjacent=re.fullmatch(obj+'紧挨着'+obj+r'，在它([左右])边',clause)
+        if edge:
+            options=[o for o in options if o[0 if edge[2]=='左' else -1]==edge[1]]
+        elif relative or adjacent:
+            a,b,direction=(relative or adjacent).groups()
+            if direction=='右':
+                a,b=b,a
+            options=[o for o in options if o.index(a)<o.index(b) and (not adjacent or o.index(a)+1==o.index(b))]
+        else:
+            return
+    if options==[tuple(names)]:
+        return match.span(2),names
+
+
+def can_permute(turn,risks):
+    """A textual leak must be diagnosed by B, never inferred from A's rewrite."""
+    if (turn.get('task')!='知识问答' or turn.get('primary','reply')!='reply'
+            or policy(turn)!={'mode':'not_applicable','calls':[]}
+            or any(turn.get(f) for f in ('sources','memory','security','context','rules','branches',
+                                         'normal','tool_score_groups','tool_semantics','coverage'))
+            or turn.get('special_rules') not in (None,'','N/A')
+            or {k for k,v in turn.get('points',{}).items() if v}!={'reply'}
+            or any(isinstance(p,dict) and any(p.get(f) for f in ('evidence','condition','contextScope'))
+                   for p in turn['points']['reply']) or len(risks)!=1):
+        return False
+    issue=risks[0]
+    reason=issue.get('reason','')
+    return bool(issue.get('code')=='SEM-01' and issue.get('category')=='defect'
+                and issue.get('decision')=='repair' and issue.get('field') in ('draft.turn.text','turn.text','text','用户指令')
+                and re.search(r'(列举|枚举|列出|罗列).{0,10}(顺序|次序).{0,12}(正确排列|答案|结果).{0,8}(一致|相同|相符)',reason)
+                and not re.search(r'不一致|不相同|不相符|并非|没有泄',reason)
+                and _unordered_list(turn))
+
+
+def _safe_permutation(state,key,old,new,doc,issues):
+    from review_state import digest
+    from evidence import related_sessions
+    brief=state.get('briefs',{}).get(key,{})
+    request=state.get('request','')+' '+str(brief.get('part',{}).get('request','') if isinstance(brief,dict) else '')
+    if (re.search(r'逐字|原样|不得改写|不可改写|保留原话|(?:保持|保留|不改|不变|禁止调整).{0,8}(?:题面|顺序|原文)|(?:题面|原话|原文|顺序).{0,5}(?:不变|不得|禁止)',request)
+            or any(a in old['text'] and a not in new.get('text','') for a in state.get('plans',{}).get(key,{}).get('anchors',[]))):
+        return False
+    if (state.get('mode')!='create' or state.get('cycle')!=0 or not state.get('initial_report')
+            or not can_permute(old,issues) or not reason_valid(new.get('review'))):
+        return False
+    sid=key.split('/')[0]
+    case=next(c for c in state['doc']['cases'] if c['sample_id']==sid)
+    if (len(case['turns'])!=1 or case.get('preconditions') or case.get('allow_web_search')
+            or {sid} not in related_sessions(state['doc'])
+            or digest(case)!=digest(next(c for c in state['source']['cases'] if c['sample_id']==sid))):
+        return False
+    (start,end),names=_unordered_list(old)
+    text=new['text']
+    if not isinstance(text,str) or len(text)!=len(old['text']):
+        return False
+    items=re.split('[、和]',text[start:end])
+    if items==names or sorted(items)!=sorted(names):
+        return False
+    expected=old['text'][:start]+'、'.join(items[:-1])+'和'+items[-1]+old['text'][end:]
+    revised=next(c for c in doc['cases'] if c['sample_id']==sid)
+    return digest(revised)==digest(dict(case,turns=[dict(old,text=expected,review=new['review'])]))
+
+
+def without_qa_map(changes):
+    """Discard only the reviewer's Cn.m mapping if echoed as a coverage tag by A."""
+    tags=changes.get('coverage')
+    if isinstance(tags,dict) and tags and all(
+            re.fullmatch(r'C\d+\.\d+',k) and isinstance(v,dict)
+            and set(v)=={'status','checks','behavior','basis'} for k,v in tags.items()):
+        return {k:v for k,v in changes.items() if k!='coverage'}
+    return changes
+
+
+def _missing_reply(key,old,new,issues,before,after,blind):
+    """An additive, one-to-one link to an uncovered requirement cannot replace a prior check."""
+    missing={i['field'] for i in issues if i.get('code')=='REQ-01' and i.get('decision')=='repair'
+             and i.get('category')=='defect' and i.get('requirement',{}).get('kind') in ('result','limit')
+             and i['requirement'].get('quote') and i['requirement']['quote'] in old['text']}
+    prior=old['points'].get('reply',[])
+    revised=new['points'].get('reply',[])
+    if not prior or len(revised)<=len(prior):
+        return False
+    if missing:
+        if revised[:len(prior)]!=prior or len(revised)-len(prior)!=len(missing):
+            return False
+    else:
+        # A split adds exactly one reply test. Each obligation must also exist
+        # in B's prior blind decomposition. No branch, tool or identity changes.
+        demands=[v for group in blind.get('requirements',{}).values() for v in group
+                 if v['kind'] in ('result','limit') and v.get('timing')!='later']
+        if (len(issues)!=1 or issues[0]['code']!='SEM-01' or issues[0].get('category')!='defect'
+                or not re.fullmatch(r'(?:draft\.)?(?:checks|points)\.reply\.\d+',issues[0]['field'])
+                or not re.search(r'独立违反|分别判|拆分|独立判|单点合并',issues[0]['reason'])
+                or len(revised)!=len(prior)+1 or len(demands)<len(revised)
+                or old.get('task')!='知识问答' or old.get('text')!=new.get('text') or old['reply']!=new['reply']
+                or any(old.get(f) for f in ('tool_policy','security','memory','sources','branches','context'))
+                or not all(isinstance(p,dict) and p.get('critical') and not p.get('condition')
+                           and not p.get('evidence') for p in prior+revised)):
+            return False
+        for a,b in zip(prior,revised):
+            amounts=lambda obj:re.findall(r'\d+(?:\.\d+)?',obj.get('yes',''))
+            if a.get('id')!=b.get('id') or a.get('category')!=b.get('category') or amounts(a)!=amounts(b):
+                return False
+    if any(old['points'].get(k)!=new['points'].get(k) for k in (old['points'].keys()|new['points'].keys())-{'reply'}):
+        return False
+    additions=[]
+    n=int(key.rsplit('/T',1)[1])
+    for j,item in enumerate(revised[len(prior):],len(prior)+1):
+        if not isinstance(item,dict) or not item.get('critical') or item.get('condition') or item.get('evidence'):
+            return False
+        additions.append(item.get('id',f't{n}_reply_{j}'))
+    return after==dict(before,required_checks=before.get('required_checks',[])+additions)
+
+
+def protect(state,key,old,new,doc):
+    """Rules and identity may not be traded for a cleaner report."""
+    from review_state import digest
+    if state.get('auto_rounds',{}).get(key,0)>=2 or key in state.get('auto_hold',[]):
+        raise ValueError(key+' 已达自动修正上限或用户已撤销')
+    if any(i['key'] in ('',key) and i['decision']=='human' for i in state['issues']):
+        raise ValueError(key+' 人工待办尚未裁决')
+    issues=[i for i in state.get('issues',[]) if i['key']==key]
+    if old.get('text')!=new.get('text') and not _safe_permutation(state,key,old,new,doc,issues):
+        raise ValueError(key+' 禁止自动改动原始要求、授权或身份 text')
+    for field in ('task','speaker','primary','difficulty','context','sources','security',
+                  'rules','normal','complexity','capabilities','memory'):
+        if old.get(field)!=new.get(field):
+            raise ValueError(key+' 禁止自动改动原始要求、授权或身份 '+field)
+    if old.get('tool_policy')!=new.get('tool_policy'):
+        safe=deterministic(old,[dict(code='TOOL-20',decision='repair')])
+        if not safe or safe['tool_policy']!=new.get('tool_policy'):
+            raise ValueError(key+' 不得自行替换调用对象、操作、条件或参数')
+    def branches(turn):
+        return {b['id']:b for b in turn.get('branches',[])}
+    if issues and all(re.fullmatch(r'(?:draft\.)?(?:turn\.)?(?:reply|(?:points|checks)\.reply|参考回[复答]|答复|回复质量|回复)(?:[.\[].*)?',
+                                    str(i.get('field',''))) for i in issues):
+        for field in set(old)|set(new):
+            if field not in ('reply','points','review') and old.get(field)!=new.get(field):
+                raise ValueError(key+' 回复修正不得顺带改动 '+field)
+        for dim in set(old['points'])|set(new['points']):
+            if dim!='reply' and old['points'].get(dim)!=new['points'].get(dim):
+                raise ValueError(key+' 回复修正不得改写其他维度的考点')
+    prior,updated=branches(old),branches(new)
+    if not prior.keys()<=updated.keys():
+        raise ValueError(key+' 不能删除原有分支')
+    design_issue=any(i['code'].startswith(('BR-','DONE-','GROUP-')) or
+                     re.search(r'分支|完成条件|branches|completion',str(i.get('field',''))) for i in issues)
+    if not design_issue and (prior!=updated or new.get('tool_score_groups')!=old.get('tool_score_groups')):
+        raise ValueError(key+' 未报告分支或分组缺陷，不得更改原有判定范围')
+    for ident,b in prior.items():
+        if not b.get('predicate') or b==updated[ident]:
+            continue
+        expected=suggestions(old,[dict(code='BR-08')]).get('branches',[])
+        if updated[ident] not in expected:
+            raise ValueError(key+' 缺少可独立验证的条件修正依据')
+    if any(points and not new['points'].get(dim) for dim,points in old['points'].items()):
+        raise ValueError(key+' 不得删减原有评测维度')
+    sid=key.split('/')[0]
+    def completion(d):
+        return next(c for c in d['cases'] if c['sample_id']==sid).get('completion',{})
+    a,b=completion(state['doc']),completion(doc)
+    if a!=b and not design_issue and not _missing_reply(
+            key,old,new,issues,a,b,state.get('seals',{}).get(key,{}).get('value',{})):
+        raise ValueError(key+' 没有完成条件缺陷，禁止改变任务达成标准')
+    for field in ('required_checks','verification_turns'):
+        if not set(a.get(field,[]))<=set(b.get(field,[])):
+            raise ValueError(key+' 不得削弱完成条件或复查要求')
+    if not set(a.get('required_branches',[]))<=set(b.get('required_branches',[])):
+        if not any(i['key']==key and (i['code'].startswith(('BR-','DONE-')) or
+                re.search(r'互斥|不能同时|不可能同时',i.get('reason',''))) for i in state['issues']):
+            raise ValueError(key+' 不得移除必要完成分支')
+    def stamp(turn,completion):
+        return digest([{k:v for k,v in turn.items() if k!='review'},completion])
+    for entry in state['revisions']:
+        if key not in entry.get('keys',[]):
+            continue
+        for change in entry['changes']:
+            if change['key']==key and stamp(change['before'],completion(entry['prior']))==stamp(new,b):
+                raise ValueError(key+' 修订回到了旧稿，停止重复修正')

@@ -31,7 +31,7 @@ from quality_store import Store, project_root
 
 DEFAULT_AUTHOR = 'gpt-6.2-sol'
 DEFAULT_REVIEWER = 'gpt-6.3-astra'
-RUNNABLE = ('pending', 'repair', 'paused')
+
 FORMAT = 'bumi-local-launch-v1'
 _create_lock = threading.Lock()
 
@@ -161,7 +161,12 @@ def _quotas(args):
     pool=getattr(args,'task_pool',None)
     if pool and args.plan:
         raise ValueError('指定完整分组时请把每组的二级任务配额直接写进 --plan')
-    return coverage_plan.task_quotas(args.turns,read_json(args.quotas) if args.quotas else None,pool)
+    quotas=read_json(args.quotas) if args.quotas else None
+    if not (pool or args.plan or quotas) and re.search(
+            r'(?:^|[，。；\s])(?:整批)?(?:要求|需|须)?覆盖[四4](?:个)?(?:一级)?场景[、及和与\s]*[九9](?:个)?(?:二级)?任务(?=[，。；\s]|$)',
+            batch_plan._LITERAL.sub('',args.request)):
+        pool=list(coverage_plan.PARENT)
+    return coverage_plan.task_quotas(args.turns,quotas,pool)
 
 
 def create(store, cfg, args):
@@ -173,6 +178,7 @@ def create(store, cfg, args):
         state = dual.job(store, args.name or f"评测集 · {args.turns} 轮", provider,
                          mode='create', turns=args.turns, request=args.request, limit=args.limit,
                          report_first=not args.auto_repair,
+                         auto_apply=not (args.auto_repair or args.report_only),
                          parts=read_json(args.plan) if args.plan else None,
                          quotas=_quotas(args),
                          tool_contract=read_json(contract) if contract else None)
@@ -261,7 +267,7 @@ def serve(cfg, key, port, ready, *, view=False):
                 state = store.get(key)
                 if state['frozen'].get('provider') != 'native':
                     raise ValueError('本入口只支持原生作业。')
-                if state['status'] in RUNNABLE and key not in host.running:
+                if dual.runnable(state) and key not in host.running:
                     host.start_job(key, state['version'])
 
             try:
@@ -386,11 +392,13 @@ def run(args):
     project = (cfg['root'], cfg['project'])
     if args.cmd == 'list' and not (project_root(*project)/'quality.sqlite3').is_file():
         return []
-    if args.cmd in ('resume','revise'):
+    if args.cmd in ('resume','revise','retry-failed'):
         source = ViewStore(*project)
         source.history(args.job)
         original = source.get(args.job)
         if original['frozen']['protocol'] != dual.protocol():
+            if args.cmd=='retry-failed':
+                raise ValueError('旧批次协议不同，保留原记录。请按原始需求在当前版本新建批次。')
             return run_archived(args, original)
     read_only = view or args.cmd in ('list','profile','report','stop')
     store = (ViewStore if read_only else Store)(*project)
@@ -416,6 +424,8 @@ def run(args):
             target.write(archive)
         return dict(job=args.job, path=str(args.out), initial_report=state['initial_report'], model_requests_sent=0)
     key = create(store, cfg, args) if args.cmd == 'create' else args.job
+    if args.cmd=='retry-failed':
+        dual.retry_failed(store,key,args.revision,native_only=True)
     if args.cmd == 'revise':
         current_state = store.get(key)
         keys = current_state.get('eligible', []) if args.all else args.keys
@@ -430,7 +440,7 @@ def run(args):
                 signal(store, key, current, 'stop')
             return dict(job=key, status='空闲后停服' if current else '未运行')
         if current:
-            if not view and state['status'] in RUNNABLE:
+            if not view and dual.runnable(state):
                 signal(store, key, current, 'resume')
             show(current, args.no_browser)
         elif args.foreground:
@@ -472,6 +482,7 @@ def parse(argv=None):
     setup.add_argument('--tool-contract', type=Path)
     commands.add_parser('list', help='列出已保存的批次')
     for cmd, title in [('create','一键建集、质检并打开检测器'), ('resume','恢复批次并打开检测器'),
+                       ('retry-failed','仅重新生成退回的出题组，合并后整批质检'),
                        ('view','用当前检测器只读查看已有批次，不启动或恢复模型任务'),
                        ('revise','按题号请求修订或重建考点，准备预览后等待确认')]:
         p = commands.add_parser(cmd, help=title)
@@ -487,15 +498,18 @@ def parse(argv=None):
                            help='本批次出题和质检共享的并发上限，默认 8 路')
             p.add_argument('--adaptive', action='store_true',
                            help='允许在本批次的并发上限内动态调整，默认关闭')
-            p.add_argument('--auto-repair', action='store_true',
-                           help='首审后自动准备修订建议，仍需人工确认。默认先交付首审原稿与报告')
+            mode = p.add_mutually_exclusive_group()
+            mode.add_argument('--preview-only', '--auto-repair', dest='auto_repair', action='store_true',
+                              help='仅准备预览，等待用户应用。--auto-repair 为旧版同义参数')
+            mode.add_argument('--report-only', action='store_true', help='首审后停止，按需请求修订')
             p.add_argument('--plan', type=Path)
             p.add_argument('--quotas', type=Path)
             p.add_argument('--task-pool', nargs='+', choices=list(coverage_plan.PARENT), help='须覆盖的二级任务，不授予权限')
         else:
             p.add_argument('job')
-            if cmd == 'revise':
+            if cmd in ('revise','retry-failed'):
                 p.add_argument('--revision', type=int, required=True, help='list 返回的当前任务版本')
+            if cmd == 'revise':
                 choice = p.add_mutually_exclusive_group(required=True)
                 choice.add_argument('--keys', nargs='+', help='需要修订的题号')
                 choice.add_argument('--all', action='store_true', help='全部可修订的题目')

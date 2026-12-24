@@ -90,8 +90,14 @@ def repair_width(doc,groups,limit):
     return limit
 
 
+def runnable(state):
+    return state['status'] in ('pending','repair','paused') or bool(
+        state['status']=='reviewed' and state['frozen'].get('auto_apply')
+        and state.get('eligible') and not state.get('sample_probe'))
+
+
 def job(store,name,provider,doc=None,request='',mode='revise',columns=None,visible=None,
-        purpose='production',limit=10,turns=None,parts=None,quotas=None,tool_contract=None,sheet_issues=None,*,report_first=True):
+        purpose='production',limit=10,turns=None,parts=None,quotas=None,tool_contract=None,sheet_issues=None,*,report_first=True,auto_apply=False):
     if purpose not in ('production','development','holdout','demo') or mode not in ('create','revise','audit'):
         raise ValueError('任务用途或模式无效')
     if mode=='audit' and columns:
@@ -134,6 +140,7 @@ def job(store,name,provider,doc=None,request='',mode='revise',columns=None,visib
     frozen=dict(tool_contract=custom,tool_scope=tool_scope,sheet_issues=sheet_issues,provider='custom' if getattr(provider,'external',False) else 'native',
                 rules=store.rules() if purpose=='production' else [],tips=store.tips() if purpose=='production' else [],
                 author=provider.author,reviewer=provider.reviewer,
+                auto_apply=bool(auto_apply and report_first and mode=='create' and purpose!='holdout'),
                 protocol=protocol(),report_first=bool(report_first and mode=='create' and purpose!='holdout'),
                 **settings)
     if mode=='create':
@@ -172,7 +179,11 @@ class Engine:
     @staticmethod
     def request_key(s,request):
         """Use the same receipt identity for registration, execution and recovery."""
-        return digest([s['id'],s['cycle'],s.get('_pipeline_group'),s['frozen'],request])
+        group=s.get('_pipeline_group')
+        revision=s.get('group_revisions',{}).get(str(group))
+        if revision and request['role']=='author':
+            group=[group,revision]
+        return digest([s['id'],s['cycle'],group,s['frozen'],request])
 
     def invoke(self,s,role,prompt,data,validate,*,trace=None):
         author=s['frozen']['author']
@@ -187,7 +198,8 @@ class Engine:
         if not cache and key in s.get('receipt_hashes',{}):
             raise Unavailable('已保存的请求缺少原始回执，暂停以免重复调用')
         self.configure(s)
-        with self.window.request(s,role,key,request,cache is not None) as times:
+        recoverable=(qa.InvalidReference,) if role=='review' and not prompt.endswith(qa.REFERENCE_RETRY) and cache is None else ()
+        with self.window.request(s,role,key,request,cache is not None,recoverable=recoverable) as times:
             result,receipt=cache or self.provider.call(role,prompt,data)
             times['received']=time.monotonic()
             times['output_chars']=len(json.dumps(result,ensure_ascii=False,separators=(',',':')))
@@ -202,6 +214,10 @@ class Engine:
                 raise Unavailable('回执角色与本次请求不一致')
             try:
                 parsed=validate(result)
+            except qa.InvalidReference as exc:
+                if cache:
+                    raise Unavailable('缓存开卷引用与题稿不一致，需核实回执') from exc
+                raise
             except group_pipeline.InvalidBlind as exc:
                 if cache:
                     raise Unavailable('缓存盲审回执不匹配，暂停以免重复发送') from exc
@@ -252,7 +268,21 @@ class Engine:
         wire,hint=rows,''
         if role=='review' and s['frozen'].get('compact_input'):
             wire,hint=review_reuse.pack(rows)
-        answers=self.invoke(s,role,prompt+hint+contracts.BIND,wire,validate,trace=trace)
+        instructions=prompt+hint+contracts.BIND
+        if role=='review':
+            corrected=instructions+qa.REFERENCE_RETRY
+            key=self.request_key(s,dict(role=role,instructions=corrected,data=wire))
+            if key in s.get('receipt_hashes',{}) or self.store.recall(s['id'],key) is not None:
+                # Resume the validated correction, never reissue its failed first request.
+                instructions=corrected
+        try:
+            answers=self.invoke(s,role,instructions,wire,validate,trace=trace)
+        except qa.InvalidReference:
+            if role!='review' or instructions.endswith(qa.REFERENCE_RETRY):
+                raise
+            # A verified but invalid response never enters the ledger. Retry
+            # just this group once, with identical sealed inputs and bindings.
+            answers=self.invoke(s,role,instructions+qa.REFERENCE_RETRY,wire,validate,trace=trace)
         if trace is not None:
             with self.receipt_lock:
                 review_reuse.record(s,role,keys,data,answers,trace)
@@ -288,6 +318,8 @@ class Engine:
             prior = topic_history.avoidance(s['frozen'].get('topic_history'))
             if prior:
                 instructions['planning_aid']['recent_topics']=prior
+        if len(plan)>1 and part.get('outline'):
+            instructions['batch_boundary']='共享的身份、时区、长期记忆和环境仅使用 environment 中声明的字段，未声明的不要添加。短期上下文不要求 batch.memory=true。'
         instructions.update(production.guide())
         author_payload.prepare(instructions,s['frozen'])
         if s['frozen'].get('compact_output'):
@@ -299,6 +331,12 @@ class Engine:
         elif len(plan)>1 and not part.get('outline'):
             instructions['group_requirements']=[{k:v for k,v in p.items() if k in ('turns','request','quotas') and v}
                                                 for p in plan]
+        revision=s.get('group_revisions',{}).get(str(index))
+        if revision:
+            errors=[error for r in s['author_returns'] if r['group']==index and r.get('revision',0)==revision-1
+                    for error in r['errors']]
+            instructions['resubmission']=dict(revision=revision,previous_errors=list(dict.fromkeys(errors)),
+                instruction='按原始委托、授权和配额重新设计本组，避免上次退回的问题。错误记录仅作参考。')
         raw=self.invoke(s,'author',CREATE+production.author_prompt(instructions)+contracts.JOINT+author_payload.output_hint(s['frozen']),instructions,lambda obj:obj)
         return instructions,raw
 
@@ -318,9 +356,11 @@ class Engine:
         instructions,raw=yield 'author',partial(self.submit_group,local,plan,index,context,examples)
         import author_retry
         slots=instructions['slots']
+        revision=s.get('group_revisions',{}).get(str(index),0)
         rejected=s.setdefault('author_returns',[])
+        current=[r for r in rejected if r['group']==index and r.get('revision',0)==revision]
         tool_scope=s['frozen'].get('tool_scope')
-        blueprint=patch_request=output=None
+        blueprint=patch_request=output=bound_draft=None
         for attempt in range(1,4):
             self.merge_receipts(s,local)
             failures=[]
@@ -354,7 +394,7 @@ class Engine:
                     failures.append(str(exc))
             if isinstance(output,dict) and isinstance(output.get('batch'),dict):
                 cfg=output['batch']
-                failures+=batch_plan.context_failures(output,context,
+                failures+=batch_plan.context_failures(output,context,request=s['request'],
                     planned=len(plan)>1 and bool(part.get('outline')))
                 if part.get('quotas'):
                     cfg['quotas']=part['quotas']
@@ -362,6 +402,10 @@ class Engine:
                     cfg['quotas']=s['quotas']
             before=digest(output)
             output,normalized=canonical_draft(output)
+            if not failures and blueprint and s['frozen'].get('auto_apply'):
+                fixes=repair_policy.normalize_authored(output,blueprint)
+                if fixes:
+                    normalized['repairs']=fixes
             if part.get('quality')=='integrated' and isinstance(output,dict) and blueprint:
                 bound=author_retry.bind_memory_proof(output,blueprint)
                 if bound:
@@ -369,47 +413,63 @@ class Engine:
             assembled=author_retry.assemble_reviews(output,blueprint)
             if assembled:
                 normalized['design_reviews']=assembled
+            if not failures and bound_draft is not None and patch_request is None:
+                try:
+                    author_retry.preserve_boundaries(bound_draft,output)
+                except ValueError as exc:
+                    failures.append(str(exc))
+                    invalid_patch=True
+                    output=bound_draft
+                    normalized={}
             if not failures:
                 failures+=batch_plan.tool_failures(output,tool_scope)
             if not failures:
                 failures=yield 'check',partial(production.feedback,output,blueprint,s['frozen'].get('tool_contract'),partial_batch=len(plan)>1)
                 if not failures and ('session_lengths' in part or (len(plan)==1 and s.get('quotas'))):
                     failures=batch_plan.group_failures(output,[part],tool_scope,first_group=index,
-                                                      designs=blueprint,request=s['request'])
+                                                      designs=blueprint,request=s['request'],frozen_context=context)
             if normalized:
                 record=dict(group=index,attempt=attempt,changes=normalized,
                             before=before,after=digest(output))
+                if revision:
+                    record['revision']=revision
                 if record not in s.setdefault('normalizations',[]):
                     s['normalizations'].append(record)
                     self.store.save(s,'按主表顺序整理首稿结构',record)
-            prior=next((r for r in rejected if (r['group'],r['attempt'])==(index,attempt)),None)
+            prior=next((r for r in current if r['attempt']==attempt),None)
             if not failures and prior is None:
                 return output
             note=dict(group=index,attempt=attempt,errors=failures,draft_hash=digest(raw),
                       repeat_hash=digest(output if not invalid_patch and blueprint is not None and output is not None else raw))
+            if revision:
+                note['revision']=revision
             if patch_request is not None:
                 note['targets']=[r['key'] for r in patch_request['targets']]
             if prior is None:
                 rejected.append(note)
+                current.append(note)
                 self.store.save(s,'首稿退回出题角色',note)
             else:
                 # Use the exact recorded error order to reconstruct the original request key.
                 if sorted(prior['errors'])!=sorted(failures) or dict(prior,errors=failures)!=note:
                     raise ValueError('重放的退回依据或稿件与已保存记录不一致')
                 note=prior
-            if attempt==3 or any(r['group']==index and r['attempt']<attempt and
-                                 r['repeat_hash']==note['repeat_hash'] for r in rejected):
+            if attempt==3 or any(r['attempt']<attempt and r['repeat_hash']==note['repeat_hash'] for r in current):
                 s['failed_groups'][str(index)]=failures[0]
                 self.store.save(s,'本组未通过，其他分组继续',note)
                 return None
-            prior_errors=patch_request['rejection']['errors'] if invalid_patch else None
+            prior_errors=patch_request['rejection']['errors'] if invalid_patch and patch_request else None
             patch_request=author_retry.prepare(instructions,output,blueprint,note,prior_errors)
             if patch_request is not None:
                 retry=patch_request
                 prompt=author_retry.PROMPT
             else:
                 retry=dict(instructions,rejection=note,previous_draft=output)
+                if prior_errors:
+                    retry['original_errors']=prior_errors
                 if blueprint is not None:
+                    if bound_draft is None:
+                        bound_draft=output
                     retry.pop('slots',None)
                     retry['blueprint']=blueprint
                 contract=contracts.JOINT if blueprint is None else contracts.DRAFT_ONLY
@@ -705,8 +765,10 @@ class Engine:
             if s.get('decisions',{}).get(k,{}).get('action')=='author' and i['decision']=='repair':
                 i['decision']='human'
             if (k in s.get('isolated',[]) or k in protected or k.split('/')[0] in protected or
-                s['rounds'].get(k,0)>=3 or k in s.get('stalled',[])):
+                (not s['frozen'].get('auto_apply') and s['rounds'].get(k,0)>=3) or k in s.get('stalled',[])):
                 i['decision']='human'
+        if s['frozen'].get('auto_apply'):
+            review_queue.reviewed(s,issues)
         s['issues']=issues
         s['static']=static
         if s['mode']=='audit':
@@ -737,6 +799,10 @@ class Engine:
     def capture(self,s):
         if s['purpose']!='production' or not s['changed'] or s['mode']=='audit' or s.get('learned'):
             return
+        if (s['frozen'].get('auto_apply') and (s['status']!='passed' or s['issues']
+                or s.get('checkedVersion')!=contracts.version(s) or s['frozen']['rules']!=self.store.rules()
+                or not receipts_complete(self.store,s))):
+            raise ValueError('未取得当前版本的整批复检与回执，禁止写入经验')
         tips=lessons.candidates(s['source'],s['doc'])
         semantic,deferred=semantic_memory.distill(s,tips)
         tips+=semantic
@@ -757,7 +823,9 @@ class Engine:
         for k in keys:
             risks=[i for i in s['issues'] if i['key']==k]
             proposal=local_label_fix(idx[k],risks)
-            if (proposal and not s['decisions'].get(k) and not d['batch'].get('quotas')
+            if s.get('auto_running'):
+                proposal=repair_policy.deterministic(idx[k],risks)
+            if (proposal and not s['decisions'].get(k) and ('difficulty' not in proposal or not d['batch'].get('quotas'))
                     and not s.get('columns') and not s.get('rounds',{}).get(k)):
                 idx[k].update(proposal)
                 local.append(k)
@@ -786,6 +854,8 @@ class Engine:
                 item['requirements']=s['seals'].get(k,{}).get('value',{}).get('requirements',{})
                 item['context']=repair_policy.context(d,k,idx,cases[k.split('/')[0]],s.get('visible'))
                 item['proposed']=repair_policy.suggestions(item['turn'],item['risks'])
+                if s.get('auto_running') and repair_policy.can_permute(item['turn'],item['risks']):
+                    item['allow_list_permutation']=True
             data=contracts.bind(data,[s['id'],s['cycle'],digest(data)],'repair')
             def validate(r):
                 edits=contracts.order(data,r['edits'],partial=True)
@@ -797,7 +867,13 @@ class Engine:
                         raise ValueError('返稿超出授权题号')
                 return edits
             prompt=REPAIR+contracts.REPAIR+contracts.BIND+repair_policy.format_hint(data)
-            if s['mode']=='create':
+            if s.get('auto_running'):
+                prompt+=(' 仅改有证据的缺口。不得修改说话人、权限、任务、难度、记忆来源、业务对象或删减失败路径。'
+                         '不得修改原话。对 allow_list_permutation 为 true 的题只交 text 与新 review，打乱无序清单，其他文字和标点不变。禁止改 reply、points 或 case_changes。'
+                         '仅回复有问题时，只改 reply、points.reply 和 review，不改其他维度。coverage 是质检角色的要求映射，禁止将它抄入 changes。'
+                         '若分支设计错误，重写相关条件与完成规则，核对所有后续轮次，保留合理追问、缺证和失败。'
+                         '局部问题只交最小改动，需补充可验证的 review。无法在边界内修复时交空改动。')
+            elif s['mode']=='create':
                 prompt+=' 新建题若需大改，可在原意、授权和考点不变时重写题面。请直接给出可预览应用的完整改动，不只给建议。'
             if any(x['ruling'] and x['ruling']['action']=='regenerate' for x in data):
                 prompt+=' 对指定重出的题可更改原话。按原考点、难度、需求和覆盖补题，保留题号并重新核验。'
@@ -812,7 +888,7 @@ class Engine:
                 reason=repair_policy.tool_edit(idx[edit['key']],edit)
                 if reason:
                     errors[edit['key']]=reason
-            if errors and not correction:
+            if errors and not correction and not s.get('auto_running'):
                 prior={e['key']:e for e in edits}
                 retry={k:dict(reason=v,changes=prior[k]['changes'],
                               case_changes=prior[k].get('case_changes',{})) for k,v in errors.items()}
@@ -832,7 +908,12 @@ class Engine:
                 if k in errors:
                     continue
                 original=idx[k]
-                proposal=dict(original,**e['changes'])
+                fields=e['changes']
+                if s.get('auto_running'):
+                    fields=repair_policy.without_qa_map(fields)
+                    if fields is not e['changes']:
+                        s.setdefault('ignored_qa_maps',{})[k]=s['cycle']
+                proposal=dict(original,**fields)
                 narrowed=repair_policy.bounded_change(original,proposal,[i for i in s['issues'] if i['key']==k])
                 if narrowed.get('difficulty')!=proposal.get('difficulty') and (s['decisions'].get(k) or d['batch'].get('quotas')):
                     narrowed=original
@@ -868,6 +949,7 @@ class Engine:
             for issue in s['issues']:
                 if issue['key'] in keys:
                     issue.update(decision='human',impact='修订未应用。'+str(exc)[:220])
+            review_queue.fail_auto(s,keys)
             review_queue.finish_without_preview(s)
             s['error']='修订稿未通过，已保留原版。'+str(exc)[:250]
             self.store.save(s,'修订越界或保护冲突',dict(reason=str(exc)[:220]))
@@ -883,6 +965,8 @@ class Engine:
         selected=set(keys)
         for key in sorted(selected):
             repair_policy.validate_structure(key,old[key],new[key])
+            if s.get('auto_running'):
+                repair_policy.protect(s,key,old[key],new[key],edited)
             problems=[x for x in s['issues'] if x['key']==key]
             if manual:
                 problems.append(dict(code='DIFF-03',field='difficulty'))
@@ -927,12 +1011,16 @@ class Engine:
         stamp=content_stamp(before,old)
         after=content_stamp(edited,new)
         stalled=set(s.get('stalled',[]))
+        automatic=bool(s.get('auto_running') and not manual)
         for k in keys:
+            if manual:
+                continue
             s['rounds'][k]=s['rounds'].get(k,0)+1
             if (k not in changed or after in s['seen'] or
                 (stamp==after and not any(i['key']==k and i['code'].startswith(('REVIEW-','LINK-','DONE-')) for i in s['issues']))):
                 stalled.add(k)
         if not changed or (after in s['seen'] and not manual):
+            review_queue.fail_auto(s,keys)
             review_queue.clear(s)
             for item in s['issues']:
                 if item['key'] in keys:
@@ -945,7 +1033,15 @@ class Engine:
             prev,updated=({x:y for x,y in c.items() if x!='turns'} for c in (a,b))
             if prev!=updated:
                 changes.append(dict(key=a['sample_id'],before=prev,after=updated))
-        s['revisions'].append(dict(changes=changes,prior=before,reasons=s['issues'],linked=sorted(linked)))
+        if automatic:
+            counts=s.setdefault('auto_rounds',{})
+            for k in keys:
+                counts[k]=counts.get(k,0)+1
+        if manual:
+            for field in ('auto_failed','auto_hold'):
+                s[field]=sorted(set(s.get(field,[]))-set(keys))
+        s['revisions'].append(dict(changes=changes,prior=before,reasons=s['issues'],linked=sorted(linked),
+                                   keys=list(keys),automatic=automatic,cycle=s['cycle']+1,verified=False))
         review_reuse.retain(s,edited,changed)
         # A user can explicitly send a dispute back to A. Scope this permission
         # to the exact issues and version, never to later edits of the same row.
@@ -960,7 +1056,8 @@ class Engine:
             s.get('flags',{}).pop(k,None)
         s.update(learned=None,changed=sorted(set(s['changed'])|changed),doc=edited,cycle=s['cycle']+1,reused={},
                  status='pending',stalled=sorted(stalled),seals={},review={},issues=[],advice=[],plans={})
-        return self.store.save(s,'手动修订并撤销过期复核' if manual else '确认修订并撤销过期复核',
+        return self.store.save(s,'自动修订并撤销过期复核' if automatic else
+                               '手动修订并撤销过期复核' if manual else '确认修订并撤销过期复核',
                                dict(diff=changes,linked=sorted(linked)),retract=retract)
 
     def run(self,k,expected_version=None):
@@ -984,7 +1081,15 @@ class Engine:
                 self.store.audit_calls(k, s['receipt_hashes'], recovering=True)
             if not s['doc'] and s['status'] not in BLOCKED:
                 self.create(s)
-            while s['status'] not in BLOCKED:
+            while True:
+                if s['status']=='reviewed' and runnable(s) and review_queue.editable(s):
+                    if s.get('checkedVersion')!=contracts.version(s) or not receipts_complete(self.store,s):
+                        raise ValueError('自动修正前的版本或质检回执不完整')
+                    initial_report.download(self.store,s)
+                    if review_queue.schedule(s,s['eligible']):
+                        self.store.save(s,'按题号自动修正',dict(keys=s['eligible']))
+                if s['status'] in BLOCKED:
+                    break
                 if s['status']=='repair':
                     self.repair(s)
                 else:
@@ -1005,6 +1110,50 @@ class Engine:
                 self.store.save(s,'技术暂停',dict(reason=s['error']))
             raise
 
+
+
+def can_retry_failed(s):
+    return (s['status']=='author_rejected' and s['mode']=='create' and s['purpose']!='holdout'
+            and not s.get('doc') and bool(s.get('failed_groups')))
+
+
+def retry_failed(store,k,version,*,native_only=False):
+    """Explicit re-authoring is a new attempt budget, never a transport resume."""
+    with store.executing(k):
+        s=review_queue._load(store,k,version)
+        if not can_retry_failed(s):
+            raise ValueError('仅在分组出题退回后可重新出题，整批合并问题请另行核对')
+        if native_only and s['frozen']['provider']!='native':
+            raise ValueError('本入口只支持原生作业')
+        store.audit_calls(k,s.get('receipt_hashes',{}))
+        failed=s['failed_groups']
+        plan=s['frozen']['plan']
+        saved=dict(zip(s.get('draft_group_ids',[]),s.get('draft_groups',[]),strict=True))
+        designs={str(i):item for i,item in enumerate(s['blueprints'],1)}
+        designs.update(s.get('pending_designs',{}))
+        if (set(failed)!={str(i) for i in range(1,len(plan)+1) if i not in saved}
+                or not set(s.get('group_blind',{}))<={str(i) for i in saved}):
+            raise ValueError('失败分组与已保存的题稿不匹配')
+        for i,doc in saved.items():
+            stamp=digest(doc)
+            blind=s.get('group_blind',{}).get(str(i))
+            if (str(i) not in designs or s.get('draft_digests',{}).get(str(i))!=stamp
+                    or (blind is not None and blind.get('source')!=stamp)):
+                raise ValueError('分组原稿、设计或盲审摘要不一致')
+        # Release only rejected designs. Keep the dense prefix expected by _lock_design.
+        revisions=s.setdefault('group_revisions',{})
+        retired={}
+        for group in failed:
+            revisions[group]=revisions.get(group,0)+1
+            if group in designs:
+                retired[group]=designs.pop(group)['receipt']
+        prefix=[]
+        while str(len(prefix)+1) in designs:
+            prefix.append(designs.pop(str(len(prefix)+1)))
+        s.update(blueprints=prefix,pending_designs=designs,failed_groups={},status='pending')
+        s.pop('error',None)
+        return store.save(s,'仅重新生成未通过的分组',
+                          dict(groups={g:revisions[g] for g in failed},previous_designs=retired))
 
 
 def request_revision(store,k,version,keys=None):
@@ -1048,6 +1197,11 @@ def _adjudicate(store,k,version,key,action,reason):
             raise ValueError('没有可撤销的修订')
         review_queue.clear(s)
         revision=s['revisions'].pop()
+        if s['frozen'].get('auto_apply'):
+            affected=revision.get('keys',[c['key'] for c in revision['changes']])
+            s['auto_hold']=sorted(set(s.get('auto_hold',[]))|set(affected))
+            s.setdefault('undone',[]).append(dict(review_queue.public_revision(revision),undone=True,undo_reason=reason))
+            s.pop('qa_prior',None)
         retract=bool(s.get('learned'))
         # A direct edit's note describes the reverted change, not an earlier
         # complaint. Explicitly reported manual findings do belong to the draft.
@@ -1116,7 +1270,11 @@ def snapshot(store,k,*,state=None):
                 summary=batch_plan.summary(s['doc'],s['issues'],s['changed']) if s['doc'] else {},
                 **group_progress(s),first_check=s.get('first_check'),reused=s.get('reused',{}),progress=store.poll(k)['progress'],
                 eligible=s.get('eligible',[]),initial_report=s.get('initial_report'),
-                design_history=s.get('design_history',[]),
+                design_history=s.get('design_history',[]),auto_apply=s['frozen'].get('auto_apply',False),
+                auto_rounds=s.get('auto_rounds',{}),auto_failed=s.get('auto_failed',[]),
+                normalizations=s.get('normalizations',[]),ignored_qa_maps=s.get('ignored_qa_maps',{}),
+                revision_log=sorted([review_queue.public_revision(r) for r in s['revisions']]+s.get('undone',[]),
+                                    key=lambda r:r.get('cycle',0)),
                 candidates=s.get('candidates',{}),editable=current_protocol and review_queue.editable(s),
                 exportable=bool(current_protocol and s['status']=='passed' and not s['issues']
                                 and s['purpose']=='production' and s['frozen']['provider']=='native'
@@ -1125,6 +1283,7 @@ def snapshot(store,k,*,state=None):
                                 and receipts_complete(store,s)),
                 sample=s.get('sample'),coverage=mapping,target=s['target'],turns=len(idx),changed=s['changed'],
                 author_returns=s.get('author_returns',[]),advice=s.get('advice',[]),categories=qa.CATEGORIES,
+                retryable_groups=current_protocol and can_retry_failed(s),group_revisions=s.get('group_revisions',{}),
                 requirement_map={k:qa.targets(dict(clauses=qa.clauses(idx[k]['text'])),seal.get('value',seal))
                                  for k,seal in s['seals'].items() if current_protocol and k in idx
                                  and 'requirements' in seal.get('value',seal)},
@@ -1197,7 +1356,7 @@ def deliver(store,k,out,repo=None,*,verified=False):
                 raise ValueError('版本变化，交付失效')
         from delivery_bundle import published_reviews
         release(d,out,repo,current,source_rows=rows,tool_contract=s['frozen'].get('tool_contract'),
-                review=published_reviews(s),revisions=[{k:r.get(k) for k in ('changes','reasons','linked')} for r in s.get('revisions',[])],
+                review=published_reviews(s),revisions=[review_queue.public_revision(r) for r in s.get('revisions',[])],
                 plan=s['frozen'].get('plan'))
     return s['status']
 
@@ -1227,7 +1386,9 @@ def cli():
     sub=p.add_subparsers(dest='cmd',required=True)
     init=sub.add_parser('start')
     init.add_argument('--draft',type=Path)
-    init.add_argument('--auto-repair',action='store_true',help='新建时在首审后主动请求修订预览')
+    mode=init.add_mutually_exclusive_group()
+    mode.add_argument('--preview-only','--auto-repair',dest='auto_repair',action='store_true',help='仅准备预览，等待用户应用')
+    mode.add_argument('--report-only',action='store_true',help='首审后停止，按需请求修订')
     init.add_argument('--name',required=True)
     init.add_argument('--author',required=True)
     init.add_argument('--reviewer',required=True)
@@ -1253,6 +1414,9 @@ def cli():
     choice=apply.add_mutually_exclusive_group(required=True)
     choice.add_argument('--all',action='store_true')
     choice.add_argument('--keys',nargs='+')
+    retry=sub.add_parser('retry-failed',help='仅重新安排失败组出题，随后用 run 继续')
+    retry.add_argument('job')
+    retry.add_argument('--revision',type=int,required=True)
     run=sub.add_parser('run')
     run.add_argument('job')
     run.add_argument('--timeout',type=int,help='仅兼容无冻结超时的任务。新批次用 start --timeout')
@@ -1277,12 +1441,16 @@ def cli():
         s=job(st,args.name,Native(args.author,args.reviewer,args.timeout),doc,
               args.request,args.mode,args.columns,read_json(args.visible) if args.visible else None,
               args.purpose,args.limit,args.turns,read_json(args.plan) if args.plan else None,
-              read_json(args.quotas) if args.quotas else None,custom,sheet,report_first=not args.auto_repair)
+              read_json(args.quotas) if args.quotas else None,custom,sheet,report_first=not args.auto_repair,
+              auto_apply=not (args.auto_repair or args.report_only))
         result={'id':s['id'],'status':s['status']}
     elif args.cmd=='apply':
         keys=list(st.get(args.job).get('candidates',{})) if args.all else args.keys
         s=review_queue.mutate(st,args.job,args.revision,'apply',keys=keys)
         result=dict(id=args.job,status=s['status'],version=s['version'])
+    elif args.cmd=='retry-failed':
+        s=retry_failed(st,args.job,args.revision)
+        result=dict(id=args.job,status=s['status'],version=s['version'],group_revisions=s['group_revisions'])
     elif args.cmd=='run':
         s=st.get(args.job)
         timeout=s['frozen'].get('timeout')

@@ -30,6 +30,9 @@ class Store:
               CREATE INDEX IF NOT EXISTS perf_job ON perf(job);
               CREATE TABLE IF NOT EXISTS progress(job TEXT PRIMARY KEY,stage TEXT,done INTEGER,total INTEGER);
               CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,version INTEGER,state TEXT);
+              CREATE TABLE IF NOT EXISTS samples(id INTEGER PRIMARY KEY,job TEXT,revision INTEGER,
+                       seq INTEGER,request TEXT,report TEXT,draft TEXT,count INTEGER);
+              CREATE INDEX IF NOT EXISTS sample_jobs ON samples(job,revision,id);
               CREATE TABLE IF NOT EXISTS events(job TEXT,version INTEGER,kind TEXT,at REAL,data TEXT,
                        previous TEXT,hash TEXT,PRIMARY KEY(job,version));
               CREATE TABLE IF NOT EXISTS calls(job TEXT,key TEXT,receipt TEXT,result TEXT,PRIMARY KEY(job,key));
@@ -112,6 +115,86 @@ class Store:
         version,status,stage,done,total=result
         return dict(version=version,status=status,progress=dict(stage=stage,done=done,total=total) if stage else None)
 
+    # Sampling has its own revision. A draft must never change the task, trigger
+    # a model call, or invalidate a previously verified delivery.
+    @staticmethod
+    def _sample_head(db,k,v):
+        return db.execute('SELECT id,seq,request FROM samples WHERE job=? AND revision=? ORDER BY id DESC LIMIT 1',
+                          (k,v)).fetchone()
+
+    def samples(self,k,v):
+        with self.connect() as db:
+            head=self._sample_head(db,k,v)
+            current=None
+            if head:
+                report,draft=db.execute('SELECT report,draft FROM samples WHERE id=?',(head[0],)).fetchone()
+                report=json.loads(report)
+                current=dict(token=list(head[:2]),draft=json.loads(draft),settings=report['settings'],
+                             distribution=report['distribution'],inclusionCounts=report['inclusionCounts'])
+            history=[dict(id=i,version=r,count=n) for i,r,n in db.execute(
+                'SELECT id,revision,count FROM samples WHERE job=? AND revision<=? ORDER BY id DESC',(k,v))
+                if not head or i!=head[0]]
+            return dict(current=current,history=history)
+
+    def sample_report(self,k,i):
+        with self.connect() as db:
+            row=db.execute('SELECT report,draft FROM samples WHERE job=? AND id=?',(k,i)).fetchone()
+            if not row:
+                raise ValueError('找不到本批次的抽检记录')
+            return dict(report=json.loads(row[0]),draft=json.loads(row[1]))
+
+    def save_sample(self,k,v,token,request,draft,report=None):
+        if not isinstance(request,str) or not 1<=len(request)<=64 or not isinstance(draft,dict):
+            raise ValueError('缺少抽检草稿或保存编号')
+        rows=draft.get('rows')
+        if (not isinstance(rows,list) or not rows or any(
+                not isinstance(x,list) or len(x)!=4 or not all(isinstance(t,str) for t in x) or
+                x[1] not in ('target','session','source') or x[2] not in ('todo','ok','issue') or
+                len(x[3])>1500 or x[2]=='issue' and not x[3].strip() for x in rows)):
+            raise ValueError('抽检记录格式错误')
+        keys=[x[0] for x in rows]
+        if (len(set(keys))!=len(keys) or draft.get('selected') not in [*keys,None] or
+                draft.get('filter') not in ('all','hints','todo','ok','issue')):
+            raise ValueError('抽检题号或筛选项错误')
+        request=digest([request,token,draft,report])
+        with self.executing(k), self.connect() as db:
+            if not db.execute('SELECT 1 FROM jobs WHERE id=? AND version=?',(k,v)).fetchone():
+                raise ValueError('批次已换版，无法覆盖新版本')
+            head=self._sample_head(db,k,v)
+            if head and head[2]==request:  # retry after a lost acknowledgement
+                return dict(token=list(head[:2]))
+            if token!=(list(head[:2]) if head else None):
+                raise ValueError('其他窗口已更新抽检记录，请下载本页副本并重新载入')
+            if report is not None:
+                from review_state import flatten
+                doc=json.loads(db.execute('SELECT state FROM jobs WHERE id=?',(k,)).fetchone()[0])['doc']
+                if (not isinstance(report,dict) or report.get('job')!=k or report.get('version')!=v or
+                        not isinstance(report.get('settings'),dict) or not isinstance(report.get('distribution'),list) or
+                        not isinstance(report.get('inclusionCounts'),dict) or
+                        keys!=[r['key'] for r in report['rows']] or not set(keys)<=flatten(doc).keys()):
+                    raise ValueError('抽检报告与本批题号不匹配')
+                i=db.execute('INSERT INTO samples(job,revision,seq,request,report,draft,count) VALUES(?,?,1,?,?,?,?)',
+                             (k,v,request,dump(report),dump(draft),len(rows))).lastrowid
+                return dict(token=[i,1])
+            if not head:
+                raise ValueError('先抽取样本后再保存进度')
+            i,seq,_=head
+            old=json.loads(db.execute('SELECT draft FROM samples WHERE id=?',(i,)).fetchone()[0])
+            if [x[:2] for x in old['rows']]!=[x[:2] for x in rows]:
+                raise ValueError('抽检题号、顺序或来源已变化，请重新抽取')
+            db.execute('UPDATE samples SET seq=?,request=?,draft=? WHERE id=?',(seq+1,request,dump(draft),i))
+            return dict(token=[i,seq+1])
+
+    def check_sample(self,k,v,token,key):
+        # Caller holds executing(k) through the feedback transaction.
+        with self.connect() as db:
+            head=self._sample_head(db,k,v)
+            if not head or list(head[:2])!=token:
+                raise ValueError('其他窗口已更新抽检记录，已阻止提交旧反馈')
+            draft=json.loads(db.execute('SELECT draft FROM samples WHERE id=?',(head[0],)).fetchone()[0])
+            if not any(x[0]==key and x[2]=='issue' for x in draft['rows']):
+                raise ValueError('请先保存这道题的抽检问题')
+
     def list_jobs(self):
         with self.connect() as db:
             return [dict(id=k,version=v,status=s,title=name) for k,v,s,name in db.execute(
@@ -163,7 +246,9 @@ class Store:
             db.execute('INSERT INTO events VALUES(?,?,?,?,?,?,?)',(k,v+1,kind,now,dump(record),prev,h))
             db.execute('INSERT OR REPLACE INTO jobs VALUES(?,?,?)',(k,v+1,dump(body)))
             if result is not None:
-                db.execute("INSERT INTO perf VALUES(?,'outcome',?,?)",(k,time.time(),dump(result)))
+                # A rejected group can be re-authored without replacing the first complete review.
+                event='group_rejected' if state.get('failed_groups') else 'outcome'
+                db.execute("INSERT INTO perf VALUES(?,?,?,?)",(k,event,time.time(),dump(result)))
         state['version']=v+1
         return state
 
