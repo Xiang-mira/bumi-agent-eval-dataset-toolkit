@@ -237,7 +237,7 @@ def bind_groups(s, parts):
     s['early_blind'] = mapped
 
 
-def retain(s, edited, changed):
+def retain(s, edited, changed, *, ruling=None):
     """Discard live approvals on edit. Only keep candidates for the next cycle."""
     s.pop('qa_prior',None)
     proofs = s.pop('qa_proofs',{})
@@ -246,7 +246,10 @@ def retain(s, edited, changed):
             or runtime_changed(s['doc'],edited) or s.get('design_history')
             or any(not i.get('key') for i in s['issues'])):
         return
-    questioned = set(s.get('flags',{})) | set(s.get('decisions',{})) | set(s.get('isolated',[]))
+    # Unchanged past rulings already participated in their own independent check.
+    # Their exact text is also part of each open-review input.
+    challenges = set(s.get('decisions',{})) if ruling is None else {ruling}
+    questioned = set(s.get('flags',{})) | challenges | set(s.get('isolated',[]))
     if '' in questioned:
         return
     old,new = flatten(s['doc']),flatten(edited)
@@ -271,6 +274,8 @@ def retain(s, edited, changed):
             proof = proofs.get(role,{}).get(key)
             if sid not in blocked and proof and item and proof.get('output') == digest(item):
                 keep[role][key] = proof
+    if ruling and s['mode']=='revise' and s.get('design_origin'):
+        keep['design'] = s['design_origin']
     s['qa_prior'] = keep
 
 

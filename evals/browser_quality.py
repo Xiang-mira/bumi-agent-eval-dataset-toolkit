@@ -110,10 +110,26 @@ def test_browser(out):
             srv=server()
             page=opened(1400)
             page.get_by_text('等待运行',exact=True).wait_for()
+            from test_binding_recovery import Fault
+            from qa_contract import InvalidReference
+            before=st.get(k)['decisions']
+            try:
+                Engine(st,Fault('blind','foreign',2)).run(k)
+                raise AssertionError('accepted a foreign blind review')
+            except InvalidReference:
+                pass
+            assert before and st.get(k)['decisions']==before
+            srv.native=True
+            page.locator('[data-qa="refresh"]').click()
+            page.locator('.qaCall').filter(has_text='复检暂停。裁决已保存').wait_for()
+            page.get_by_text('继续复检',exact=True).wait_for()
+            assert '上次处理未完成' not in page.locator('#quality').inner_text()
+            srv.native=False
             state=Engine(Store(root,'demo'),p).run(k)
             assert state['status']=='passed'
             page.locator('[data-qa="refresh"]').click()
             page.get_by_text('已通过复检',exact=True).wait_for()
+            assert '复检暂停' not in page.locator('#quality').inner_text()
             assert not errors,errors
             print('OK: desktop, mobile, isolate, stale submission, resume after restart, review')
         finally:

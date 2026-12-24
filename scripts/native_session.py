@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -121,6 +122,32 @@ def guard_models(author, reviewer):
         raise Unavailable('请明确指定两个原生型号')
     if author.casefold() == reviewer.casefold():
         raise Unavailable('出题与质检必须使用两个不同的实际型号')
+
+
+def _design_options(request):
+    """Constrain only the author's per-turn design list, including resubmissions."""
+    rows = request.get('data')
+    # Larger custom groups keep the original protocol and contracts.order checks.
+    if request['role'] != 'author' or not isinstance(rows, list) or not 1 <= len(rows) <= 10:
+        return {}
+    from evidence import LABELS
+
+    def strict_object(properties):
+        return dict(type='object', properties=properties, required=list(properties), additionalProperties=False)
+
+    choices, seen = [], set()
+    for row in rows:
+        if not isinstance(row, dict) or not all(
+                isinstance(row.get(k), str) and re.fullmatch('[0-9a-f]{16}', row[k])
+                for k in ('ref', 'stamp')) or row['ref'] in seen:
+            return {}
+        seen.add(row['ref'])
+        # A pair is one alternative. Independent enums would permit cross-row stamps.
+        fields = {k: dict(type='string', enum=[row[k]]) for k in ('ref', 'stamp')}
+        fields.update({k: dict(type='string') for k in LABELS})
+        choices.append(strict_object(fields))
+    items = dict(type='array', minItems=len(rows), maxItems=len(rows), items=dict(anyOf=choices))
+    return dict(outputSchema=strict_object(dict(items=items)))
 
 
 def verify(receipt, request, model):
@@ -256,7 +283,7 @@ class Native:
                                                     for f in r.get('instructionSources', [])]
                     send(4,'turn/start',threadId=receipt['thread'], environments=[],
                          input=[{'type':'text','text':json.dumps(request,ensure_ascii=False,separators=(',',':'))}],
-                         effort='low')
+                         effort='low', **_design_options(request))
                     _emit('request_sent')
                 elif i == 4:
                     receipt['turn'] = r['turn']['id']

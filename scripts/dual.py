@@ -185,7 +185,7 @@ class Engine:
             group=[group,revision]
         return digest([s['id'],s['cycle'],group,s['frozen'],request])
 
-    def invoke(self,s,role,prompt,data,validate,*,trace=None):
+    def invoke(self,s,role,prompt,data,validate,*,trace=None,retryable=False):
         author=s['frozen']['author']
         reviewer=s['frozen']['reviewer']
         if (s['frozen'].get('provider','native')=='custom') != bool(getattr(self.provider,'external',False)):
@@ -198,7 +198,7 @@ class Engine:
         if not cache and key in s.get('receipt_hashes',{}):
             raise Unavailable('已保存的请求缺少原始回执，暂停以免重复调用')
         self.configure(s)
-        recoverable=(qa.InvalidReference,) if role=='review' and not prompt.endswith(qa.REFERENCE_RETRY) and cache is None else ()
+        recoverable=(qa.InvalidReference,) if retryable and cache is None else ()
         with self.window.request(s,role,key,request,cache is not None,recoverable=recoverable) as times:
             result,receipt=cache or self.provider.call(role,prompt,data)
             times['received']=time.monotonic()
@@ -216,7 +216,7 @@ class Engine:
                 parsed=validate(result)
             except qa.InvalidReference as exc:
                 if cache:
-                    raise Unavailable('缓存开卷引用与题稿不一致，需核实回执') from exc
+                    raise Unavailable('缓存引用与题稿不一致，需核实回执') from exc
                 raise
             except group_pipeline.InvalidBlind as exc:
                 if cache:
@@ -236,7 +236,30 @@ class Engine:
             trace.update(call=key,receipt=digest(receipt))
         return parsed
 
-    def items(self,s,role,prompt,data,parse,*,keys=None):
+    def bound_request(self,s,role,prompt,wire,validate,*,trace=None,replay=False):
+        """Retry only fresh, verified responses with invalid row bindings."""
+        hint=qa.REFERENCE_RETRY if role=='review' else contracts.BIND_RETRY
+        if role=='blind':
+            hint+=qa.blind_retry(wire)
+        corrected=prompt+hint
+        def key(instructions):
+            return self.request_key(s,dict(role=role,instructions=instructions,data=wire))
+        ledger=s.get('receipt_hashes',{})
+        # A crash can leave the accepted retry one checkpoint ahead of the job.
+        retry_key=key(corrected)
+        if retry_key in ledger or self.store.recall(s['id'],retry_key) is not None:
+            prompt=corrected
+        if replay and key(prompt) not in ledger:
+            raise Unavailable('原始设计回执未绑定到当前批次，暂停复检')
+        retryable=not replay and prompt!=corrected
+        try:
+            return self.invoke(s,role,prompt,wire,validate,trace=trace,retryable=retryable)
+        except qa.InvalidReference:
+            if not retryable:
+                raise
+            return self.invoke(s,role,corrected,wire,validate,trace=trace)
+
+    def items(self,s,role,prompt,data,parse,*,keys=None,replay=False):
         scope=[s['id'],s['cycle'],digest(data)]
         # Equal text in different sessions must never share a request or a seal.
         # The blind view receives only opaque bindings, never actual row IDs.
@@ -269,20 +292,11 @@ class Engine:
         if role=='review' and s['frozen'].get('compact_input'):
             wire,hint=review_reuse.pack(rows)
         instructions=prompt+hint+contracts.BIND
-        if role=='review':
-            corrected=instructions+qa.REFERENCE_RETRY
-            key=self.request_key(s,dict(role=role,instructions=corrected,data=wire))
-            if key in s.get('receipt_hashes',{}) or self.store.recall(s['id'],key) is not None:
-                # Resume the validated correction, never reissue its failed first request.
-                instructions=corrected
-        try:
+        # Opening blind groups already have their own bounded resubmission policy.
+        if role=='blind' and '_pipeline_group' in s:
             answers=self.invoke(s,role,instructions,wire,validate,trace=trace)
-        except qa.InvalidReference:
-            if role!='review' or instructions.endswith(qa.REFERENCE_RETRY):
-                raise
-            # A verified but invalid response never enters the ledger. Retry
-            # just this group once, with identical sealed inputs and bindings.
-            answers=self.invoke(s,role,instructions+qa.REFERENCE_RETRY,wire,validate,trace=trace)
+        else:
+            answers=self.bound_request(s,role,instructions,wire,validate,trace=trace,replay=replay)
         if trace is not None:
             with self.receipt_lock:
                 review_reuse.record(s,role,keys,data,answers,trace)
@@ -569,11 +583,22 @@ class Engine:
             if s['briefs']!=dict(zip(keys,original,strict=True)) or any(b['request']!=s['request'] for b in original):
                 raise ValueError('原始要求或分组映射在生成后改变')
         elif s['mode']!='audit' and s['purpose']!='holdout':
+            # Human rulings change the reviewer's evidence, not A's design input.
+            # Replay the original signed requests, including any accepted retry.
+            origin=s.get('qa_prior',{}).get('design')
+            design_input=digest([s['request'],limit,list(details.items())])
+            replay=bool(origin and origin['input']==design_input)
+            source=dict(s,cycle=origin['cycle']) if replay else s
+            if replay and not 0<=source['cycle']<s['cycle']:
+                raise Unavailable('设计回执来源轮次不符')
             for group in chunks(keys,limit):
                 data=[dict(key=k,request=s['request'],**details[k]) for k in group]
-                ordered=self.items(s,'author',evidence.DESIGN,data,
-                        lambda obj,n:evidence.validate_items(obj,n,evidence.LABELS))
+                ordered=self.items(source,'author',evidence.DESIGN,data,
+                        lambda obj,n:evidence.validate_items(obj,n,evidence.LABELS),replay=replay)
                 plans.update(zip(group,ordered,strict=True))
+            if replay and plans!=s['plans']:
+                raise Unavailable('原始设计与已核验回执不一致')
+            s['design_origin']=dict(cycle=source['cycle'],input=design_input)
         s['plans']=plans
         if s.get('visible') and not set(s['visible'])<=set(keys):
             raise ValueError('存在无法对应当前题号的可见事实')
@@ -882,7 +907,7 @@ class Engine:
                          '保留其他有效修订。不能通过删去用户限制、改变题意或增加工具权限通过校验。')
             # Never mutate a signed result. Retry only ambiguous tool edits once,
             # binding the correction to the original row and the failed proposal.
-            edits=deepcopy(self.invoke(s,'repair',prompt,data,validate))
+            edits=deepcopy(self.bound_request(s,'repair',prompt,data,validate))
             errors={}
             for edit in edits:
                 reason=repair_policy.tool_edit(idx[edit['key']],edit)
@@ -1222,6 +1247,8 @@ def _adjudicate(store,k,version,key,action,reason):
     if not targets:
         raise ValueError('题号或争议已变化')
     issue_ids=sorted(i['id'] for i in targets)
+    if action in ('author','supply'):
+        review_reuse.retain(s,s['doc'],{key},ruling=key)
     review_queue.hold_unresolved(s,[key] if action in ('supply','author') else [],ruled=issue_ids)
     review_queue.clear(s)
     if action in ('author','supply'):

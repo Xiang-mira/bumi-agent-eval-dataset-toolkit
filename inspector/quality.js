@@ -891,6 +891,15 @@ function qaMetrics(m){
   }).join('')}</div>`;
 }
 
+function qaPauseMessage(j){
+  if(j.status!=='paused')return '上次处理未完成，已保留当前版本。';
+  const recheck=j.cycle>0?'复检':'质检';
+  const saved=Object.keys(j.decisions||{}).length?'裁决已保存。':'已保留当前版本。';
+  if(/回执标识|模型回执有遗漏/.test(j.error))return '模型返回的题目编号或内容摘要未对上，'+recheck+'暂停。'+saved;
+  if(/后续适用条件|要求时点/.test(j.error))return '模型未区分本轮要求和后续条件，'+recheck+'暂停。'+saved;
+  return recheck+'暂停。'+saved;
+}
+
 function qaHeader(m){
   const {r,j,counts,available,writable,repairable}=m;
   const initial=j.initial_report, exporting=batchView==='export', reviewing=batchView==='issues';
@@ -912,7 +921,7 @@ function qaHeader(m){
       if(j.platformReady&&j.exportable)tools.push(qaBtn('download','导出平台包','line','formal','box',r.running));
     }
   }
-  if(canRun&&native)tools.push(qaBtn('resume','继续运行','primary','','refresh'));
+  if(canRun&&native)tools.push(qaBtn('resume',j.status==='paused'&&j.cycle>0?'继续复检':'继续运行','primary','','refresh'));
   if(j.retryable_groups&&native&&!r.running&&!r.viewOnly)
     tools.push(qaBtn('retry-failed','重新出题（仅失败组）','primary','','refresh'));
   const meta=[groupTitle(j),j.auto_apply?'自动修正 · 最多 2 轮':'',r.viewOnly?'只读窗口':'','版本 '+j.version,j.summary?.sessions?j.summary.sessions+' 个会话':'',
@@ -940,7 +949,7 @@ function qaHeader(m){
     ${j.protocolCurrent===false?`<div class="bxReadOnly">${icon('history')} 此批次由旧版程序创建。当前窗口可查看和下载，修改与复检请使用原版本。</div>`:''}
     ${canRun&&!native?hint(j.provider==='custom'?'请在原外接模型工作包中继续处理。':'此窗口不能运行模型。请从原项目恢复任务。'):''}
     ${j.error&&!rejected&&batchView==='history'?`<details class="qaCall"><summary>最近一次运行提示</summary><p>${e(j.error)}</p></details>`:''}
-    ${j.error&&!rejected&&reviewing&&!counts.manual&&!r.running?`<div class="qaCall">上次处理未完成，已保留当前版本。 ${qaBtn('view','查看原因','link','history')}</div>`:''}
+    ${j.error&&!rejected&&reviewing&&(!counts.manual||j.status==='paused')&&!r.running?`<div class="qaCall">${e(qaPauseMessage(j))} ${qaBtn('view','查看原因','link','history')}</div>`:''}
     ${m.grouped.has('')&&reviewing?`<div class="qaCall">整批存在待处理问题。${qaBtn('related','查看批次问题','link')}</div>`:''}
   </section>`;
 }

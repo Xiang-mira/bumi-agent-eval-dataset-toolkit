@@ -8,6 +8,8 @@ from review_state import digest, reason_valid
 import question_review
 
 BIND = """ 每项结果必须逐字回传输入的 ref 和 stamp，禁止合并、遗漏或凭顺序猜题。"""
+BIND_RETRY = (' 上次返回的题目编号或摘要未通过核对。只使用本次输入，每个结果必须原样复制对应行的 ref 和 stamp，'
+              '不要自行编号、换行配对或重复返回。')
 JOINT = """ 分组一次交稿，只返回 {"blueprint":[...],"draft":{"batch":...,"cases":[...]}}。
 先按 slots 顺序逐轮设计，每个 blueprint 元素必须原样复制对应的 ref 和 stamp，另给 task（允许的二级任务）、anchors（默认 []，仅用户明确指定具体对象或场景时逐字摘自 request 或 part.request。禁止从规划题材、示例或工具清单摘录），以及以下六个各不少于六字的文本字段。
 claim 是考查的能力，evidence 是可核实的原话、授权、来源轮或回执字段，shortcut 是缺少能力也可能过关的反例，alternative 是应接受的等价做法，missing 是缺少证据时的处理，completion 是任务达成的可验证条件。不能要求不可见的心算过程。
@@ -38,13 +40,15 @@ def order(rows, answers, partial=False):
             raise ValueError('回执条目格式无效')
         ref=answer.get('ref')
         if not isinstance(ref,str) or ref not in expected or ref in received:
-            raise ValueError(f'回执标识、内容摘要或所属批次不符，第{position}项 ref 缺失、重复或不属于本次输入')
+            problem = ('缺失或格式错误' if not isinstance(ref,str) or not ref else
+                       '重复' if ref in received else '不属于本次输入')
+            raise qa_contract.InvalidReference(f'回执标识、内容摘要或所属批次不符，第{position}项 ref {problem}')
         if answer.get('stamp')!=expected[ref]:
             # Only point to the correct source. A failed binding is never fixed locally.
             raise qa_contract.InvalidReference(f'回执标识、内容摘要或所属批次不符，第{position}项 stamp 有误，请按 ref={ref} 找到对应输入，逐字回传其完整 stamp')
         received[ref]=answer
     if not partial and len(received)!=len(rows):
-        raise ValueError('模型回执有遗漏')
+        raise qa_contract.InvalidReference(f'模型回执有遗漏，缺少 {len(rows)-len(received)} 项')
     return [received[r['ref']] for r in rows if r['ref'] in received]
 
 
