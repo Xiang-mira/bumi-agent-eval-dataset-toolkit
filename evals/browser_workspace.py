@@ -84,6 +84,8 @@ def test_views(out,channel):
                 assert page.locator('#qaDetail h2').inner_text()==initial_text
                 page.locator('#qaQuery').fill('借书证')
                 selected = page.locator('#qaDetail .qaOver').inner_text()
+                if page.locator('#batchTools').is_visible():
+                    page.locator('#batchTools summary').click()
                 page.locator('#guideLink').click()
                 assert not page.locator('#app').is_visible()
                 assert page.locator('#guidePrev').is_disabled()
@@ -96,6 +98,8 @@ def test_views(out,channel):
                     page.locator('#guideNext').click()
                 assert page.locator('#qaQuery').input_value()=='借书证'
                 assert page.locator('#qaDetail .qaOver').inner_text()==selected
+                if page.locator('#batchTools').is_visible():
+                    page.locator('#batchTools summary').click()
                 page.locator('#guideLink').click()
                 page.locator('#guideMenu button').nth(4).click()
                 page.keyboard.press('ArrowLeft')
@@ -105,6 +109,7 @@ def test_views(out,channel):
                 page.keyboard.press('Escape')
                 assert page.locator('#app').is_visible()
                 page.locator('#qaQuery').fill('')
+                page.locator('#batchTools summary').click()
                 switch=page.locator('#toolbar [data-a="nav:issues"]')
                 assert switch.bounding_box()['x']>page.viewport_size['width']*.75
                 go('library')
@@ -123,7 +128,13 @@ def test_views(out,channel):
                 page.locator('[data-by="scene"][data-id="行动与办事"]').click()
                 assert page.locator('#bookTable tbody tr').count()==3
                 page.locator('#bookTable button').first.click()
-                assert 'Session-004/T01' in page.locator('#qaDetail').inner_text()
+                assert page.locator('#bookRead strong').first.get_attribute('title')=='Session-004/T01'
+                check('reading')
+                page.locator('#bookRead').get_by_role('button',name='下一题').click()
+                assert page.locator('#bookRead strong').first.get_attribute('title')!='Session-004/T01'
+                page.locator('#bookRead').get_by_role('button',name='上一题').click()
+                page.locator('#bookRead').get_by_role('button',name='进入核验').click()
+                assert page.evaluate('qualityKey')=='Session-004/T01'
                 go('analysis')
                 button('analysis-mode','tools').click()
                 assert 'get_robot_status' in page.locator('.bxDash').inner_text()
@@ -136,6 +147,8 @@ def test_views(out,channel):
                 check('feel')
                 for width in (1060,800,765,390,340):
                     page.set_viewport_size({'width':width,'height':880})
+                    if page.locator('#batchTools').is_visible():
+                        page.locator('#batchTools summary').click()
                     page.locator('#guideLink').click()
                     if width<=800:
                         page.locator('#guideSelect').select_option(value='6')
@@ -162,7 +175,8 @@ def test_views(out,channel):
                 assert not page.locator('#modal [data-qa="edit"]').count()
                 page.keyboard.press('Escape')
                 go('export')
-                assert all(button('download',k).is_disabled() for k in ('initial','work','formal'))
+                assert not button('download','initial').count()
+                assert all(button('download',k).is_disabled() for k in ('work','formal'))
                 select(split)
                 go('library')
                 assert page.locator('#savedGroup option').count()==2
@@ -182,17 +196,21 @@ def test_views(out,channel):
                 assert button('download','work').is_disabled() and button('download','formal').is_disabled()
                 check('export')
                 with page.expect_download() as event:
+                    page.locator('#quality').get_by_text('其他导出选项',exact=True).click()
                     button('download','initial').click()
                 archive=Path(tmp)/'initial.zip'
                 event.value.save_as(archive)
                 with ZipFile(archive) as z:
                     assert z.testzip() is None and 'report.md' in z.namelist()
                 go('history')
-                button('history-mode','timeline').click()
+                page.locator('#quality .bxSwitch [data-qa=history-mode][data-id=timeline]').click()
                 assert page.locator('#qaPerformance').is_visible()
-                button('history-mode','rules').click()
+                page.locator('#quality .bxSwitch [data-qa=history-mode][data-id=rules]').click()
                 assert '本项目经验' in page.locator('#quality').inner_text()
+                page.locator('#batchTools summary').click()
                 switch.click()
+                if page.locator('#batchTools').is_visible():
+                    page.locator('#batchTools summary').click()
                 page.locator('#guideLink').click()
                 page.locator('#guideMenu button').last.click()
                 assert page.locator('#local').is_visible()
@@ -217,10 +235,14 @@ def test_views(out,channel):
                 page.wait_for_function('v=>qualityState.current.version===v',arg=state['version'])
                 go('history')
                 button('history-mode','changes').click()
-                assert page.locator('.bxEdit .qaDelta').count()>0
+                assert page.locator('.bxTurnLog').count()>0
+                assert not page.locator('.bxEdit .qaDelta:visible').count()
+                page.locator('.bxTurnLog').filter(has=page.locator('.qaDelta')).first.locator('summary').first.click()
+                assert page.locator('.bxEdit .qaDelta:visible').count()>0
                 go('export')
                 assert button('download','work').is_enabled()
                 with page.expect_download() as receipt:
+                    page.locator('#quality').get_by_text('其他导出选项',exact=True).click()
                     button('download','initial').click()
                 assert receipt.value.path().read_bytes()==archive.read_bytes()
                 check()

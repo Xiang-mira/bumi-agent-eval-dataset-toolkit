@@ -45,7 +45,37 @@ def main(channel, screenshot=None):
             wait('typeof S !== "undefined" && !!S && !waiting')
             click('nav:insights')
             switch('features')
-            assert 'get_robot_status' in page.locator('#inspectionBody').inner_text()
+            body = page.locator('#inspectionBody')
+            assert '缺少正向考点' not in body.inner_text()
+            body.locator('[data-feature-scope]').click()
+            page.locator('#inspectionQuery').fill('get_robot_status')
+            assert 'get_robot_status' in body.locator('table tr').nth(1).text_content()
+            body.locator('table summary').first.click()
+            assert 'get_robot_status' in body.inner_text()
+            body.locator('[data-feature-scope]').click()
+            assert page.locator('#inspectionQuery').input_value() == ''
+            # Project batch-only fields into this isolated tab without saving or starting a job.
+            switch('metrics')
+            assert not body.locator('[data-qa="count"]').count()
+            page.evaluate('''() => {
+              const key='Session-001/T01';
+              const j={id:'isolated',version:1,rows:{[key]:{}},exportable:false,
+                insights:{metrics:{'阻断问题':0},coverage:{planned:1,designed:0,
+                  gaps:['adjust_volume 缺少正向考点'],features:[
+                    {id:'adjust_volume',name:'调整音量',required:true,status:'缺少正向考点',positive:0},
+                    {id:'get_robot_status',name:'查询设备状态',required:false,status:'缺少正向考点',positive:0}]}},
+                issues:[{key,code:'REQ-01',decision:'human'}]};
+              inspection.render({j,r:{running:false}});
+            }''')
+            state = body.locator('.insStatus')
+            assert '待处理 1 项 · 涉及 1 轮' in state.inner_text() and '静态阻断 0 项' in state.inner_text()
+            assert '暂不可正式导出' in state.inner_text()
+            assert state.locator('[data-qa="count"][data-id="issues"]').is_visible()
+            switch('features')
+            assert '调整音量 缺少正向考点' in body.inner_text() and '查询设备状态' not in body.inner_text()
+            body.locator('[data-feature-scope]').click()
+            assert '未纳入本批' in body.inner_text()
+            page.evaluate('() => inspection.render()')
             click('load')
             page.locator('#files').set_input_files(ROOT / 'assets' / 'preload-example.json')
             click('upload')
@@ -85,6 +115,8 @@ def main(channel, screenshot=None):
             assert page.locator('#picks .pick').count() == 1
             assert page.locator('[data-k="speaker"]').input_value() == 'B'
             click('nav:sample')
+            if page.locator('#spAdvanced:not([open])').count():
+                page.locator('#spAdvanced > summary').click()
             page.locator('[data-filter="speaker"]').select_option(label='A')
             page.locator('[data-setting="scope"]').select_option('sessions')
             page.locator('#spSize').fill('1')

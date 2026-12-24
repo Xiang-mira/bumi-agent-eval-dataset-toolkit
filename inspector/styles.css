@@ -2184,3 +2184,154 @@ body.guiding #guideReturn{display:inline-flex}
   #inspection .insTabs{gap:2px}
   #inspection .insTabs button{padding:0 7px}
 }
+
+.qaGrid:has(.qaJudge) .qaRowMeta{display:none}
+#quality:has(.qaJudge) .qaMetric{min-height:48px;height:auto;padding-block:10px}
+#quality:has(.qaJudge) .qaMetric strong{font-size:20px}
+#quality:has(.qaJudge) .bxMeta{display:none}
+#qaDetail:has(.qaJudge){padding:22px 26px;min-width:0}
+#qaDetail .qaJudge{color:#142f29;font-size:15px;line-height:1.65;overflow-wrap:anywhere;min-width:0}
+#qaDetail .judgeHead{font-size:13px;color:#49655d;min-height:20px}
+#qaDetail .qaJudge h2{font-size:19px;font-weight:650;line-height:1.6;margin:8px 0;white-space:pre-wrap}
+#qaDetail .qaJudge p{margin:6px 0 0;font-size:15px;line-height:1.65;white-space:pre-wrap;color:#263f39}
+#qaDetail .qaJudge p>span{font-size:14px;margin-right:14px;color:#536b64;white-space:nowrap}
+#qaDetail .qaJudge details{margin:0;padding:0;border:0;background:none;min-width:0;max-width:100%}
+#qaDetail .qaJudge summary{font-size:13px;color:#11634e;line-height:1.65;font-weight:500;cursor:pointer;padding:0}
+#qaDetail .qaJudge details[open] summary{margin-bottom:8px}
+#qaDetail .qaJudge details[open]{flex-basis:100%}
+#qaDetail .qaJudge details p,#qaDetail .qaJudge td{font-size:14px;line-height:1.7}
+#qaDetail .judgeRefs{display:flex;gap:10px 26px;margin-top:12px;flex-wrap:wrap;align-items:flex-start}
+#qaDetail .judgeRefs th{background:#164c3e;color:#fff}
+#qaDetail .judgeRefs td{white-space:normal;overflow-wrap:anywhere;vertical-align:top}
+#qaDetail .judgeRefs tr:nth-child(even){background:#f2f8f5}
+#qaDetail .judgeIssue,#qaDetail .judgeForm{border-top:1px solid #dce7e1;padding-top:17px;margin-top:17px}
+#qaDetail .judgeCaption,#qaDetail .judgeForm label{font-size:14px;color:#0a604c;font-weight:600}
+#qaDetail .judgeIssue h3{margin:5px 0;font-size:17px;font-weight:600;line-height:1.6;white-space:pre-wrap}
+#qaDetail .judgeIssue details{margin-top:9px}
+#qaDetail .judgeForm{display:grid;grid-template-columns:1fr auto;gap:10px 18px;align-items:center}
+#qaDetail .judgeForm label,#qaDetail .judgeForm textarea{grid-column:1/-1}
+#qaDetail .judgeForm textarea{width:100%;font-size:15px;min-height:64px;line-height:1.5;padding:10px 12px;margin:0;resize:vertical}
+#qaDetail .judgeButtons{display:flex;gap:10px;flex-wrap:wrap;justify-content:flex-start}
+#qaDetail .judgeButtons button{font-size:14px;color:#075c49;border:1px solid #80b5a8;min-height:37px;padding:8px 16px}
+#qaDetail .judgeButtons button:hover,#qaDetail .judgeButtons button:focus-visible{background:#075c49;color:#fff}
+#qaDetail .judgeOther[open]{grid-column:1/-1}
+#qaDetail .judgeOther .actions{gap:8px;justify-content:flex-start;flex-wrap:wrap}
+@media(max-width:800px){
+ #qaDetail:has(.qaJudge){padding:16px}
+ #qaDetail .judgeForm{grid-template-columns:minmax(0,1fr)}
+ #qaDetail .judgeButtons button{font-size:13px;padding:6px 9px}
+ #qaDetail .qaJudge h2{font-size:17px}
+ #qaDetail .judgeIssue h3{font-size:16px}
+}
+
+#qaDetail .qaJudge .judgeNotes{margin-top:14px}
+#qaDetail .qaJudge .judgeIssue.actions{justify-content:flex-start}
+#qaDetail .qaJudge details pre{white-space:pre-wrap;overflow-wrap:anywhere}
+#qaDetail .judgeRefs table{width:100%;table-layout:fixed}
+#qaDetail .judgeRefs th:first-child{width:18%}
+
+#spotPage .spSetup{display:block;max-width:960px;margin-inline:auto}
+#spotPage .spQuick{grid-template-columns:repeat(3,minmax(0,1fr))}
+#spotPage #spAdvanced{margin:16px 0 0}
+#spotPage #spActive:empty,#spotPage #spMessage:empty{display:none}
+#spotPage .spPlanDetails{margin-top:18px}
+#spotPage #spBuckets{margin-top:12px}
+#spotPage .spActions{justify-content:flex-start;gap:8px}
+#spotPage .spRefs{display:flex;gap:8px 22px;flex-wrap:wrap;margin-top:12px}
+#spotPage .spRefs details{margin:0;padding:0;border:0;min-width:0;max-width:100%}
+#spotPage .spRefs details[open]{flex:1 0 100%}
+#spotPage .spRefs summary{font-size:13px;font-weight:500;color:var(--g)}
+#spotPage .spRefs table{width:100%;table-layout:fixed}
+#spotPage .spRefs th:first-child{width:20%}
+#spotPage .spRefs :is(td,th){white-space:normal;overflow-wrap:anywhere}
+#spotPage .spRefs th{background:#164c3e;color:white}
+#spotPage .spRefs tr:nth-child(even){background:#f2f8f5}
+#spotPage .qaDialogue .qaReply{background:none;padding:0;margin-top:8px}
+#spotPage .qaDialogue .qaReply b{color:var(--sub);font-weight:500}
+#spotPage .spResult{padding-block:14px}
+#spotPage .spResult .spSummary{margin:8px 0}
+#spotPage .spResult .spHint{margin:6px 0 0}
+@media(max-width:700px){
+ #spotPage .spQuick{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+ #spotPage .spQuick label:last-child{grid-column:1/-1}
+ #spotPage .spActions button{font-size:13px;padding:6px 9px}
+ #spotPage .qaSidebar .qaKeys{max-height:160px}
+}
+
+
+/* Batch review. Keep operational details out of the reading column. */
+.qaDraft:not([hidden]){grid-column:1/-1;display:flex;align-items:center;gap:12px;color:var(--sub);font-size:14px}
+.qaDraft.error small{color:#9b3805}
+.qaDraft button{height:auto}
+.qaJudge .judgeForm>.qaDraft{margin-top:-4px}
+.bxSubnav{align-self:flex-start;justify-self:start;max-width:100%}
+.bxPlan{display:flex;flex-wrap:wrap;align-items:center;gap:18px 32px}
+.bxPlan>div{flex:1;min-width:125px}
+.bxPlan span,.bxTurnLog small{font-size:13px;color:var(--sub)}
+.bxPlan b{display:block;margin-top:6px;color:#124433;font-size:16px}
+.bxTurnLog summary{display:flex;align-items:center;gap:18px;min-width:0;color:#153c30}
+.bxTurnLog summary::before{content:"›";font-size:19px;line-height:1;width:9px}
+.bxTurnLog[open]>summary::before{transform:rotate(90deg)}
+.bxTurnLog summary>span:nth-child(2){flex:1;min-width:0;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bxTurnLog .bxEdit{border-top:1px solid var(--line);margin-top:10px;padding:12px 0 4px}
+.bxTurnLog .bxEdit p{margin:8px 0;line-height:1.7}
+.bxExtra summary{cursor:pointer;color:#13523f;font-weight:600}
+.bxExtra[open] summary{margin-bottom:18px}
+.bxExtra .bxGates+.bxPrimary{margin-top:18px}
+.bxPrimary{grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr))}
+.bxPrimary .bxPack{gap:12px}
+.bxPrimary .bxPack p{margin-bottom:0}
+.bxPrimary .bxPack>button{margin-top:auto;align-self:flex-start}
+.bxDelivery .bxTitle p{font-size:14px}
+.bookLayout,.bookLayout>*{min-width:0}
+#bookTable .bxRows{min-width:0;width:100%;table-layout:fixed}
+#bookTable .bxRows th{background:#134b3b;color:white}
+#bookTable .bxRows tr{cursor:pointer}
+#bookTable .bxRows td{padding-block:11px;vertical-align:middle}
+#bookTable .bxRows td small{margin:2px 0 0}
+#bookTable .bxRows tr:hover td,#bookTable .bxRows tr:has([aria-pressed=true]) td{background:#e5f5ee}
+.bookText{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:normal;line-height:1.6}
+.bookLayout:has(#bookRead:not([hidden])){display:grid;grid-template-columns:minmax(0,1.55fr) minmax(360px,1fr);gap:20px;align-items:start}
+#bookRead{position:sticky;top:76px;max-height:calc(100vh - 100px);overflow:auto;background:#f7fbf8;border:1px solid #d8e6df;border-radius:12px;padding:20px;line-height:1.7;overflow-wrap:anywhere;scroll-margin:75px 0 16px}
+#bookRead h3{font-size:17px;line-height:1.65;margin:14px 0;white-space:pre-wrap}
+#bookRead p{margin:4px 0 12px;white-space:pre-wrap}
+#bookRead .bookReply{color:#274c3d}
+#bookRead .bookControls{flex-wrap:wrap;gap:8px;margin-top:18px}
+#bookRead table{table-layout:fixed;width:100%;min-width:0}
+#bookRead th:first-child{width:21%}
+#bookRead td,#bookRead th{padding:8px;font-size:13px;white-space:normal}
+#bookRead th{background:#174f40;color:white}
+@media(max-width:1180px){
+ .bookLayout:has(#bookRead:not([hidden])){grid-template-columns:minmax(0,1.3fr) minmax(350px,1fr)}
+ .bookLayout:has(#bookRead:not([hidden])) .bxRows :is(td,th):nth-child(2),
+ .bookLayout:has(#bookRead:not([hidden])) .bxRows :is(td,th):nth-child(3){display:none}
+}
+@media(max-width:900px){
+ .bookLayout:has(#bookRead:not([hidden])){grid-template-columns:minmax(0,1fr)}
+ #bookRead{grid-row:1;position:static;max-height:none;padding:15px}
+ #bookTable .bxRows :is(td,th):nth-child(2),#bookTable .bxRows :is(td,th):nth-child(3){display:none}
+ .bxTurnLog summary{gap:8px;flex-wrap:wrap}
+ .bxTurnLog summary>span:nth-child(2){flex-basis:100%;order:5}
+ .bxDelivery{align-items:flex-start;flex-direction:column;gap:14px}
+}
+@media(max-width:610px){
+ #bookTable .bxRows,#bookTable .bxRows tbody,#bookTable .bxRows tr{display:block}
+ #bookTable .bxRows thead{display:none}
+ #bookTable .bxRows tr{position:relative;border-bottom:1px solid var(--line);padding-bottom:8px}
+ #bookTable .bxRows td{border:none;display:block;padding:6px 4px!important}
+ #bookTable .bxRows td:last-child{position:absolute;right:0;top:0}
+ .quality .bxPlan{gap:14px}
+ .bxExtra .bxPacks .qaBlock{padding:12px}
+}
+
+#batchTools{margin-left:auto;position:relative}
+#batchTools[hidden],body.guiding #batchTools{display:none}
+#batchTools summary{cursor:pointer;border:1px solid var(--line);border-radius:8px;color:#174d3c;padding:7px 13px;font-size:14px;white-space:nowrap;list-style:none}
+#batchTools summary::after{content:"⌄";margin-left:10px}
+#batchToolsPanel{position:absolute;right:0;top:calc(100% + 6px);z-index:20;width:172px;padding:6px;border:1px solid var(--line);box-shadow:0 8px 24px #11382815;background:#fff;border-radius:10px}
+#batchToolsPanel :is(button,#toolbar){width:100%;margin:0}
+#batchToolsPanel button{font-size:14px;min-height:38px;color:#204236;justify-content:flex-start;background:none;padding:8px 12px;border:none;border-radius:6px}
+#batchToolsPanel button:hover{background:#edf6f2}
+#batchToolsPanel button svg{display:none}
+#batchToolsPanel #toolbar{border-top:1px solid var(--line);padding-top:4px;margin-top:4px}
+@media(max-width:620px){#batchTools summary{font-size:12px;padding:6px 10px}}

@@ -238,9 +238,28 @@ function cleanExit() {
   return true
 }
 
+// Keep the same tutorial and file controls when moving between workspaces.
+document.addEventListener('click',event=>{
+  const menu=$('#batchTools');
+  if(menu?.open&&!event.target.closest('#batchTools summary'))menu.open=false;
+});
+document.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&$('#batchTools')?.open){
+    $('#batchTools').open=false;
+    $('#batchTools summary').focus();
+  }
+});
 function nav() {
   const batch=active==='quality';
   document.body.classList.toggle('batch-mode',batch);
+  const tools=$('#batchTools');
+  tools.hidden=!batch;
+  tools.open=false;
+  if(batch)$('#batchToolsPanel').append($('#guideLink'),$('#toolbar'));
+  else {
+    $('#guideReturn').before($('#guideLink'));
+    $('#guideReturn').after($('#toolbar'));
+  }
   $('.brand span').textContent=batch?'批次质检':'本地文件工具';
   $('#nav').innerHTML=batch?batchNav():Object.entries(allTabs).filter(([a])=>a!=='quality')
     .map(([a, [t, i]]) => btn('nav:' + a, t, i, active === a ? 'active' : '')).join('');
@@ -1344,7 +1363,9 @@ function installGuide() {
     $('#app').hidden=false;
     document.body.classList.remove('guiding');
     document.title=originalTitle;
-    (priorFocus?.isConnected&&priorFocus!==document.body?priorFocus:link).focus({preventScroll:true});
+    const target=active==='quality'?$('#batchTools summary'):
+      priorFocus?.isConnected&&priorFocus!==document.body?priorFocus:link;
+    target.focus({preventScroll:true});
     window.scrollTo(0,savedY);
   }
   function route(){
@@ -1592,18 +1613,21 @@ const sampling=(()=>{
     report.summary=stats;
     download(fileFor(report));
   }
-  async function canSwitch(){
-    return !unsaved()||await flush(memory.batch)||confirm('有未保存的抽检记录。请先下载本页副本，确认放弃并切换批次吗？');
-  }
+  function pending(w){return !!(w&&(w.changed||w.pending||w.problem))}
   function unsaved(){
-    const w=memory.batch;
-    return !!(w&&(w.changed||w.pending||w.problem));
+    return pending(memory.batch)||[...previous.values()].some(file=>file.unsaved);
+  }
+  async function canSwitch(){
+    if(pending(memory.batch))await flush(memory.batch);
+    return !unsaved()||confirm('有未保存的抽检记录。请先下载本页副本，确认放弃并切换批次吗？');
   }
   function changeBatch(job,switched){
     const w=memory.batch;
     if(switched||!job)previous.clear();
-    else if(w?.sample&&w.job===job.id&&w.version!==job.version)
-      previous.set(String(w.version),snapshot(w));
+    else if(w?.sample&&w.job===job.id&&w.version!==job.version){
+      clearTimeout(w.timer);
+      previous.set(String(w.version),{...snapshot(w),unsaved:pending(w)});
+    }
     delete memory.batch;
   }
   function priorities(rows,axis){
@@ -1633,28 +1657,34 @@ const sampling=(()=>{
     const c=w.config;
     const select=(key,title,values)=>`<label>${title}<select data-setting="${key}">${choices(values,c[key])}</select></label>`;
     const filter=(key,title)=>`<label>${title}<select data-filter="${key}">${opt('',c.filters[key],'全部')}${opts(slots(w.rows,key),c.filters[key])}</select></label>`;
+    const scope=select('scope',w.batch?'补齐上下文':'抽检范围',{turns:'所选轮次',sessions:'完整会话及来源'});
+    const ways={...modes,balanced:'按'+axes[c.axis]+'均匀抽取',proportional:'按'+axes[c.axis]+'原比例抽取'};
+    const custom=c.mode==='custom';
     return `<div class="spSetup">
       <section class="card spPanel">
         <div class="apart"><h2>抽检设置</h2>${button('reset','重置','link')}</div>
-        <div class="spFields">
-        ${w.batch?`<label>质检状态<select data-filter="status">${choices({'':'全部已质检',passed:'已通过',manual:'待处理',preview:'可修订或待确认'},c.filters.status)}</select></label>`:''}
-        ${filter('scene','一级场景')}${filter('task','二级任务')}${filter('tier','难度')}${filter('dim','评测维度')}${filter('length','会话长度')}${filter('speaker','说话人')}
+        <div class="spFields spQuick">
+          ${w.batch?`<label>抽检范围<select data-filter="status">${choices({'':'全部已质检',passed:'已通过',manual:'待处理',preview:'可修订或待确认'},c.filters.status)}</select></label>`:scope}
+          ${custom?'':`<label>${c.unit==='percent'?'抽检比例（%）':'抽检轮数'}<input id="spSize" type="number" min="1" step="1" value="${e(c.size)}"></label>`}
+          ${select('mode','分配方式',ways)}
         </div>
-        <div class="spFields spBorder">
-          ${select('mode','分配方式',modes)}
-          ${select('scope','抽检范围',{turns:'所选轮次',sessions:'完整会话及来源'})}
+        <details id="spAdvanced" ${w.advanced?'open':''}>
+          <summary>高级设置</summary>
+          <div class="spFields">
+          ${filter('scene','一级场景')}${filter('task','二级任务')}${filter('tier','难度')}${filter('dim','评测维度')}${filter('length','会话长度')}${filter('speaker','说话人')}
+          ${w.batch?scope:''}
           ${select('axis',c.mode==='random'?'查看分布':'分配依据',axes)}
-          ${c.mode==='custom'?'':`${select('unit','抽检规模',{count:'按轮数',percent:'按比例'})}
-          <label>${c.unit==='percent'?'比例（%）':'抽检轮数'}<input id="spSize" type="number" min="1" step="1" value="${e(c.size)}"></label>`}
-        </div>
-        <p class="spHint">${{balanced:'各类尽量等量，数量不足时将名额分给其他类别。',proportional:'根据所选范围内各类占比分配，按小数余量补齐轮数。',random:'从所选范围直接随机抽取，不限定各类数量。',custom:'在分布表中填写各类轮数，填 0 即跳过该类。'}[c.mode]}${c.axis==='combo'?' 多维题按完整组合归类，每轮只计一次。':''}${c.scope==='sessions'?' 先按条件抽取目标轮，再补齐所在会话和来源会话。补入的轮次可能超出筛选条件及目标数量。':''}</p>
-      </section>
-      <section class="card spPanel spPlan">
-        <h2>抽检分布</h2>
+          ${custom?'':select('unit','抽检规模',{count:'按轮数',percent:'按比例'})}
+          </div>
+        </details>
+        <div id="spActive" class="spHint"></div>
         <div class="spTotals" id="spTotals" aria-live="polite"></div>
-        <div id="spBuckets"></div>
         <div class="spBottom"><p id="spMessage" role="status"></p><div class="actions">
-        ${w.sample?button('back','返回上次结果'):''}${button('draw','开始抽检','primary')}</div></div>
+          ${w.sample?button('back','返回上次结果'):''}${button('draw','开始抽检','primary')}</div></div>
+        <details class="spPlanDetails" ${custom||w.planOpen?'open':''}>
+          <summary>${custom?'填写各类抽取数量':'查看抽检分布'}</summary>
+          <div id="spBuckets"></div>
+        </details>
       </section></div>`;
   }
   function preview(w,keep=false){
@@ -1667,7 +1697,10 @@ const sampling=(()=>{
       p.groups.map((g,i)=>`<div class="spLine"><span>${e(g.label)}</span><span>${g.ids.length}</span>${manual?
         `<input type="number" data-quota="${i}" min="0" step="1" max="${g.ids.length}" aria-label="${e(g.label)}抽取轮数" value="${e(c.quotas.get(g.label)??0)}">`:
         `<b>${random?Math.round(g.ids.length/p.pool.length*1000)/10+'%':g.n??'—'}</b>`}</div>`).join('');
-    $('#spMessage').textContent=p.error||(c.unit==='percent'&&!manual?'按比例向上取整，每轮只抽一次。':'每轮只抽一次，抽检不会修改题稿。');
+    const selected=Object.entries(c.filters).filter(([key,value])=>key!=='status'&&value).map(([,value])=>value);
+    if(c.scope==='sessions')selected.push('将补齐会话和来源，实际轮数可能增加');
+    $('#spActive').textContent=selected.join(' · ');
+    $('#spMessage').textContent=p.error||(c.unit==='percent'&&!manual?'按比例向上取整。':w.store?'进度自动保存在本机。':'仅本页暂存，关闭前请下载报告。');
     $('#spMessage').classList.toggle('spWarn',!!p.error);
     $('[data-spot="draw"]').disabled=!!p.error;
   }
@@ -1718,6 +1751,15 @@ const sampling=(()=>{
     return stats;
   }
   const visibleItems=s=>s.items.filter(x=>s.filter==='all'||s.filter===x.mark||(s.filter==='hints'&&x.r.hints.length));
+  function nextPending(s,x){
+    const i=s.items.indexOf(x);
+    const next=s.items.slice(i+1).concat(s.items.slice(0,i)).find(v=>v.mark==='todo');
+    s.selected=next||x;
+    if(!visibleItems(s).includes(s.selected))s.filter=next?'todo':'all';
+  }
+  function feedbackAllowed(m,r){
+    return m?.writable&&!m.j.protected?.some(k=>k===r.id||k===r.session)&&!m.j.isolated.includes(r.id);
+  }
   function result(w){
     const s=w.sample,stats=summary(s),list=visibleItems(s);
     if(!list.includes(s.selected))s.selected=list[0];
@@ -1728,10 +1770,11 @@ const sampling=(()=>{
       <div class="spSummary">${metric}</div>
       <details><summary>${modes[s.config.mode]} · 按${axes[s.config.axis]}查看分布 · ${Object.entries(origins).map(([k,v])=>v+' '+s.inclusionCounts[k]+' 轮').join(' · ')}</summary>
         ${table([axes[s.config.axis],'可选目标',...Object.values(origins),'全部样本'],s.distribution.map(g=>[e(g.category),g.available,g.selected,g.sessionAdded,g.sourceAdded,g.totalWithContext]),'spDistribution')}</details>
-      <p class="spHint">提示来自现有检查和本地规则，需人工判断。已核对 ${stats.all-stats.todo} / ${stats.all} 轮。${!stats.todo?(stats.issue?'请查看「发现问题」中的记录。':'已核对的样本均未发现问题。'):''}${w.store?'标记和备注自动保存，不改变题稿。':'本页记录仅暂存，切换或关闭前请下载报告。'}</p>
+      <p class="spHint" role="status">已核对 ${stats.all-stats.todo} / ${stats.all} 轮。${stats.issue?
+        (w.batch?'仅记入报告、尚未提交反馈 '+stats.issue+' 轮。':'报告已记录 '+stats.issue+' 轮问题。'):''}${w.store?'':'关闭前请下载报告。'}</p>
     </div>
     ${list.length?`<div class="qaGrid">
-      <aside class="card qaSidebar"><div class="apart"><strong>${name[s.filter]} · ${list.length} 轮</strong>${button('next','下一待核对','link','',!stats.todo)}</div>
+      <aside class="card qaSidebar"><strong>${name[s.filter]} · ${list.length} 轮</strong>
         <div class="qaKeys">${list.map(x=>`<div class="qaEntry ${x===s.selected?'current':''}">
         <button data-spot="pick" data-id="${e(x.r.id)}" aria-pressed="${x===s.selected}">
           <span class="apart"><b>${e(qaNumber(x.r.key))}</b>${tag(labels[x.mark],x.mark==='ok'?'mint':x.mark==='issue'?'error':'ghost')}</span>
@@ -1742,21 +1785,27 @@ const sampling=(()=>{
   function detail(w,x,list){
     const {r,mark,note}=x,i=list.indexOf(x),prior=r.history.slice(0,r.history.indexOf(r));
     const m=w.batch?qaModel():null;
-    const canFlag=m?.writable&&!m.j.protected?.some(k=>k===r.id||k===r.session)&&!m.j.isolated.includes(r.id);
+    const canFlag=feedbackAllowed(m,r),more=w.sample.items.some(v=>v!==x&&v.mark==='todo');
     const rubric=w.batch?rowRubric(r.row):`<details><summary>评分判据</summary><b>得分条件</b><p>${e(r.positive)}</p><b>失分条件</b><p>${r.compact&&!r.negative?'原表未单列失分条件，可配合完整底稿核对。':e(r.negative)}</p></details>`;
     return `<section class="card qaBlock" id="spDetail">
-      <div class="apart"><b>${e(r.key)}${r.num!=null?' · 第 '+e(r.num)+' 行':''}</b><div class="actions">
+      <div class="apart"><b data-sample-key="${e(r.key)}" title="${e(r.key)}">${e(qaNumber(r.key))}${r.num!=null?' · 第 '+e(r.num)+' 行':''}</b><div class="actions">
       ${button('pick','上一题','line small',list[i-1]?.r.id,!i)}${button('pick','下一题','line small',list[i+1]?.r.id,i===list.length-1)}</div></div>
-      <p class="spHint">${m?qaBadge(m,r.id)+' ':''}${origins[x.origin]} · ${e(['说话人 '+r.speaker,r.scene,r.task,r.tier+'难度',r.combo].join(' / '))}</p>
-      ${prior.length?`<details><summary>会话前文（${prior.length} 轮）</summary>${prior.map(v=>`<p>${e(v.key)} 【${e(v.speaker)}】 ${e(v.text)}</p>`).join('')}</details>`:''}
-      <div class="qaDialogue"><span>用户原话</span><h2>${e(r.text)}</h2><div class="qaReply"><b>参考回复</b><div>${e(r.reply||'未提供')}</div></div></div>
-      ${rubric}${r.special?readout('特殊判定规则',r.special):''}
-      ${r.hints.length?`<div class="spSignals"><strong>请重点核对</strong>${r.hints.map(text=>`<p>${e(text)}</p>`).join('')}</div>`:'<p class="spHint">本轮暂无检查提示，请核对题意与评分依据。</p>'}
-      <label>抽检备注<textarea id="spNote" rows="2" maxlength="1500" placeholder="发现了什么问题？请说明依据和建议改法。">${e(note)}</textarea></label>
-      <div class="spActions actions">${button('ok','未发现问题','primary')}${button('issue','记录问题','line')}
+      <div class="qaDialogue"><span>用户原话 · ${e(r.speaker)}</span><h2>${e(r.text)}</h2><div class="qaReply"><b>参考回复</b><div>${e(r.reply||'未提供')}</div></div></div>
+      <div class="spRefs">
+      ${prior.length?`<details><summary>会话前文（${prior.length} 轮）</summary>${prior.map(v=>`<p>${e(qaNumber(v.key))} 【${e(v.speaker)}】 ${e(v.text)}</p>`).join('')}</details>`:''}
+      ${rubric}${r.special&&r.special!=='N/A'?`<details><summary>特殊判定规则</summary><p>${e(r.special)}</p></details>`:''}
+      </div>
+      ${r.hints.length?`<div class="spSignals"><strong>请重点核对</strong>${r.hints.map(text=>`<p>${e(text)}</p>`).join('')}</div>`:''}
+      <label>抽检备注<textarea id="spNote" rows="2" maxlength="1500" placeholder="发现问题时，写下依据和建议改法">${e(note)}</textarea></label>
+      <div class="spActions actions">
+        ${button('ok',more?'通过并下一题':'通过','primary')}
+        ${canFlag?button('flag','反馈问题并修订'):''}
+        ${button('next','暂时跳过','line','',!more)}
+        ${mark!=='issue'?button('issue','仅记入报告','link'):''}
         ${mark!=='todo'?button('todo','撤销标记','link'):''}${button('open',w.batch?'完整核验':'查看原题','link')}
-        ${canFlag&&mark==='issue'?button('flag','提交批次反馈','line'):''}</div>
-      <p class="spHint">标记和备注只写入抽检报告。${canFlag?'提交批次反馈需单独确认。':''}</p></section>`;
+      </div>
+      ${!canFlag&&w.batch?'<p class="spHint">本题仅可记录抽检意见，不能提交修订。</p>':''}
+      </section>`;
   }
   function reportData(w){
     const s=w.sample;
@@ -1811,7 +1860,7 @@ const sampling=(()=>{
     const {spot,id}=el.dataset,w=current(),s=w.sample,c=w.config;
     const x=s?.selected;
     switch(spot){
-      case 'reset':w.config=defaults(w.rows,w.batch);break;
+      case 'reset':w.config=defaults(w.rows,w.batch);w.advanced=w.planOpen=false;break;
       case 'draw':
         if(w.store&&unsaved()&&(!await flush(w)||memory.batch!==w))return;
         start(w);break;
@@ -1822,7 +1871,12 @@ const sampling=(()=>{
         }
         return;
       case 'archive':return archive(w,id);
-      case 'report':return download(id?previous.get(id):snapshot(w));
+      case 'report':{
+        const file=id?previous.get(id):snapshot(w);
+        download(file);
+        if(id)file.unsaved=false;
+        return;
+      }
       case 'configure':w.configuring=true;c.priority=priorities(w.rows,c.axis);break;
       case 'back':w.configuring=false;break;
       case 'filter':s.filter=id;break;
@@ -1830,30 +1884,47 @@ const sampling=(()=>{
       case 'open':
         if(!w.batch)return focusItem(Number(x.r.id),'data');
         return batchAction('open-row',x.r.id,el);
-      case 'flag':
+      case 'flag': {
         if(!x.note.trim())return toast('请先填写问题说明',true);
-        if(w.store&&(!await flush(w)||memory.batch!==w||x!==s.selected||x.mark!=='issue'))return;
-        qaFlag(qualityState.current,x.r.id,w.token);
-        $('#qaWhy').value=x.note;
+        if(!w.batch||!feedbackAllowed(qaModel(),x.r)||w.submitting)return;
+        w.submitting=true;
+        try{
+          // The server requires a saved issue on this exact sample revision.
+          // Keep this question in view even when the current filter is "待核对".
+          if(x.mark!=='issue'){
+            x.mark='issue';
+            if(!visibleItems(s).includes(x))s.filter='issue';
+            render(w);
+            saveSoon(w);
+          }
+          if(w.store&&!await flush(w))return;
+          if(memory.batch!==w||w.sample!==s||x!==s.selected||x.mark!=='issue'||
+            !$('#spDetail')||w.pending||w.changed||modal.open||!feedbackAllowed(qaModel(),x.r))return;
+          qaFlag(qualityState.current,x.r.id,w.token,x.note);
+        }finally{w.submitting=false}
         return;
+      }
       case 'issue':
-      case 'ok':
-      case 'todo':
-        if(spot==='issue'&&!x.note.trim()){
+        if(!x.note.trim()){
           $('#spNote').focus();return toast('请在抽检备注中写明发现的问题',true);
         }
-        x.mark=spot;break;
-      case 'next':{
-        const i=s.items.indexOf(x);
-        s.selected=s.items.slice(i+1).concat(s.items.slice(0,i+1)).find(v=>v.mark==='todo');
-        if(!visibleItems(s).includes(s.selected))s.filter='todo';
+        x.mark='issue';
+        if(!visibleItems(s).includes(x))s.filter='issue';
         break;
-      }
+      case 'ok':
+        x.mark='ok';
+        nextPending(s,x);
+        break;
+      case 'todo':
+        x.mark='todo';
+        if(!visibleItems(s).includes(x))s.filter='todo';
+        break;
+      case 'next':nextPending(s,x);break;
     }
     render(w);
     if(['filter','pick','next','issue','ok','todo'].includes(spot))saveSoon(w);
     if(['draw','back','configure'].includes(spot))$('#spotPage').scrollIntoView({block:'start'});
-    if(['next','pick'].includes(spot)&&innerWidth<=800)$('#spDetail')?.scrollIntoView({block:'start'});
+    if(['next','pick','ok'].includes(spot)&&innerWidth<=800)$('#spDetail')?.scrollIntoView({block:'start'});
   }
   function listen(){
     document.addEventListener('click',ev=>{
@@ -1887,6 +1958,8 @@ const sampling=(()=>{
       const t=ev.target;
       if(!t.matches('#spotPage select'))return;
       const w=current(),c=w.config,{filter,setting}=t.dataset;
+      w.advanced=$('#spAdvanced').open;
+      w.planOpen=$('.spPlanDetails').open;
       if(filter)c.filters[filter]=t.value;
       else c[setting]=t.value;
       if(setting==='axis')c.priority=priorities(w.rows,c.axis);

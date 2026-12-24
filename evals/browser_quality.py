@@ -56,6 +56,7 @@ def test_browser(out):
             mobile=opened(390)
             for page,name in [(desk,'desktop'),(mobile,'mobile')]:
                 page.locator('#qaReason').wait_for()
+                page.locator('.judgeEvidence > summary').click()
                 page.get_by_text('原始建集要求与分组目标',exact=True).click()
                 assert page.get_by_text('核对提醒唯一匹配条件和复查证据。',exact=False).first.is_visible()
                 page.get_by_text('原始建集要求与分组目标',exact=True).click()
@@ -63,6 +64,7 @@ def test_browser(out):
                 assert page.get_by_text('检查本轮对应事实和指定限制。',exact=False).first.is_visible()
                 page.get_by_text('逐条证据与重复归责检查',exact=True).click()
                 page.locator('#qaFilter').select_option(label='业务争议')
+                page.locator('.judgeEvidence > summary').click()
                 page.get_by_text('工具契约、版本与权限',exact=True).click()
                 assert page.get_by_text(draft['batch']['revision'],exact=False).first.is_visible()
                 page.get_by_text('工具契约、版本与权限',exact=True).click()
@@ -71,24 +73,35 @@ def test_browser(out):
                 page.locator('summary').filter(has_text='原话要求与判据对应').click()
                 page.locator('#qaFilter').select_option(label='全部轮次')
                 page.locator('#qaScene').select_option(label='行动与办事')
+                page.locator('.judgeEvidence > summary').click()
                 page.get_by_text('可见上下文与会话目标',exact=True).click()
                 assert page.get_by_text('可见上下文与会话目标',exact=True).is_visible()
                 page.get_by_text('可见上下文与会话目标',exact=True).click()
                 assert page.evaluate("document.body.scrollWidth<=innerWidth+1")
-                assert page.locator('.qaCall').first.inner_text().find('P1')>=0
+                page.locator('.judgeEvidence > summary').click()
+                assert 'P1' not in page.locator('#qaDetail').inner_text()
+                assert '查询' in page.locator('.judgeIssue').first.inner_text()
                 if out:
                     page.screenshot(path=str(out/(name+'.png')),full_page=True)
                 page.locator('#qaReason').fill('已确认只允许查询完整且唯一时修改，其他情况先澄清。')
+                if page.locator('#batchTools').is_visible():
+                    page.locator('#batchTools summary').click()
                 page.locator('#guideLink').click()
                 page.locator('#guideNext').click()
                 page.locator('#guidePrev').click()
                 page.locator('#guideReturn').click()
                 assert page.locator('#qaReason').input_value()=='已确认只允许查询完整且唯一时修改，其他情况先澄清。'
+                page.reload()
+                page.locator('#qaReason').wait_for()
+                assert page.locator('#qaReason').input_value()=='已确认只允许查询完整且唯一时修改，其他情况先澄清。'
+                page.locator('.judgeOther > summary').click()
             desk.locator('[data-id="isolate"]').click()
             desk.locator('.bxName').get_by_text('已隔离',exact=True).wait_for()
             mobile.locator('[data-id="supply"]').click()
             mobile.locator('#toast').filter(has_text='版本').wait_for(state='attached')
             assert st.get(k)['status']=='isolated'
+            assert desk.locator('#qaReason').input_value()==''
+            desk.locator('.judgeOther > summary').click()
             desk.locator('#qaReason').fill('工具约定本题成功查询返回完整列表。失败或缺失时不能据此修改。')
             desk.locator('[data-id="supply"]').click()
             desk.get_by_text('等待运行',exact=True).wait_for()

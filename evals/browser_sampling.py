@@ -41,9 +41,12 @@ def run():
             check_layout()
             page.locator('[data-a="nav:sample"]').click()
             initial = len(requests)
+            assert not page.locator('#spAdvanced').evaluate('el=>el.open')
+            page.locator('#spAdvanced > summary').click()
             select('unit','percent')
             page.locator('#spSize').fill('12')
             assert totals.nth(1).inner_text() == '60'
+            page.locator('.spPlanDetails > summary').click()
             select('mode','proportional')
             assert sum(map(int,page.locator('.spLine b').all_inner_texts())) == 60
             select('axis','tier')
@@ -68,7 +71,7 @@ def run():
             click('issue')
             click('next')
             click('ok')
-            click('next')
+            assert page.locator('[data-id="todo"] b').inner_text()=='1'
             click('ok')
             assert page.locator('[data-id="todo"] b').inner_text()=='0'
             page.locator('[data-spot="filter"][data-id="issue"]').click()
@@ -92,6 +95,7 @@ def run():
             click('configure')
             click('reset')
             select('mode','random')
+            page.locator('#spAdvanced > summary').click()
             page.locator('[data-filter="tier"]').select_option(label='高')
             page.locator('[data-filter="dim"]').select_option(label='回复质量')
             assert 0<int(totals.first.inner_text())<500
@@ -110,6 +114,7 @@ def run():
             assert page.evaluate('!!S.doc && !S.gold')
             page.locator('[data-a="nav:sample"]').click()
             initial=len(requests)
+            page.locator('#spAdvanced > summary').click()
             page.locator('[data-filter="tier"]').select_option(label='高')
             select('scope','sessions')
             assert totals.first.inner_text()=='1'

@@ -79,7 +79,8 @@ def test_batch(out=None, repo=None, channel='msedge'):
                 assert page.locator('#bookTable tbody tr').count() == 1
                 page.locator('#nav [data-id="issues"]').click()
                 capture(page, name)
-                page.locator('#nav [data-id="insights"]').click()
+                page.locator('#nav [data-id="analysis"]').click()
+                page.locator('.bxSubnav [data-qa="view"][data-id="insights"]').click()
                 page.locator('[data-inspect="dictionary"]').click()
                 assert page.locator('#inspectionBody .insCard').count() == 4
                 page.locator('[data-inspect="atomic"]').click()
@@ -92,6 +93,10 @@ def test_batch(out=None, repo=None, channel='msedge'):
                 page.locator('[data-qa="count"][data-id="passed"]').click()
                 assert page.locator('.qaEntry').count() == 2
                 page.locator('#nav [data-id="sample"]').click()
+                assert page.locator('#spAdvanced:not([open])').count()==1
+                if out and name=='preview':
+                    page.screenshot(path=str(out/'sampling.png'))
+                page.locator('#spAdvanced > summary').click()
                 page.locator('[data-filter="scene"]').select_option(label='行动与办事')
                 page.locator('#spSize').fill('1')
                 page.locator('[data-spot="draw"]').click()
@@ -108,6 +113,7 @@ def test_batch(out=None, repo=None, channel='msedge'):
                 assert report['summary']['issue']==1 and report['rows'][0]['key']==key
                 capture(page, name + '-sample')
                 page.locator('[data-spot="open"]').click()
+                page.locator('.judgeEvidence > summary').click()
                 page.get_by_text('可见上下文与会话目标', exact=True).click()
                 assert flatten(state['doc'])[key]['text'] in page.locator('#qaDetail h2').inner_text()
                 assert page.locator('.qaEntry').count() == 4
@@ -189,6 +195,14 @@ def test_batch(out=None, repo=None, channel='msedge'):
             reply = desk.locator('#qaReply')
             revised = reply.input_value().replace('我改好又查了一遍', '我已修改并复查')
             reply.fill(revised)
+            desk.once('dialog',lambda dialog:dialog.dismiss())
+            desk.keyboard.press('Escape')
+            assert desk.locator('#modal').is_visible()
+            desk.once('dialog',lambda dialog:dialog.accept())
+            desk.keyboard.press('Escape')
+            desk.locator('[data-qa="edit"]').click()
+            assert desk.locator('#qaReply').input_value()==revised
+            assert desk.locator('#modal .qaDraft').is_visible()
             desk.locator('#qaWhy').fill('明确参考回复中的改期与复查动作，避免误解。')
             desk.locator('[data-qa="confirm-edit"]').click()
             desk.get_by_text('等待运行', exact=True).wait_for()
@@ -229,6 +243,7 @@ def test_batch(out=None, repo=None, channel='msedge'):
             desk.locator('[data-spot="issue"]').click()
             assert not store.get(k).get('flags')
             desk.locator('[data-spot="flag"]').click()
+            desk.locator('#qaWhy').wait_for()
             assert desk.locator('#qaWhy').input_value()==reason
             desk.locator('[data-qa="confirm-flag"]').click()
             desk.get_by_text('待修订', exact=True).wait_for()
@@ -280,7 +295,7 @@ def test_batch(out=None, repo=None, channel='msedge'):
                 desk.locator('#nav [data-id="export"]').click()
                 assert desk.locator('[data-qa="download"][data-id="work"]').is_enabled()
                 assert desk.locator('[data-qa="download"][data-id="formal"]').is_disabled()
-                assert 'package.json' in desk.locator('.bxPacks').inner_text()
+                assert 'package.json' in desk.locator('.bxPack').filter(has_text='平台导入包').inner_text()
             assert not errors, errors
             print('OK: job link, preview, responsive layout, sampling, stale submission, '
                   'partial and full application, managed recheck, live progress, export, scope, editing, feedback, '

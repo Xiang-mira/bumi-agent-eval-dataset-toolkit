@@ -89,6 +89,7 @@ def test_resume(out=None, channel='msedge'):
         calls = len(p.calls)
         with server(store) as srv:
             desk = opened(k, True)
+            desk.locator('#spAdvanced > summary').click()
             desk.locator('[data-filter="tier"]').select_option(label='高')
             desk.locator('[data-setting="scope"]').select_option(value='sessions')
             click(desk, 'draw')
@@ -133,9 +134,22 @@ def test_resume(out=None, channel='msedge'):
             a = opened(item, True)
             click(a, 'draw')
             a.locator('#spNote').fill('原稿漏写同名时要追问哪一条提醒。')
-            click(a, 'issue')
-            saved(a)
+            a.locator('[data-spot="filter"][data-id="todo"]').click()
             click(a, 'flag')
+            assert a.locator('#qaWhy').input_value()=='原稿漏写同名时要追问哪一条提醒。'
+            assert store.get(item)==state
+            assert '尚未提交反馈 1 轮' in a.locator('.spResult').inner_text()
+            saved(a)
+            amended='同名提醒有多条时，还需说明先问用户选择目标。'
+            a.locator('#qaWhy').fill(amended)
+            a.once('dialog', lambda d: d.accept())
+            a.keyboard.press('Escape')
+            assert a.locator('#spNote').input_value()=='原稿漏写同名时要追问哪一条提醒。'
+            click(a, 'flag')
+            assert a.locator('#qaWhy').input_value()==amended
+            a.once('dialog', lambda d: d.accept())
+            a.locator('#modal .qaDraft button').click()
+            assert a.locator('#qaWhy').input_value()=='原稿漏写同名时要追问哪一条提醒。'
             b = opened(item, True)
             b.locator('#spNote').fill('新核对结果要求多条时明确追问目标。')
             saved(b)
@@ -243,6 +257,7 @@ def test_resume(out=None, channel='msedge'):
             disputed = Engine(store, p).run(key)
             c = opened(key)
             c.on('dialog',lambda d:d.accept())
+            c.locator('.judgeOther > summary').click()
             c.locator('[data-id="supply"]').click()
             c.locator('#toast').filter(has_text='请先填写依据').wait_for(state='attached')
             assert store.get(key)==disputed

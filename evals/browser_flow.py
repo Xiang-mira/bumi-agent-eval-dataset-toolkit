@@ -137,7 +137,7 @@ def main(args):
         click('commit')
         assert not inspect('S.report.issues.some(i=>i.code==="BR-02")')
         click('nav:history')
-        assert page.locator('details').count() == 4
+        assert page.locator('#app details').count() == 4
         click('nav:issues')
         click('handoff')
         handoff = download('order')
