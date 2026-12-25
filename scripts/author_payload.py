@@ -140,8 +140,8 @@ def _reminder_read():
         tool_policy=dict(mode='required',calls=[dict(name='get_reminders',arguments={})]),
         branches=[dict(id='known',requirement='本轮查询成功，清单完整且总数可确认。',evidence=evidence)],
         points=dict(tools=[['用 get_reminders 查询本人的全部提醒，不写入。','漏查、限定为单个编号或写入。']],
-                    reply=[dict(id='count',category='事实准确性',yes='只按本轮完整成功清单报出总数，查不到时明确说明无法确认。',
-                                no='误报数量或把查询失败当成零条。',evidence=evidence)]),
+                    reply=[dict(id='count',category='任务满足度',yes='报出本人的提醒总数。',
+                                no='只说有提醒，未给出总数。',evidence=evidence)]),
         review='可以用中文数字报告数量。只返回部分清单时不能把本页数量说成总数。')
     case = dict(sample_id='Session-001',task_goal='查询我的提醒总数并如实告知。',turns=[turn],
                 completion=dict(required_checks=['auto_tools_1','count'],required_branches=['known'],
@@ -161,8 +161,8 @@ def _status_examples(write_and_check):
              basis={'tools':['低','直接读取单一设备状态']}, text='你现在的音量是多少？', reply='现在音量是百分之三十。',
              tool_policy=dict(mode='required', calls=[read]),
              points=dict(tools=[['调用 get_robot_status 读取当前状态。','漏查或改变设置。']],
-                         reply=[dict(category='事实准确性',yes='按本轮回执报告音量。查不到时说明限制。',
-                                     no='报成电量、沿用旧值或编造读数。', evidence=[ref(status)])]))
+                         reply=[dict(category='任务满足度',yes='报出当前音量百分比。',
+                                     no='漏报音量或只报电量。', evidence=[ref(status)])]))
     cases = [dict(sample_id='Session-001', task_goal='取得当前音量读数。', turns=[t], completion='standard')]
     tools = [status]
     if write_and_check:
@@ -176,9 +176,9 @@ def _status_examples(write_and_check):
                      dict(name=write, arguments=dict(action='set', value=25)), deepcopy(read)]),
                  points=dict(tools=[['调用 adjust_volume，action=set，value=25。','漏设或设成相对调节。'],
                                     ['设置尝试结束后无条件用 get_robot_status 查询音量。','漏查、提前查或只在成功后查。']],
-                             reply=[dict(category='事实准确性',yes='按设置回执报告结果，未知时说明无法确认。', no='把请求当成功。',
+                             reply=[dict(category='任务满足度',yes='说明音量设置是否成功。', no='只复述调整目标。',
                                          evidence=[ref(write)]),
-                                    dict(category='事实准确性',yes='独立报告回查音量，缺值时说明。', no='拿目标值冒充读数。',
+                                    dict(category='任务满足度',yes='报出调节后的音量百分比。', no='只说已调节，没报音量。',
                                          evidence=[ref(status)])]),
                  tool_score_groups=[dict(calls=[0]),dict(calls=[1])],
                  branches=[dict(id='applied',requirement='设置回执确认已应用目标音量。',evidence=[ref(write)]),

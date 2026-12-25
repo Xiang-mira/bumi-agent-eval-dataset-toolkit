@@ -12,7 +12,7 @@ from check_dependencies import policy
 from review_report import coverage
 from review_state import blockers
 from verify_export import verify_file
-from completion_contract import effective
+from completion_contract import effective, dialogue_case
 
 
 def _canonical(obj):
@@ -73,7 +73,8 @@ def project(doc):
             if issue['code'] in ('MEM-03','MEM-19','MEM-49'):
                 raise ValueError(issue['code']+' '+issue['reason'])
     cases, mapping = [], []
-    for i, c in enumerate(doc['cases'], 1):
+    for i, original in enumerate(doc['cases'], 1):
+        c = dialogue_case(original, doc['batch'])
         case = {k: deepcopy(v) for k, v in c.items() if k not in ('turns', 'completion_review')}
         if 'completion' in c:
             case['completion'] = effective(c, doc['batch'])
@@ -87,7 +88,7 @@ def project(doc):
                 raise ValueError(f'{sid}/{tid} 本轮无法映射到平台，{exc}') from exc
             mapping.append(dict(session=sid, turn=tid, row=row, links=links,
                                 sources=t.get('sources', []), evidence=t.get('evidence', ''),
-                                turn_sha256=_digest(t), projected_sha256=_digest(x)))
+                                turn_sha256=_digest(original['turns'][n-1]), projected_sha256=_digest(x)))
             case['turns'].append(x)
         cases.append(case)
     return cases, mapping
@@ -99,7 +100,8 @@ def _check_projection(doc, cases, mapping):
         raise ValueError('会话数和建集稿不一致')
     seen = set()
     cursor = 0
-    for source, case in zip(doc['cases'], cases):
+    for raw, case in zip(doc['cases'], cases):
+        source = dialogue_case(raw,doc['batch'])
         sid = source['sample_id']
         if sid in seen:
             raise ValueError(f'{sid} 用例编号重复')
@@ -116,7 +118,7 @@ def _check_projection(doc, cases, mapping):
             if cursor >= len(mapping):
                 raise ValueError(f'{loc} 缺少考点对照记录')
             m = mapping[cursor]
-            if (m['session'], m['turn'], m['row'], m['turn_sha256']) != (sid, tid, cursor+2, _digest(t)):
+            if (m['session'], m['turn'], m['row'], m['turn_sha256']) != (sid, tid, cursor+2, _digest(raw['turns'][n-1])):
                 raise ValueError(f'{loc} 来源或行号不符')
             cursor += 1
             if (x.get('text') != t['text'] or x.get('scenario') != PARENT[t['task']]+' / '+t['task']
@@ -321,7 +323,7 @@ def _check_delivery(doc, stage, manifest):
             raise ValueError(f'发布前 {name} 内容发生变化')
 
 
-def release(doc, folder, repo, pre_publish=None, *, source_rows=None, tool_contract=None, review=None, revisions=None, plan=None):
+def release(doc, folder, repo, pre_publish=None, *, source_rows=None, tool_contract=None, review=None):
     if 'quality_pending' in doc:
         raise ValueError('工作副本尚未完成原批次质检，不能正式发布')
     _verify_parameters(doc,tool_contract,publishing=True)
@@ -361,7 +363,7 @@ def release(doc, folder, repo, pre_publish=None, *, source_rows=None, tool_contr
         if _canonical(read_json(stage/'mapping.json')) != _canonical(mapping):
             raise ValueError('考点映射清单回读不一致')
         from delivery_bundle import companion
-        companion(stage,doc,packages,mapping,review=review,revisions=revisions,plan=plan)
+        companion(stage,doc,packages,mapping,review=review)
         manifest = dict(packages=packages, rows=len(mapping), sessions=len(doc['cases']),
                         files={p.relative_to(stage).as_posix(): sha(p) for p in stage.rglob('*')
                                if p.is_file() and platform not in p.parents},

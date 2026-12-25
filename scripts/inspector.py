@@ -151,8 +151,12 @@ class Handler(BaseHTTPRequestHandler):
             body = gzip.compress(body, compresslevel=2)
             self.send_header('Content-Encoding', 'gzip')
         self.send_header('Content-Length', str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            # A refresh can cancel a static asset while it is in flight.
+            self.close_connection = True
 
     def local(self):
         return self.headers.get('Host') == self.server.origin[7:]

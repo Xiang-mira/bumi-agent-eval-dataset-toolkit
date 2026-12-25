@@ -88,8 +88,8 @@ _META_TIER = re.compile(
 
 
 _PARTIAL_CREDIT = re.compile(
-    r'(?:给|判|计|得|扣|为|记|按|打|计作|判为|给予|值)(?:[1一]|半|0?\.5|1\.5|一半的?|部分的?)分(?!钟|之|贝|米)'
-    r'|(?:给|判|计|得|扣|给予)(?:满分的?)?(?:一半|半数|[1-9]\d?[%％])(?:的?分数?|的?分值|的?满分|$|[。，；])'
+    r'(?:给|判|计|得|扣|为|记|按|打|计作|判为|给予|值|拿到?|获得?)(?:[1一]|半|0?\.5|1\.5|一半的?|部分的?)分(?!钟|之|贝|米|钱)'
+    r'|(?:给|判|计|得|扣|给予|拿到?|获得?)(?:满分的?)?(?:一半|半数|[1-9]\d?[%％])(?:的?分数?|的?分值|的?满分|$|[。，；])'
     r'|(?:允许|给予|可以|应当)?部分(?:给分|计分|得分)|(?:按比例|百分制|十分制)(?:给分|计分|评分|打分)')
 
 
@@ -114,6 +114,7 @@ def structure(rows, issues, structured=False):
     counter = 0
     duplicates = {}
     known = set()
+    history = {}
     for num, r in rows:
         if len(r) != 16:
             finding(issues, 'ROW-03', '行宽与主表 16 列不符', '核对是否少列或有额外字段',
@@ -194,6 +195,14 @@ def structure(rows, issues, structured=False):
                 add('POINT-03', '同一要求的正反条款完全相同', '写明可区分的通过和错误表现', 'H:I')
             else:
                 _check_points(p, q, add, tier)
+        if not structured and parsed:
+            from reply_design import signals
+            values = parsed[0].get('回复质量', [])
+            negatives = parsed[1].get('回复质量', []) if len(parsed)>1 else []
+            pairs = [[v, negatives[i] if i<len(negatives) else ''] for i,v in enumerate(values)]
+            for i,code,why,fix,level in signals(text,pairs,history.get(sid, [])):
+                add(code, f'回复第{i}项{why}',fix,'回复质量',level)
+            history.setdefault(sid, []).append(text)
         memory = '上下文与记忆' in dims
         if (not compact or ctx) and ((memory and ctx not in CTX) or (not memory and ctx)):
             add('MEM-01', '记忆维度与上下文不符', '按实际证据填上下文，无记忆考点留空', 'K')

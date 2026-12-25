@@ -2,10 +2,12 @@
 from pathlib import Path
 from html import escape
 import json
-from shutil import copyfile
+from hashlib import sha256
+from io import BytesIO
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from dataset_insights import insights
-from dataset_io import point, read_json, save, sha
+from dataset_io import point, read_json, save
 from identity_memory import write_preload
 
 
@@ -100,88 +102,123 @@ def measures(doc, detail, reviews):
     return m
 
 
-def report_html(metrics, details, audit, *, platform_checked=True):
+def report_html(metrics, details, audit, review, *, platform_checked):
     def fmt(x):
         return escape(str(x), quote=True)
-    def table(entries):
-        return '<table>'+''.join('<tr><th>'+fmt(k)+'</th><td>'+fmt(v)+'</td></tr>' for k,v in entries)+'</table>'
-    text = ['<!doctype html><html lang="zh"><meta charset="utf-8"><title>题库质检报告</title>',
-            '<style>body{max-width:980px;margin:3em auto;color:#153e31;font:16px/1.6 system-ui;padding:0 1em}'
-            'table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.45em;overflow-wrap:anywhere}'
-            'th{background:#10523d;color:white;width:35%}tr:nth-child(odd){background:#edf8f0}'
-            'details{border-bottom:1px solid #c6dece;padding:.6em}summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>',
-            '<h1>题库质检报告</h1><p>'+('主表和导入包已经离线对账。' if platform_checked else
-            '本包仅完成题库质检，未做平台离线预检，不能直接导入平台。')+'覆盖数统计题目设计，未运行被测 Agent。'
-            '复核进度反映记录完整度。未标注的样本无法据此估算漏报率或误报率。</p>',
-            table(metrics.items()),'<h2>设计覆盖</h2>']
-    for k,axis in details['coverage']['axes'].items():
-        text.extend(['<details><summary>'+fmt(k)+'</summary>',table(axis.items()),'</details>'])
-    text.append('<h2>已记录的问题与复核</h2>')
-    for i in audit['issues']:
-        text.append('<p>'+fmt(' '.join(str(i.get(f,'')) for f in ('session','turn','code','reason','decision')))+'</p>')
-    text.append('<h2>逐题规则与证据</h2>')
-    for key,t in details['turns'].items():
-        text.append('<details><summary>'+fmt(key+' · '+t['speaker']+' · '+t['text'])+'</summary><pre>'+
-                    fmt(json.dumps(t,ensure_ascii=False,indent=2))+'</pre></details>')
-    return ''.join(text)+'</html>'
+    def table(headings, rows):
+        head = ''.join('<th>'+fmt(h)+'</th>' for h in headings)
+        body = ''.join('<tr>'+''.join('<td>'+fmt(x)+'</td>' for x in row)+'</tr>' for row in rows)
+        return '<table><thead><tr>'+head+'</tr></thead><tbody>'+body+'</tbody></table>'
+
+    note = ('已完成平台离线导入与对账。' if platform_checked else
+            '未做平台离线预检。需要导入时，请在检测器另行导出平台包。')
+    text = ['<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+            '<title>题库质检摘要</title><style>body{max-width:820px;margin:2em auto;padding:0 1em;color:#143c30;font:16px/1.6 system-ui}'
+            'h2{font-size:1.15rem;margin-top:2em}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:.45em .75em;overflow-wrap:anywhere}'
+            'th{background:#10523d;color:white}tbody tr:nth-child(odd),aside{background:#edf8f0}aside{padding:1em;border-radius:8px}'
+            'summary{cursor:pointer;padding:.6em 0}details{border-bottom:1px solid #c6dece}</style><body>',
+            '<h1>题库质检摘要</h1><aside>',
+            fmt(f"{metrics['会话']} 个会话 · {metrics['题量']} 轮 · {metrics['原子考点']} 个考点"),
+            '</aside><p>'+note+'统计对应导出时的题稿和审核规则。用新版规则重查时，结果可能变化。未运行被测 Agent。</p>']
+    names = ('阻断问题','未确认风险','独立质检有依据轮次','盲审需求已匹配','待核对原话段',
+             '缺少设计材料的考点','指定功能覆盖','短期回查窗口合规','长期回查间隔合规','已确认预置环境回执')
+    text.append(table(['检查项','结果'],[(k,metrics[k]) for k in names
+                                      if metrics.get(k) not in (None,'未指定','不适用','未核实')]))
+    text.append('<h2>覆盖分布</h2><p>同一轮可以考查多个维度或功能。</p>')
+    for name, axis in details['coverage']['axes'].items():
+        if axis:
+            text.extend(['<details><summary>'+fmt(name)+'</summary>',table(['项目','轮数'],axis.items()),'</details>'])
+    decisions = [r['decision_summary'] for r in review.values() if r.get('decision_summary')]
+    if decisions:
+        text.extend(['<h2>已复检的人工裁决</h2>',table(['题号','结论','裁决版本'],
+                     [(x['scope'],x['conclusion'],x['version']) for x in decisions])])
+    if audit['issues']:
+        text.extend(['<details><summary>查看本版检查记录（'+str(len(audit['issues']))+' 条）</summary>',
+                     table(['题号','规则','提示'],[(i.get('session','')+'/'+i.get('turn',''),i.get('code',''),i.get('reason',''))
+                                                for i in audit['issues']]),'</details>'])
+    return ''.join(text)+'</body></html>'
 
 
-def companion(stage, doc, packages, mapping, *, review=None, revisions=None, plan=None):
-    platform_checked = bool(packages)
-    if bool(mapping) != platform_checked:
-        raise ValueError('平台导入文件与映射必须同时提供')
-    directory = Path(stage)/'交付'
-    reports = directory/'04_质量报告'
-    source = directory/'05_配套底稿'
-    for d in (reports,source):
-        d.mkdir(parents=True)
-    copyfile(stage/'dataset.xlsx',directory/'01_评测数据集.xlsx')
-    for index,item in enumerate(packages,1):
-        suffix = f'_{index:03}' if len(packages)>1 else ''
-        copyfile(stage/'platform'/item['file'],directory/f'02_平台导入数据集{suffix}.json')
-    write_preload(doc,directory/'03_预置记忆')
+def companion(stage, doc, packages, mapping, *, review=None):
+    """Write public attachments once. The CLI keeps its separate internal audit files."""
+    stage = Path(stage)
     audit = read_json(stage/'report.json')
-    detail = insights(doc,audit['issues'])
-    review = review or {}
-    metrics = measures(doc,detail,review)
-    metrics['平台离线预检'] = '已对账' if platform_checked else '未做平台离线预检'
-    save(reports/'功能覆盖报告.json',detail['coverage'])
-    save(reports/'质量指标.json',metrics)
-    save(reports/'问题修订记录.json',dict(issues=audit['issues'],changes=audit['changes'],
-                                    revisions=revisions or [],review=review))
-    copyfile(stage/'draft.json',source/'draft.json')
-    from completion_contract import effective
-    goals = {c['sample_id']:effective(c, doc['batch']) for c in doc['cases']}
+    detail = insights(doc, audit['issues'])
     by_turn = {m['session']+'/'+m['turn']:m for m in mapping}
-    if platform_checked and (len(by_turn)!=len(mapping) or set(by_turn)!=set(detail['turns'])):
-        raise ValueError('平台题号映射不完整，不能生成交付附件')
-    speakers = {}
-    trace = {}
-    for event in detail['memory']['trace']:
-        trace.setdefault(event['turn'],[]).append(event)
-    for key,t in detail['turns'].items():
-        t['effective_completion'] = goals[key.split('/')[0]]
-        t['mapping'] = by_turn[key]['links'] if platform_checked else []
-        t['review'] = review.get(key)
-        r = t['review'] or {}
-        t['requirements_by_check'] = {
-            f'{d}.{j}':[target for target,item in r.get('coverage',{}).items()
-                         if f'{d}.{j}' in item.get('checks',[])]
-            for d,items in t['points'].items() for j in range(1,len(items)+1)}
-        t['memory_trace'] = trace.get(key,[])
-        speakers[key] = dict(speaker=t['speaker'])
-        if platform_checked:
-            speakers[key].update(package=by_turn[key]['package'],case_in_package=by_turn[key]['case_in_package'])
-    (reports/'题库质检报告.html').write_text(
-        report_html(metrics,detail,audit,platform_checked=platform_checked),encoding='utf-8')
-    save(source/'rule_dictionary.json',detail['turns'])
-    actors=detail['memory']['speakers']
-    save(source/'speaker_map.json',dict(turns=speakers,actors=actors,
-         requires_identity_binding=any(actor!='A' for actor in actors),
-         note='须按身份映射到独立的合成账号。平台 v3 的文本字段不携带说话人身份。执行前核实账号隔离与记忆准备。'))
-    save(source/'coverage_plan.json',dict(targets=doc['batch'].get('coverage_targets',{}),
-         quotas=doc['batch'].get('quotas',{}),groups=plan or [],axes=detail['coverage']['axes']))
-    save(source/'manifest.json',dict(schema=doc['batch'].get('schema'),revision=doc['batch'].get('revision'),
-         turns=len(detail['turns']),sessions=len(doc['cases']),preload_sha256=detail['memory']['sha256'],
-         checks=('题库设计与离线导入，未核实运行环境及线上评分' if platform_checked else '仅题库质检，未做平台离线预检'),
-         files={p.relative_to(directory).as_posix():sha(p) for p in sorted(directory.rglob('*')) if p.is_file()}))
+    if bool(mapping) != bool(packages) or (packages and
+            (len(by_turn) != len(mapping) or set(by_turn) != set(detail['turns']))):
+        raise ValueError('平台导入文件与题号映射不完整')
+    html = report_html(measures(doc,detail,review),detail,audit,review or {},platform_checked=bool(packages))
+    (stage/'质检摘要.html').write_text(html,encoding='utf-8')
+    files = ['dataset.xlsx','draft.json','质检摘要.html']
+    prep = stage/'准备材料'
+    if write_preload(doc,prep):
+        files += ['准备材料/预置记忆.xlsx','准备材料/memory_preload.json']
+    actors = detail['memory']['speakers']
+    if any(actor!='A' for actor in actors):
+        prep.mkdir(exist_ok=True)
+        speakers = {k:dict(speaker=t['speaker']) for k,t in detail['turns'].items()}
+        for k,m in by_turn.items():
+            speakers[k].update(package=m['package'],case_in_package=m['case_in_package'])
+        save(prep/'说话人映射.json',dict(turns=speakers,actors=actors,requires_identity_binding=True,
+             note='执行前请按会话和轮次绑定独立的合成账号。平台 v3 文本不携带说话人身份。'))
+        files.append('准备材料/说话人映射.json')
+    return files
+
+
+def _archive(files):
+    data = BytesIO()
+    with ZipFile(data, 'w', ZIP_DEFLATED) as archive:
+        for name, raw in files:
+            archive.writestr(name, raw)
+    return data.getvalue()
+
+
+def work_archive(stage, doc, review):
+    """A re-openable, checksummed pair with a readable summary. No execution logs."""
+    from dataset_io import make_grid, public_row, read_grid
+    stage = Path(stage)
+    if ('quality_pending' in doc or read_json(stage/'draft.json') != doc or
+            [public_row(r) for _,r in read_grid(stage/'dataset.xlsx')] != [public_row(r) for _,r in make_grid(doc)]):
+        raise ValueError('正式主表与核准底稿不一致')
+    names = companion(stage, doc, [], [], review=review)
+    files = [(name,(stage/name).read_bytes()) for name in names]
+    manifest = dict(turns=sum(len(c['turns']) for c in doc['cases']),sessions=len(doc['cases']),
+                    checks='仅题库质检，未做平台离线预检',packages=[],
+                    files={name:sha256(raw).hexdigest() for name,raw in files})
+    files.append(('manifest.json', json.dumps(manifest,ensure_ascii=False,indent=2).encode()))
+    return _archive(files)
+
+
+def platform_archive(stage):
+    """Only bytes that passed the pinned platform verifier may enter this ZIP."""
+    stage = Path(stage)
+    manifest = read_json(stage/'manifest.json')
+    packages = manifest['packages']
+    names = [f'agent-{n:03}.json' for n in range(1,len(packages)+1)]
+    folder = stage/'platform'
+    if (not names or [p['file'] for p in packages] != names or
+            {path.name for path in folder.iterdir()} != set(names)):
+        raise ValueError('平台分包缺失、重复或编号不连续')
+    def checked():
+        seen, total = set(), 0
+        version = packages[0]['version']
+        for name, item in zip(names,packages):
+            raw = (folder/name).read_bytes()
+            if sha256(raw).hexdigest()!=item['sha256']:
+                raise ValueError(name+' 与离线核验内容不符')
+            payload = json.loads(raw)
+            cases = payload['cases']
+            count = sum(len(c['turns']) for c in cases)
+            if (set(payload)!={'schemaVersion','cases'} or payload['schemaVersion']!=version or version!=item['version']
+                    or not cases or len(cases)!=item['cases'] or count!=item['turns']):
+                raise ValueError(name+' 的格式或题量与核验结果不符')
+            for case in cases:
+                if case['sample_id'] in seen:
+                    raise ValueError('分包中存在重复会话')
+                seen.add(case['sample_id'])
+            total += count
+            yield name,raw
+        if len(seen)!=manifest['sessions'] or total!=manifest['rows']:
+            raise ValueError('平台分包的会话或轮数合计与核验结果不符')
+    return _archive(checked())

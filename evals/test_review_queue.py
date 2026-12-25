@@ -155,12 +155,13 @@ class QueueTests(unittest.TestCase):
             self.assertTrue({'draft.json','dataset.xlsx'} <= set(z.namelist()))
             self.assertFalse(any('history' in f for f in z.namelist()))
             self.assertEqual(json.loads(z.read('draft.json')),passed['doc'])
-            self.assertEqual(z.read('交付/01_评测数据集.xlsx'),z.read('dataset.xlsx'))
-            self.assertFalse(any(name.startswith('交付/02_') for name in z.namelist()))
-            local = json.loads(z.read('交付/05_配套底稿/manifest.json'))
+            self.assertEqual(set(z.namelist()),{'dataset.xlsx','draft.json','质检摘要.html','manifest.json'})
+            local = json.loads(z.read('manifest.json'))
+            from hashlib import sha256
+            self.assertEqual(local['files'],{f:sha256(z.read(f)).hexdigest() for f in z.namelist() if f!='manifest.json'})
             self.assertIn('未做平台离线预检',local['checks'])
             self.assertEqual(local['turns'],len(passed['review']))
-            self.assertIn('未做平台离线预检',z.read('交付/04_质量报告/题库质检报告.html').decode())
+            self.assertIn('未做平台离线预检',z.read('质检摘要.html').decode())
         with self.assertRaises(ValueError):
             mutate(self.store,k,passed['version'],'flag',key=FIRST,reason='。')
         flagged = mutate(self.store,k,passed['version'],'flag',key=FIRST,reason='需要核对重复写入行为。')

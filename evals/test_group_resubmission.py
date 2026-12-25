@@ -49,6 +49,7 @@ class Overlap(Fixture):
 
 class GroupResubmissionTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(Native,'reply_trials',False))  # Only group submissions are simulated.
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.store = Store(tmp.name, 'resubmit')

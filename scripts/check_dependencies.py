@@ -581,7 +581,9 @@ def dependencies(doc, rows, issues):
         batch('MAP-00', '工作副本未完成质检', '回到原批次完成复检后再导出')
     if set(doc) - {'batch', 'cases', 'renumber', 'origin_map', 'quality_pending','memory_preload','short_term_window','history_isolation_plan','speaker_c_reason','preload_confirmation'}:
         batch('MAP-00', '存在未识别的根字段', '把本地配置放入 batch，勿混用平台文件')
-    if set(cfg) - set('turns sessions coverage_targets schema revision tools memory identity timezone quotas purpose execution protect sample_note profile environment date initial_state sources mode notes resolutions followups'.split()):
+    if 'reply_scope' in cfg and (cfg['reply_scope']!='dialogue' or cfg.get('schema')!='v3'):
+        batch('CFG-01','回复取证口径与平台版本不符','v3 新稿使用 dialogue，历史批次保持原约定')
+    if set(cfg) - set('reply_scope turns sessions coverage_targets schema revision tools memory identity timezone quotas purpose execution protect sample_note profile environment date initial_state sources mode notes resolutions followups'.split()):
         batch('CFG-01', '存在未参与校验的批次扩展字段', '核实扩展字段仅供说明，实际约束请用规定字段', 'review')
     if not cfg.get('turns') and not cfg.get('sessions'):
         batch('SIZE-00', '未指定批次规模', '按原任务单填写 turns 或 sessions')

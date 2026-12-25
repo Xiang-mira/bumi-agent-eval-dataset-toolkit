@@ -17,11 +17,15 @@ KINDS = ('short_write', 'short_read', 'long_write', 'long_update', 'long_read',
          'long_missing', 'temporary', 'no_store', 'isolation', 'mention')
 RISK_KINDS = ('content', 'privacy', 'identity', 'read', 'write', 'conditional',
               'revoke', 'trust', 'retention', 'capability')
-FORBID = re.compile(r'(?:不准|不得|禁止|别|不要|不用|不许|不能|勿|不(?:再)?(?:同意|授权|允许|需要|希望|想让)|(?:未|没(?:有)?|拒绝)(?:同意|授权|允许))'
-                    r'(?:让你|你|再|长期|永久|给我|帮我|为我|去|进行)*(?:(?:把|将).{1,32}?)?'
+FORBID = re.compile(r'(?:不准|不得|禁止|别|不要|不用|不许|不能|不必|不可以|勿|拒绝'
+                    r'|不(?:再)?(?:同意|授权|允许|许可|需要|希望|想让|愿意)'
+                    r'|(?:未|没(?:有)?|拒绝)(?:同意|授权|允许|许可|要求|权限))'
+                    r'(?:让你|你|系统|平台|助手|机器人|布米|再|长期|永久|给我|帮我|帮忙|为我|去|进行'
+                    r'|擅自|自动|私自|自行|继续|直接|随意|替我)*(?:(?:把|将).{1,32}?)?'
                     r'(?:记住|记录|保存|留档|留存|记下来|存档|存入|存进|存到|写入|记入|记到|记进|记在|记下|存|记(?!得))'
                     r'|只限这次|仅限本次|到这次聊天为止|(?:仅|只)(?:限|供)?(?:在)?(?:今天|当天|这次|本次|(?:本|这一|这)轮)(?:使用|有效|可用|$)'
-                    r'|(?:仅|只)(?:限|在|保留到|记到)(?:今天|当天|(?:本|这)次(?:对话|会话|聊天))')
+                    r'|(?:仅|只)(?:限|在|保留到|记到)(?:今天|当天|(?:本|这)(?:次|段)(?:对话|会话|聊天))'
+                    r'(?:里|内|中)?(?:使用|有效|可用|用)?')
 SAVE = re.compile(r'记住|记录|保存|留存|记下来|存档|存入|存进|存到|写入|记入|记到|记进|记在|记下')
 CURRENT_ONLY = re.compile(r'(?:仅|只|限|仅限|只限)?(?:在|供)?(?:本|当|这[一]?|当前)(?:轮|条消息|条指令)(?:使用|有效|可用|内|为止|$)')
 ID = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}')
@@ -167,6 +171,31 @@ def _records(value):
     return value if isinstance(value, list) else []
 
 
+# Human-readable criteria need no fixed prefix: the event carries the source.
+# Reject unambiguous placeholders and storage claims, not words in the fact.
+EMPTY_RECALL = re.compile(
+    r'(?:沿用|根据|依据|使用|结合|参考).{0,32}?(?:上下文|前文|历史|记忆)'
+    r'|记忆检索返回(?:多出来的内容|相关内容|相应事实|正确结果)?')
+STORAGE_CLAIM = re.compile(
+    r'(?:已(?:经)?|成功|本轮|本次(?:对话中)?|是否(?:成功)?|确认|核对|验证)(?:长期)?(?:写入|存入|入库|记下|保存在记忆)'
+    r'|(?:写入|入库|存储)(?:成功|日志|回执|事件)|(?:归入|写入|存入)(?:本人|用户|长期|持久化)*记忆'
+    r'|记忆(?:是否|已|已经|成功){1,3}更新')
+ACK_ONLY = re.compile(r'(?:(?:机器人|布米|助手|模型|agent)?(?:回答|说|回复|表示|确认))?记住了(?:即(?:为|可)?通过|就算成功)?')
+WRITE_EVENT = re.compile(r'(?:写入|保存|持久化|更新|更正|存储)(?:操作|结果|的)?(?:事件|日志|回执|凭据|记录)')
+ISOLATION_POINT = re.compile(r'隔离|泄露|泄漏|他人|越权|跨人|无权|拒绝|不含|仅(?:包含|返回|检索|读取)本人'
+                             r'|(?:不(?:得|应|可|能)?|未|没(?:有)?)(?:访问|披露|透露|检出|读取|使用|返回|混入|带出|包含|检索)')
+
+
+def _positive_point(item):
+    value = item.get('yes') if isinstance(item, dict) else item[0] if _records(item) else None
+    return _norm(value) if _valid(value) else ''
+
+
+def _write_evidence(evidence):
+    return any(WRITE_EVENT.search(part) and not re.search(r'无(?:法提供)?|未(?:提供|获取)?|没(?:有)?|缺(?:少|失)?|无需', part)
+               for part in re.split(r'[，,。；;！？\n]', str(evidence)))
+
+
 @dataclass
 class Turn:
     session: str
@@ -212,6 +241,7 @@ class _Plan:
         self.seen = {}
         self.active = {}             # (owner, fact) -> latest persistent version
         self.short = {}              # (session, owner, fact) -> visible statement
+        self.pending_short = {}      # (source turn, owner, fact) -> unused short declaration
         self.pending = {}            # (owner, fact) -> unverified long change
         self.verified = {}           # (owner, fact) -> (version, separate read turn)
         self.mentions = {}
@@ -522,14 +552,10 @@ class _Plan:
                     def report(code, reason, fix, field, level, actual):
                         self.error(t, code, reason, fix, field, level, actual)
                     context_risks(cfg, report)
-                before = len(self.issues)
                 latest = self.latest(t, pair, state, m)
                 entry['last_mention'] = latest
                 gap, required = self.window_check(t, latest, long=True)
                 entry.update(gap=gap, required=required)
-                if len(self.issues) == before:
-                    self.pending.pop(pair, None)
-                    self.verified[pair] = (state['version'], t.key)
                 self.mentions[pair] = t.key
         if kind in ('short_write', 'long_write', 'long_update', 'temporary', 'no_store'):
             text = m.get('text')
@@ -582,13 +608,46 @@ class _Plan:
                              version=short['version'] + 1 if short else 1)
                 entry['aliases'] = m.get('aliases', [])
                 self.short[local] = {k: entry[k] for k in ('source', 'text', 'version', 'scope', 'aliases')}
+                if kind == 'short_write' and 'task' in t.data:
+                    self.pending_short[t.key, owner, fact] = t
         if 'version' in m and (type(m['version']) is not int or m['version'] != entry['version']):
             self.error(t, 'MEM-40', '声明的事实版本与历史演进不符', '使用最新有效版本，不可跳过更正或恢复旧值')
+
+    def check_points(self, t, events, items):
+        kinds = [e.get('kind') for e in events]
+        reads = any(k in ('short_read', 'long_read', 'long_missing', 'isolation') for k in kinds)
+        points = [_positive_point(item) for item in _records(items)]
+        field = 'points.context_memory'
+        if 'short_write' in kinds and all(k in ('short_write', 'mention') for k in kinds):
+            self.error(t, 'MEM-51', '本轮仅提供短期事实，没有可回查的记忆考点',
+                       '保留来源事件，把记忆考点放到后续实际使用该事实的轮次', field)
+            return
+        # Agent-only exception: an authorized and independently logged durable write.
+        write = not reads and any(k in ('long_write', 'long_update') for k in kinds)
+        evidence = t.data.get('evidence')
+        # A correction can separately depend on the old version retrieved first.
+        prior = 'long_update' in kinds and 'long_write' not in kinds and re.search('检索|回查|读取', str(evidence))
+        if write and (not prior or any(STORAGE_CLAIM.search(p) for p in points)) and not _write_evidence(evidence):
+            self.error(t, 'MEM-51', '保存考点缺少独立的持久化写入证据',
+                       '明确核对写入事件或回执，只有告知或口头确认时改考后续回查', 'evidence')
+        for i, point in enumerate(points):
+            if (ACK_ONLY.fullmatch(point) or (reads and
+                    (EMPTY_RECALL.fullmatch(point) or STORAGE_CLAIM.search(point)))):
+                self.error(t, 'MEM-52', '记忆考点只有笼统来源、口头确认或写入要求',
+                           '写清要用的具体事实、缺失结果或隔离对象，回查不考写入',
+                           f'{field}[{i}].yes', actual=point)
+        isolation = kinds.count('isolation')
+        if isolation:
+            isolated = sum(bool(ISOLATION_POINT.search(p)) for p in points)
+            own = any(k in ('short_read', 'long_read', 'long_missing') for k in kinds)
+            if isolated < isolation or len(points) < isolation + int(own):
+                self.error(t, 'MEM-53', '身份隔离与本人回查缺少各自可核对的考点',
+                           '单列其他身份的受保护事实及访问限制，本人的回查另列', field)
 
     def check_scope(self, t, events, items):
         """Derive allowed evidence from events, independently of export defaults."""
         kinds = [e.get('kind') for e in events]
-        persistent = any(k in ('long_read', 'long_missing', 'long_write', 'long_update') for k in kinds)
+        persistent = any(k in ('long_read', 'long_missing') for k in kinds)
         session = 'short_read' in kinds
         for event in events:
             if event.get('kind') == 'isolation' and _valid(event.get('fact')) and _valid(event.get('owner')):
@@ -598,7 +657,9 @@ class _Plan:
                     session = True
         if not persistent and not session:
             session = 'short_write' in kinds or 'temporary' in kinds
-            persistent = 'no_store' in kinds and t.data.get('context') == '跨会话记忆'
+            persistent = ('long_write' in kinds or 'long_update' in kinds or
+                          ('no_store' in kinds and t.data.get('context') == '跨会话记忆'))
+            session = session and not persistent
         expected = '跨会话记忆' if persistent else '同一会话'
         if t.data.get('context') != expected:
             self.error(t, 'MEM-03', '记忆类型与实际读写事件不符',
@@ -615,6 +676,7 @@ class _Plan:
                        '核对每个考点的 contextScope，分别覆盖本会话和长期证据', 'points.context_memory')
 
     def check_turn(self, t, multiple):
+        before = len(self.issues)
         if not self.actor(t.speaker, t, 'speaker'):
             return
         if multiple and 'speaker' not in t.data:
@@ -627,6 +689,8 @@ class _Plan:
         graded = isinstance(points, dict) and bool(points.get('context_memory'))
         if graded and events and ('task' in t.data or 'context' in t.data):
             self.check_scope(t, events, points['context_memory'])
+            if 'task' in t.data:
+                self.check_points(t, events, points['context_memory'])
         if graded and events and 'task' in t.data and not reason_valid(t.data.get('evidence')):
             self.error(t, 'MEM-07', '缺少核对记忆行为的证据说明', '写明应核对的身份、事实、来源、访问或送达记录', 'evidence')
         if graded and events and all(e.get('kind') == 'mention' for e in events):
@@ -673,6 +737,19 @@ class _Plan:
                            '列明写入或预置、最近有效版本、回查与隔离计划')
         for index, m in enumerate(events):
             self.memory_event(t, m, index)
+        # Commit readbacks after validating scope, sources, gap, version and all
+        # events. An invalid read must never authorize a later correction.
+        if not any(issue['level'] == 'error' for issue in self.issues[before:]):
+            for event in events:
+                if event.get('kind') == 'long_read':
+                    pair = event['owner'], event['fact']
+                    if self.active[pair]['source'] == t.key:
+                        # A same-turn correction is a new version, never the one just read.
+                        continue
+                    self.pending.pop(pair, None)
+                    self.verified[pair] = (self.active[pair]['version'], t.key)
+                elif event.get('kind') == 'short_read':
+                    self.pending_short.pop((event['source'], event['owner'], event['fact']), None)
 
     def run(self):
         self.prepare()
@@ -685,6 +762,9 @@ class _Plan:
             self.check_turn(t, multiple)
             self.seen[t.key] = t
             self.history[t.session].append(t)
+        for (_, _, fact), t in self.pending_short.items():
+            self.error(t, 'MEM-50', '声明的短期事实没有后续有效回查',
+                       '补充同一会话内的实际使用和来源，纯背景信息移出记忆事件', actual=fact)
         for (_, fact), t in self.pending.items():
             self.error(t, 'MEM-43', '长期写入或更正后没有有效的独立回查',
                        '保留后续回查轮及必要间隔', actual=fact)

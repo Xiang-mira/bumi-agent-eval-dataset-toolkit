@@ -15,6 +15,7 @@ from dataset_io import pairs
 
 
 class CustomAPI:
+    reply_trials = True
     external=True
 
     def __init__(self,author,reviewer,endpoint,key_variable,*,consent=False,timeout=90,retries=0):

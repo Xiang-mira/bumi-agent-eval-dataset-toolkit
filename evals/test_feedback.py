@@ -114,16 +114,17 @@ class Safety(unittest.TestCase):
         w = self.w
         w.load({'draft.json': json.dumps(draft).encode()})
         w.change(dict(action='preflight'))
+        # Rebuild the legacy paired package. A standalone platform JSON has no
+        # local authoring source to reconcile against.
         original = w.attachment(dict(action='formal'))[1]
+        working = w.attachment(dict(action='work'))[1]
         altered = io.BytesIO()
-        with zipfile.ZipFile(io.BytesIO(original)) as src, zipfile.ZipFile(altered, 'w') as dest:
-            for name in src.namelist():
-                data = src.read(name)
-                if name.startswith('platform/'):
-                    doc = json.loads(data)
-                    doc['cases'][0]['turns'][0]['text'] = '另一道题。'
-                    data = json.dumps(doc).encode()
-                dest.writestr(name, data)
+        with zipfile.ZipFile(io.BytesIO(working)) as pair, zipfile.ZipFile(io.BytesIO(original)) as src, zipfile.ZipFile(altered, 'w') as dest:
+            for name in pair.namelist():
+                dest.writestr(name,pair.read(name))
+            doc = json.loads(src.read('agent-001.json'))
+            doc['cases'][0]['turns'][0]['text'] = '另一道题。'
+            dest.writestr('platform/agent-001.json',json.dumps(doc).encode())
         w.load({'test.zip': altered.getvalue()})
         result = w.snapshot()
         self.assertIn('SYNC-04', result['report']['issue_counts'])

@@ -39,6 +39,9 @@ def package_integrity(data, captured):
         return []
     problems = []
     files = captured['raw']
+    for name in files:
+        if Path(name).name=='质检摘要.html' and name[:-len('质检摘要.html')]+'manifest.json' not in files:
+            problems.append('缺少评测集校验清单')
     for name, raw in files.items():
         if Path(name).name != 'manifest.json':
             continue
@@ -57,6 +60,9 @@ def package_integrity(data, captured):
             problems.append('原交付清单不完整，不能确认文件来源')
             continue
         base = name[:-len('manifest.json')]
+        if '质检摘要.html' in meta['files'] or base+'质检摘要.html' in files:
+            if not {'dataset.xlsx','draft.json','质检摘要.html'} <= set(meta['files']):
+                problems.append('评测集清单缺少主表、底稿或摘要')
         hashes = {**meta['files'], **{'platform/' + v['file']: v['sha256'] for v in meta['packages']}}
         for file, h in hashes.items():
             if base + file not in files or digest_bytes(files[base + file]) != h:
@@ -341,7 +347,7 @@ class Work:
         captured = {}
         data = load_inputs(files, sheet, capture=captured)
         if data['kind'] == 'platform':
-            data['native'] = captured['platforms'][0][2]
+            data['native'] = [(name,raw) for name,_,raw in sorted(captured['platforms'])]
         if data['kind'] == 'report':
             data['archived'] = captured['report']
         data['problems'] = package_integrity(data, captured)
@@ -669,11 +675,13 @@ class Work:
                     self.receipt['checked'] = signature(self.doc)
                 else:
                     with tempfile.TemporaryDirectory() as td:
-                        path = Path(td) / 'input.json'
-                        path.write_bytes(self.imported['native'])
-                        receipt = verify_file(path, self.repo, REV)
-                        self.receipt = {'packages': [receipt],
-                                        'cases': receipt['cases'], 'turns': receipt['turns']}
+                        receipts = []
+                        for n,(name,raw) in enumerate(self.imported['native'],1):
+                            path = Path(td) / f'input-{n}.json'
+                            path.write_bytes(raw)
+                            receipts.append(dict(verify_file(path,self.repo,REV),file=name))
+                        self.receipt = {'packages':receipts,'cases':sum(r['cases'] for r in receipts),
+                                        'turns':sum(r['turns'] for r in receipts)}
             except Exception as exc:
                 self.platform_error = str(exc)[:1200] or '平台离线校验失败'
             self.version += 1
@@ -771,6 +779,8 @@ class Work:
                         script = 'dataset_insights.py'
                     if code in ('SCN-05','POINT-18','POINT-19','POINT-20'):
                         script='criterion_review.py'
+                    if code in {f'POINT-{i}' for i in range(21,28)}:
+                        script='reply_design.py'
                     if code=='LANG-05':
                         script='language_checks.py'
                     if code in ('BR-13','BR-12'):
@@ -787,7 +797,9 @@ class Work:
                     # An editable order returns to this same instance and source hash.
                     save(folder / 'draft.json', self.doc)
                 if self.imported['kind'] == 'platform':
-                    (folder / 'history' / 'platform-input.json').write_bytes(self.imported['native'])
+                    for n,(_,raw) in enumerate(self.imported['native'],1):
+                        suffix = '' if len(self.imported['native'])==1 else f'-{n:03}'
+                        (folder / 'history' / f'platform-input{suffix}.json').write_bytes(raw)
                 if rows:
                     save(folder / 'history' / 'source-grid.json', [PUBLIC_HEAD] + [public_row(row) for _,row in rows])
                 return 'bumi-skill-review.zip', as_zip(folder)
@@ -805,8 +817,9 @@ class Work:
             save(folder / 'history.json', self.history)
             if mode == 'work':
                 return 'bumi-working-copy.zip', as_zip(folder)
-            published = release(self.doc, folder, self.repo, source_rows=self.imported['rows'],revisions=self.history)
-            return 'bumi-platform.zip', as_zip(published)
+            published = release(self.doc, folder, self.repo, source_rows=self.imported['rows'])
+            from delivery_bundle import platform_archive
+            return 'bumi-platform.zip', platform_archive(published)
 
 
 def digest_bytes(data):

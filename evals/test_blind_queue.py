@@ -152,6 +152,7 @@ class MixedRecovery(unittest.TestCase):
         self.st=Store(self.enterContext(tempfile.TemporaryDirectory()),'offline')
         self.provider=PooledFixture()
         self.native=Native(self.provider.author,self.provider.reviewer)
+        self.native.reply_trials = False  # This transport models only the original author / blind / review calls.
         self.enterContext(patch.object(self.native,'call',self.provider.call))
         self.enterContext(patch.dict(os.environ,BUMI_WORKERS='4',BUMI_AUTHOR_WORKERS='4',
                                       BUMI_REVIEW_WORKERS='4',BUMI_ADAPTIVE='0'))

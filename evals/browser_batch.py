@@ -174,9 +174,12 @@ def test_batch(out=None, repo=None, channel='msedge'):
                 with ZipFile(receipt.value.path()) as archive:
                     assert archive.namelist()
                     if kind == 'work':
-                        assert 'draft.json' in archive.namelist() and 'dataset.xlsx' in archive.namelist()
+                        assert set(archive.namelist())=={'dataset.xlsx','draft.json','质检摘要.html','manifest.json'}
                         assert not any(name.startswith('history/') for name in archive.namelist())
                         assert json.loads(archive.read('draft.json')) == store.get(k)['doc']
+                    else:
+                        assert archive.namelist()==['agent-001.json']
+                        assert sum(len(c['turns']) for c in json.loads(archive.read('agent-001.json'))['cases'])==4
             # Another tab must be able to recover its review, including an unfinished note.
             watcher = open_page(390)
             watcher.locator('#nav [data-id="sample"]').click()
@@ -193,7 +196,7 @@ def test_batch(out=None, repo=None, channel='msedge'):
             assert desk.locator('#qaText').is_editable() is False
             assert desk.locator('#qaSpeaker').is_disabled()
             reply = desk.locator('#qaReply')
-            revised = reply.input_value().replace('我改好又查了一遍', '我已修改并复查')
+            revised = '我核对过了。'+reply.input_value()
             reply.fill(revised)
             desk.once('dialog',lambda dialog:dialog.dismiss())
             desk.keyboard.press('Escape')

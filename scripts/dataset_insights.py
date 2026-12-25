@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 from dataset_io import DIM, PARENT, LEVELS, TOOLS, iter_turns, point, read_json
 from check_structure import finding
+from claim_compare import comparison_text
 from review_state import reason_valid
 from identity_memory import memory_report
 from language_checks import fixed_continuation
@@ -430,7 +431,7 @@ def validate_design(spec,issues):
                 yes=pt.get('yes','')
                 if not isinstance(yes,str):
                     continue
-                normalized=re.sub(r'[\W_]+','',yes).casefold()
+                normalized=comparison_text(yes).casefold()
                 if normalized and normalized in seen and seen[normalized]!=d:
                     add('POINT-13','跨维度重复评价同一行为','保留唯一归属，拆开请求、事实及文字交付')
                 seen[normalized]=d

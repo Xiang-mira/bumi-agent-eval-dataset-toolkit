@@ -223,7 +223,9 @@ def load_inputs(files: dict[str, bytes], sheet=None, *, capture=None) -> dict:
                 continue
             # The localized delivery folder mirrors the canonical files. It is
             # covered by the package manifest, not another independent upload.
-            if '交付' in path.parts[:-1]:
+            if ('交付' in path.parts[:-1] or path.name=='质检摘要.html' or
+                    path.parts[-2:] in (('准备材料','预置记忆.xlsx'),('准备材料','memory_preload.json'),
+                                        ('准备材料','说话人映射.json'))):
                 extras.append(str(path))
                 continue
             if path.suffix in ('.xlsx', '.xlsm'):
@@ -275,6 +277,19 @@ def load_inputs(files: dict[str, bytes], sheet=None, *, capture=None) -> dict:
             notes.append(f'交付包内有 {len(platforms)} 份平台文件。本次按主表与建集稿检查，未验证原平台包。')
         elif len(platforms) == 1 and not parts:
             platform = platforms[0][1]
+        elif (not parts and not extras and len(files)==1 and _path(next(iter(files))).suffix=='.zip'):
+            # Merge only for viewing. Each original part is separately verified.
+            index = {str(path):obj for path,obj in platforms}
+            names = [f'agent-{n:03}.json' for n in range(1,len(index)+1)]
+            if set(index)!=set(names) or len({v['schemaVersion'] for v in index.values()})!=1:
+                raise ValueError('请核对分包编号连续且平台版本相同')
+            cases = [c for name in names for c in index[name]['cases']]
+            ids = [c.get('sample_id') for c in cases]
+            if (any(not isinstance(key,str) or not key for key in ids) or len(set(ids))!=len(ids)
+                    or any(not v['cases'] for v in index.values()) or sum(len(c['turns']) for c in cases)>MAX_ROWS):
+                raise ValueError('请核对分包的会话编号、重复项和总轮数')
+            platform = dict(schemaVersion=index[names[0]]['schemaVersion'], cases=cases)
+            notes.append(f'合并展示收到的 {len(names)} 份文件。预检逐包执行，请对照原批次核实总量。')
         else:
             raise ValueError('请单独选择一份平台 JSON，或选择包含主表、底稿和 platform 子目录的交付包')
     if doc is not None:

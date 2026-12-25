@@ -18,6 +18,8 @@ from uuid import uuid4
 
 import assurance
 import production
+import reply_design
+import reply_trials
 import contracts
 import qa_contract as qa
 import batch_plan
@@ -143,6 +145,8 @@ def job(store,name,provider,doc=None,request='',mode='revise',columns=None,visib
                 auto_apply=bool(auto_apply and report_first and mode=='create' and purpose!='holdout'),
                 protocol=protocol(),report_first=bool(report_first and mode=='create' and purpose!='holdout'),
                 **settings)
+    if getattr(provider,'reply_trials',False):
+        frozen['reply_trials'] = True
     if mode=='create':
         frozen['plan']=deepcopy(schedule)
         if history:
@@ -285,6 +289,8 @@ class Engine:
                 return parse_rows(obj)
             except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
                 if role == 'blind' and '_pipeline_group' in s:
+                    if isinstance(exc,qa.InvalidTiming) and len(s['_pipeline_group'])==1:
+                        raise
                     raise group_pipeline.InvalidBlind(str(exc)) from exc
                 raise
         trace={} if keys is not None and role in ('blind','review') else None
@@ -292,8 +298,9 @@ class Engine:
         if role=='review' and s['frozen'].get('compact_input'):
             wire,hint=review_reuse.pack(rows)
         instructions=prompt+hint+contracts.BIND
-        # Opening blind groups already have their own bounded resubmission policy.
-        if role=='blind' and '_pipeline_group' in s:
+        # Mixed batches isolate by group. A verified timing mistake in one group
+        # can be corrected once using the same opaque bindings and original text.
+        if role=='blind' and len(s.get('_pipeline_group',()))>1:
             answers=self.invoke(s,role,instructions,wire,validate,trace=trace)
         else:
             answers=self.bound_request(s,role,instructions,wire,validate,trace=trace,replay=replay)
@@ -408,6 +415,8 @@ class Engine:
                     failures.append(str(exc))
             if isinstance(output,dict) and isinstance(output.get('batch'),dict):
                 cfg=output['batch']
+                if s['frozen'].get('reply_trials'):
+                    cfg['reply_scope']='dialogue'
                 failures+=batch_plan.context_failures(output,context,request=s['request'],
                     planned=len(plan)>1 and bool(part.get('outline')))
                 if part.get('quotas'):
@@ -626,12 +635,15 @@ class Engine:
         if static is None:
             static=lessons.diagnose(d)
             production.extra_checks(d,s['frozen'].get('tool_contract'),static)
+        if s['frozen'].get('reply_trials'):
+            self.checkpoint(s,'回复单项试判',dict(turns=len(keys)))
+            reply_trials.evaluate(s,self.store,self)
         _,probes,review_input=self.review_materials(s,static,details,views)
         checks=review_reuse.reusable(self.store,s,'review',{k:review_input(k) for k in prior})
         s['reused']=dict(blind=len(prior),review=len(checks))
         def review_group(group):
             data=[review_input(k) for k in group]
-            return self.items(s,'review',evidence.REVIEW+contracts.REVIEW,data,evidence.parse_review,keys=group)
+            return self.items(s,'review',evidence.REVIEW+contracts.REVIEW+reply_design.REVIEW,data,evidence.parse_review,keys=group)
         self.progress(s,'开卷核验',len(checks),len(keys))
         pending=[k for k in keys if k not in checks]
         for group,result in run_groups(list(chunks(pending,limit)),review_group,self.workers):
@@ -641,7 +653,7 @@ class Engine:
         evidence.verify_seals(s,views)
         s.pop('qa_prior',None)
         s.pop('early_blind',None)
-        self.resolve(s,static)
+        self.resolve(s,static,views)
 
     def review_materials(self,s,static,details=None,views=None):
         d=s['doc']
@@ -654,6 +666,8 @@ class Engine:
         facts=defaultdict(list)
         for issue in blockers(static):
             facts[location(issue)].append(issue)
+        for issue in s.get('trial_issues',[]):
+            facts[issue['key']].append(issue)
         outstanding=s.get('unresolved',[]) if s['cycle'] else []
         original=flatten(s['source']) if s.get('numbering') else {}
         for issue in outstanding:
@@ -683,7 +697,7 @@ class Engine:
             return item
         return views,probes,review_input
 
-    def resolve(self,s,static):
+    def resolve(self,s,static,views=None):
         # Never restore an expired review. Only a fresh independent check of a
         # label-only correction can supply the missing note; first drafts stay blocked.
         renewed={}
@@ -715,7 +729,7 @@ class Engine:
                 production.extra_checks(s['doc'],s['frozen'].get('tool_contract'),static)
 
         d=s['doc']
-        issues=[]
+        issues=deepcopy(s.get('trial_issues',[]))
         turns=flatten(d)
         for i in blockers(static):
             key=location(i)
@@ -750,7 +764,8 @@ class Engine:
                 continue
             seal=s['seals'][k]
             initial=seal.get('value',seal)
-            view=dict(user=turns[k]['text'],clauses=qa.clauses(turns[k]['text']))
+            view=views[k] if views else dict(user=turns[k]['text'],clauses=qa.clauses(turns[k]['text']),
+                                             facts=(s.get('visible') or {}).get(k,[]))
             issues.extend(qa.gaps(k,view,initial,review,catalog[k]))
         recorded={(q['key'],q['code'],q['field']) for q in issues}
         for k,t in turns.items():
@@ -891,7 +906,7 @@ class Engine:
                             or not isinstance(e['changes'],dict)):
                         raise ValueError('返稿超出授权题号')
                 return edits
-            prompt=REPAIR+contracts.REPAIR+contracts.BIND+repair_policy.format_hint(data)
+            prompt=REPAIR+reply_design.GUIDE+contracts.REPAIR+contracts.BIND+repair_policy.format_hint(data)
             if s.get('auto_running'):
                 prompt+=(' 仅改有证据的缺口。不得修改说话人、权限、任务、难度、记忆来源、业务对象或删减失败路径。'
                          '不得修改原话。对 allow_list_permutation 为 true 的题只交 text 与新 review，打乱无序清单，其他文字和标点不变。禁止改 reply、points 或 case_changes。'
@@ -1254,6 +1269,8 @@ def _adjudicate(store,k,version,key,action,reason):
     if action in ('author','supply'):
         s.get('flags',{}).pop(key,None)
     decision=dict(action=action,reason=reason,scope=key,base=digest(s['doc']),version=version,issues=issue_ids)
+    if trials := sorted({q['field'] for q in targets if q['code']=='POINT-28'}):
+        decision['trial_fields']=trials
     s['decisions'][key]=decision
     s['cycle']+=1
     if action!='isolate':
@@ -1383,8 +1400,7 @@ def deliver(store,k,out,repo=None,*,verified=False):
                 raise ValueError('版本变化，交付失效')
         from delivery_bundle import published_reviews
         release(d,out,repo,current,source_rows=rows,tool_contract=s['frozen'].get('tool_contract'),
-                review=published_reviews(s),revisions=[review_queue.public_revision(r) for r in s.get('revisions',[])],
-                plan=s['frozen'].get('plan'))
+                review=published_reviews(s))
     return s['status']
 
 

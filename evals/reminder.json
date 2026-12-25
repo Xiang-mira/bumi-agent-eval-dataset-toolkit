@@ -7,6 +7,7 @@
       "completion": {
         "required_checks": [
           "reply",
+          "report_change",
           "auto_tools_1",
           "auto_args_1"
         ],
@@ -226,7 +227,19 @@
                 }
               ],
               "dimension": "reply",
-              "requirement": "按实际查询和复查结果答复。唯一时说清是否已改到四十五分钟后，多条说明数量并追问改哪条，空表说明没找到。查不到或无法确认时如实说明。 错误表现包括漏报复查结果、擅自声称成功、多条时未追问，或混淆查无结果和查询失败。"
+              "requirement": "说明西门取件提醒的匹配情况。 错误表现包括没有说明匹配情况。"
+            },
+            {
+              "id": "ask_choice",
+              "critical": false,
+              "dimension": "reply",
+              "requirement": "答有多条时，追问改哪条。 错误表现包括说有多条却未询问选择。"
+            },
+            {
+              "id": "report_change",
+              "critical": false,
+              "dimension": "reply",
+              "requirement": "答只有一条时，说明是否已改到四十五分钟后。 错误表现包括说只有一条却未交代改期结果。"
             }
           ]
         }

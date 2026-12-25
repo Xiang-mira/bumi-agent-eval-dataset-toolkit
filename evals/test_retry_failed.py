@@ -19,6 +19,7 @@ class RetryFailed(unittest.TestCase):
         self.store=dual.Store(self.root,'retry')
         self.fake=PipelineFixture()
         self.provider=dual.Native(self.fake.author,self.fake.reviewer)
+        self.enterContext(patch.object(dual.Native,'reply_trials',False))  # Retry transport fixture.
         self.enterContext(patch.object(dual.Native,'call',side_effect=self.fake.call))
 
     def reject(self,bad,n=3):

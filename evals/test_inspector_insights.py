@@ -12,6 +12,20 @@ from inspector import Server, Handler
 from inspector_work import Work
 
 
+class ResponseTransport(unittest.TestCase):
+    def test_client_cancellation_during_asset_write_closes_only_the_connection(self):
+        from unittest.mock import Mock
+        handler = Mock(headers={})
+        for exc in (ConnectionAbortedError,ConnectionResetError,BrokenPipeError):
+            handler.close_connection=False
+            handler.wfile.write.side_effect=exc()
+            Handler.respond(handler,200,b'example','text/javascript')
+            self.assertTrue(handler.close_connection)
+        handler.wfile.write.side_effect=OSError('unrelated')
+        with self.assertRaisesRegex(OSError,'unrelated'):
+            Handler.respond(handler,200,b'example','text/javascript')
+
+
 def encode(obj):
     return json.dumps(obj, ensure_ascii=False).encode('utf-8')
 
@@ -103,9 +117,9 @@ class InspectorInsights(unittest.TestCase):
         self.check_handoff(handler.quality_task(req))
         result=handler.quality_task(dict(req,kind='work'))
         with ZipFile(BytesIO(result[1])) as bundle:
-            self.assertIn('交付/03_预置记忆/预置记忆.xlsx',bundle.namelist())
-            self.assertIn('交付/03_预置记忆/memory_preload.json',bundle.namelist())
-            self.assertNotIn('交付/02_平台导入数据集.json',bundle.namelist())
+            self.assertIn('准备材料/预置记忆.xlsx',bundle.namelist())
+            self.assertIn('准备材料/memory_preload.json',bundle.namelist())
+            self.assertNotIn('agent-001.json',bundle.namelist())
         reloaded=Work()
         reloaded.load({result[0]:result[1]})
         self.assertFalse(reloaded.snapshot()['mismatch'])

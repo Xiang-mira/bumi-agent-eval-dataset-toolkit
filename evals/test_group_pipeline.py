@@ -41,6 +41,7 @@ class GroupPipeline(unittest.TestCase):
         self.store = Store(tmp.name, 'offline')
         self.fake = PipelineFixture()
         self.provider = Native(self.fake.author, self.fake.reviewer)
+        self.provider.reply_trials = False  # Legacy, fixed-call transport fixture.
         self.enterContext(patch.object(self.provider, 'call', self.fake.call))
         self.enterContext(patch.dict(os.environ, BUMI_WORKERS='8', BUMI_AUTHOR_WORKERS='8',
                                       BUMI_REVIEW_WORKERS='8', BUMI_ADAPTIVE='0'))

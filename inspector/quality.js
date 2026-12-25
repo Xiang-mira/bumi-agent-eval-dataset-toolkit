@@ -1281,9 +1281,9 @@ function exportPage(m){
     j.status==='author_rejected'?'出题已退回，尚无完整原稿。':!available?'当前版本仍需完整质检、回执及规则核对。':'';
   const packs=[
     ['initial','file','首审原稿与报告','只读保存首次质检的题稿、主表与逐轮报告。包含当时的待办，后续修改不会覆盖原稿。',r.running?'请等待本次检查结束后再下载。':initial?'首次审核 · 版本 '+initial.version+' · '+initial.checked+' 轮':(j.mode!=='create'?'仅新建评测集时生成首审包。':!j.report_first?'本批次未启用独立首审包。':'整批完成首次质检后即可下载。'),'下载首审包',initial&&!r.running],
-    ['work','book','正式评测集','包含主表、配套底稿、质量报告及本批需要的预置记忆。此包未做平台离线预检。',reason||'当前版本已通过整批质检。','导出评测集',available],
+    ['work','book','正式评测集','查看 Excel 和质检摘要，保留底稿与校验清单。多人身份和预置记忆按需附带。此包未做平台离线预检。',reason||'当前版本已通过整批质检。','导出评测集',available],
     ...(j.insights?.memory?.preload?.length?[['preload','user','预置记忆','只含初始化所需的 Excel 与 JSON。可单独交给环境准备人员。',reason||'下载前重新核对当前版本与记忆授权。','导出预置记忆',available]]:[]),
-    ['formal','box','平台导入包','含整批正式材料，按清单仅向平台导入 platform 目录下的 JSON 文件。',!j.platformReady?j.platformReason||'需要匹配版本的平台离线校验环境。':reason||'导出时核验平台版本和离线导入结果，通过后下载。','校验并导出平台包',available&&j.platformReady]
+    ['formal','box','平台导入包','解压后按编号导入每个 JSON 一次。需要身份映射或预置记忆时，另下载同版本评测集。',!j.platformReady?j.platformReason||'需要匹配版本的平台离线校验环境。':reason||'导出时核验平台版本和离线导入结果，通过后下载。','校验并导出平台包',available&&j.platformReady]
   ];
   const examined=!!m.rows.length&&m.rows.every(k=>j.blind[k]&&j.review[k]);
   const passed=j.status==='passed'&&!j.issues.length;

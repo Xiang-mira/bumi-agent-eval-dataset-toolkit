@@ -2,8 +2,6 @@
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from io import BytesIO
-from zipfile import ZipFile, ZIP_DEFLATED
 
 from review_state import affected, digest, flatten, reason_valid
 
@@ -332,7 +330,7 @@ def mutate(store, k, revision, op, *, keys=None, key=None, turn=None, reason=Non
 def download(store, k, revision, kind, repo):
     """Only a checked production version can leave the live batch workspace."""
     from dual import deliver
-    from inspector_work import as_zip
+    from delivery_bundle import platform_archive, published_reviews, work_archive
     if kind not in ('work', 'formal'):
         raise ValueError('未知交付格式')
     if kind == 'formal' and not repo:
@@ -345,18 +343,9 @@ def download(store, k, revision, kind, repo):
             release = folder / '正式交付'
             if not (release / 'manifest.json').is_file():
                 raise ValueError('平台包未完成离线导入和对账，无法下载')
-            content = as_zip(release)
+            content = platform_archive(release)
         else:
-            from delivery_bundle import companion, published_reviews
-            companion(folder,state['doc'],[],[],review=published_reviews(state),
-                      revisions=[public_revision(r) for r in state.get('revisions',[])],plan=state['frozen'].get('plan'))
-            data = BytesIO()
-            with ZipFile(data, 'w', ZIP_DEFLATED) as archive:
-                for path in sorted(folder.rglob('*')):
-                    relative = path.relative_to(folder)
-                    if path.is_file() and (path.parent==folder or relative.parts[0]=='交付'):
-                        archive.write(path,relative.as_posix())
-            content = data.getvalue()
+            content = work_archive(folder,state['doc'],published_reviews(state))
         if store.rules() != state['frozen']['rules'] or store.get(k)['version'] != revision:
             raise ValueError('审核版本变化，请刷新后复核')
         return f'bumi-{kind}-v{revision}.zip', content

@@ -16,9 +16,9 @@ import review_reuse
 
 READINGS = (
     ('查一下你现在还剩多少电量。', '现在还剩百分之七十三的电。', '电量',
-     '按设备回执报告当前电量', '把音量百分比当作电量'),
+     '报出当前电量', '把音量百分比当作电量'),
     ('请一起报出当前的音量和电量。', '音量是百分之三十六，电量是百分之五十八。', '音量和电量',
-     '按同次回执分别报告音量和电量', '颠倒两个读数的归属'),
+     '分别报告音量和电量', '颠倒两个读数的归属'),
     ('当前音量和电量哪个高，高多少个百分点？', '音量更高，高了九个百分点。', '音量和电量',
      '比较本轮两个百分比，给出高低和百分点差，相同时说明相等', '将百分点差误算成相对增幅'),
 )
@@ -40,7 +40,7 @@ class Readings(Fixture):
                 turn = dict(task='设备管理', text=text, reply=reply, difficulty='低',
                             tool_policy=dict(mode='required', calls=[dict(name='get_robot_status', arguments={})]),
                             points=dict(tools=[['调用 get_robot_status 读取当前状态。', '跳过查询或更改设备设置。']],
-                                        reply=[dict(yes=goal+'。缺读数时据实说明。', no=mistake+'或虚报数据。',
+                                        reply=[dict(yes=goal+'。', no=mistake+'或虚报数据。',
                                                     evidence=[ref])]))
                 if i == 3:
                     turn.update(primary='reply', difficulty='中', basis={'reply':['中', '需要比较两项读数并计算百分点差']})
@@ -64,6 +64,7 @@ class DeviceFirstPass(unittest.TestCase):
     def test_compact_readings_need_no_second_submission(self):
         provider = Readings()
         native = Native(provider.author, provider.reviewer)
+        native.reply_trials = False  # This transport models only the original author / blind / review calls.
         with TemporaryDirectory() as tmp, patch.object(native, 'call', provider.call), \
                 patch.dict(os.environ, BUMI_COMPACT_INPUT='1', BUMI_COMPACT_OUTPUT='1'), \
                 patch.object(author_retry, 'prepare', side_effect=AssertionError('不应进入重交流程')):

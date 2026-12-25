@@ -7,6 +7,10 @@ from review_state import digest
 # Map each supported historical job fingerprint to an independently checked
 # snapshot including the launcher and UI. Early protocols covered only a subset.
 ARCHIVES = {
+    'e4de48b0aaa336d3a930b8c807edaddcfb3a3714fa43a6ad7f9e1183e55a8003':
+        'e4de48b0aaa336d3a930b8c807edaddcfb3a3714fa43a6ad7f9e1183e55a8003',
+    'ba41552d4f012ef0ba2c41af5032c0f10fc20c6b083a39c5a31d42102f1adaeb':
+        'ba41552d4f012ef0ba2c41af5032c0f10fc20c6b083a39c5a31d42102f1adaeb',
     '186c9b744f575e16b3bd8c23b47349bbb8b6b233b4365b11003ada0e6152a5f5':
         '186c9b744f575e16b3bd8c23b47349bbb8b6b233b4365b11003ada0e6152a5f5',
     '76e670e494a93472ae43642aa1517607038954b057834de7e2f641d9b15bbbe6':

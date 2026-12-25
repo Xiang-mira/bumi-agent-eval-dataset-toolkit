@@ -75,10 +75,11 @@ class Authoring(unittest.TestCase):
         self.assertIsNone(assurance.unique_path(self.turn,True,1))
 
     def test_readback_and_answer_conditions(self):
-        reply=self.turn['points']['reply'][0]
-        reply['condition']=dict(branch='unique',when='met')
+        for reply in self.turn['points']['reply']:
+            reply['condition']=dict(branch='unique',when='met')
         self.assertIn('BR-12',issues(self.doc))
-        del reply['condition']
+        for reply in self.turn['points']['reply']:
+            del reply['condition']
         self.turn['tool_policy']['calls'][2]['arguments']['reminder_id']['$tool_state']['where']['text']='去东门取件'
         self.assertIn('ARG-08',issues(self.doc))
 

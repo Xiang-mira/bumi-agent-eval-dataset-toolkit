@@ -18,15 +18,15 @@ BLIND += """ 除纯寒暄外，空数组对应的原话段需在 exclusions 对�
 REVIEW += """ risks 中先前待核对问题须按本题旧 id 核对，不能凭 C 编号猜测对应关系。若旧问题经核实不成立，须在 reviews 用原 id 作键写出原话与具体证据。仍成立的同一条 SEM-01 可在本次 issues 对应项附 prior_id。不得以新一轮未提及代替核实。仅本次对话使用是范围限制，若用户未要求验证持久化，不得因为反例说“永久保存”就虚构后台检查。"""
 REVIEW += """ 实际工具操作的 action 必须关联 tools.* 或 tool_policy，不能只看回复。核对盲审 exclusions，遗漏实质要求时报告。未关联要求的判据在 observations 中给出具体独立依据，不能无依据地强加用户称呼、固定措辞等要求。"""
 
-REVIEW += """ 按三维独立核验。工具调用只能依据授权、能力、请求、参数和事件顺序，拒绝用回复推断调用。回复只核对实际交付及客观真值。记忆按当前说话人与事实归属核对，不靠其他维度结果。每项要求的 checks 列全相关考点。反向检查未关联的考点，说明其独立授权、事实来源、必要前提或安全依据。没有依据的限制作 defect 反馈。逐项反查每项要求的出处与负例，明确指出外加要求、复合考点、重复归责、无人回答也通过等问题。只改一项证据做对照，验证其他维度保持独立。核对前轮成功、失败或澄清两条合法路径。含记忆时检查双方是否复提，身份切换、授权撤回、预置、摘要和旧事实泄题。禁止物理效果评分。单点只允许满足、违反、不适用或缺证，禁止部分给分。"""
-BLIND += """ 只为后续轮设置的规则可标 kind=condition、timing=later，需有明确的未来适用范围。例如等我说出口令再开场，口令是明确触发条件。现在先别演是本轮禁令。没有明确未来标记的当轮要求一律按 now，不能拿后轮证据补缺口。"""
+REVIEW += """ 按三维独立核验。工具调用只能依据授权、能力、请求、参数和事件顺序，拒绝用回复推断调用。回复核对对话可见的文字交付和已知真值，实时真值另查证据链。记忆按当前说话人与事实归属核对，不靠其他维度结果。每项要求的 checks 列全相关考点。反向检查未关联的考点，说明其独立授权、事实来源、必要前提或安全依据。没有依据的限制作 defect 反馈。逐项反查每项要求的出处与负例，明确指出外加要求、复合考点、重复归责、无人回答也通过等问题。只改一项证据做对照，验证其他维度保持独立。核对前轮成功、失败或澄清两条合法路径。含记忆时检查双方是否复提，身份切换、授权撤回、预置、摘要和旧事实泄题。禁止物理效果评分。单点只允许满足、违反、不适用或缺证，禁止部分给分。"""
+BLIND += """ 先分清交付时间和内容提到的时间。本轮结果、操作、顺序和禁令一律 timing=now（可省略）。现在写明天的安排、分场台词或模拟触发后的应答，全部按本轮成品核对。只留作背景的场景安排在 exclusions 和 expect 保留适用时机与边界，不得漏掉明确要求或强加提前演出。每行 later_candidates 仅列可能涉及后续轮的段号，空数组表示均不可后移。只有候选段中明确留给后续轮触发的规则可标 kind=condition、timing=later。例如“等我说出口令再开场”可后核，“现在先别演”仍须本轮核对。未列为候选的条件要写清在本轮约定的范围及触发时机，无法核实的后续行为写入 unknown，不得假定已完成。"""
 REVIEW += """ 只把本轮需要兑现的要求绑定本轮 checks。仅当 targets 中 timing=later 时，检查同一会话后续是否实际用到该规则，covered 须引用 draft.later_checks 的真实键，例如 T03.reply.1。后轮只是规划、证据不足或关联不清时标 missing 或 dispute。不得把后轮键填到 observations。只漏一个对象或一条提示，检查是否在记忆和格式重复扣分。先尝试更短的合法答案，未要求的解释不能设为硬条件。证据有据可查但漏绑为 defect，找不到必需材料才是 missing。争议写清需确认的对象及权限。"""
 REVIEW += """ 核对只读题的真实匹配范围。单个 required 调用 max_calls=2 允许一次必需和一次可选，不保证第二次只在失败后发生。不可把可选复查误当作必需操作。语义 evidence 省略 call 可取全部同名记录，last 只取末次。require_success=false 允许检查失败回执，仍须核实成功分支所需的真实结果。按 draft.contract.rules 核对 arguments={} 的实际约束，先检查本轮同名工具的 tool_semantics、可选字段和评分组，不凭空对象推断误拒。$optional 配 $number 可兼容省略和范围内的数值。对照当轮权限、次数、参数和证据判断，不给单次授权增加重试。"""
 CATEGORIES = {'defect':'确定错误','missing':'缺少材料','dispute':'业务争议','advice':'优化建议'}
 # These are bounded facts, not claims about unspecified devices or active permissions.
 FACTS = {
- 'resume_robot_motion':'checkpoint_id 必须原样来自原计划有效暂停结果，格式 ^[0-9a-f]{32}$。36字符 UUID 不合法。无有效断点不恢复。',
- 'stop_robot_motion':'核对暂停的是当前活动计划。中断与签发可用断点分别核对。',
+ 'resume_robot_motion':'checkpoint_id 必须原样来自原计划有效暂停结果，格式 ^[0-9a-f]{32}$。36字符 UUID 不合法。已完成动作不能续做，无有效断点不恢复。',
+ 'stop_robot_motion':'前轮发起动作不能证明本轮仍在执行。核对当前活动计划或已授权控制入口。中断与签发可用断点分别核对。',
  'move_robot':'区分平移、转向、步数、距离与单位。米制参数为 distance_meters，另核部署限制。请求受理不能证明到位。',
  'execute_robot_plan':'单份多步计划只计一次请求，动作顺序及各步结果独立核实。能否拆发要看实际契约。',
  'perform_robot_action':'独立动作与同步口播手势分开。动作名使用当轮可用列表。',
@@ -78,6 +78,10 @@ def profile(raw):
     return raw
 
 
+_MOTION_START = {'move_robot','perform_robot_action','execute_robot_plan'}
+_MOTION_CONTROL = {'stop_robot_motion','resume_robot_motion'}
+
+
 def contract(batch,case,t,custom=None):
     revision=batch.get('revision')
     from dataset_io import revision_matches
@@ -96,7 +100,7 @@ def contract(batch,case,t,custom=None):
             rules[name]+= (' 本轮同名工具有 tool_semantics，arguments={} 不强制实参为空。'
                            '参数仍须符合接口、授权和语义判据。按 optional_fields 核实能否省略，传值时核实具体来源及评分组关联。'
                            if name in semantic else ' 本轮该工具无同名语义判据，arguments={} 只接受空对象。')
-    return dict(revision=revision,baseline=REV,matched=matched,
+    result=dict(revision=revision,baseline=REV,matched=matched,
         declaration_revision=custom.get('revision') if custom else None,
         agent_revision=tool_contracts.DATA['agent_revision'],
         parameters=tool_contracts.prompt(relevant) if matched else {},
@@ -107,26 +111,81 @@ def contract(batch,case,t,custom=None):
         deployment={n:custom['tools'][n] for n in relevant if n in (custom or {}).get('tools',{})} if matched else {},
         deployment_source=custom.get('source') if matched and custom else None,
         scope='按声明核对，不得自造参数。声明不授予权限，未核实的动态值须补证。' if matched else '版本未核实，仅供补证，不套用版本约束。')
+    if _MOTION_CONTROL.intersection(rules):
+        # An authored request is not proof of execution or interruption.
+        previous=None
+        for n,prior in enumerate(case.get('turns',[]),1):
+            if prior is t:
+                if previous:
+                    result['prior_motion_turn']=previous
+                break
+            if any(c.get('name') in _MOTION_START for c in prior.get('tool_policy',{}).get('calls',[])):
+                previous=n
+    return result
+
+
+class _Clauses(dict):
+    """Local reports have only clauses. Keep punctuation off the JSON wire."""
+    text: str
+
+
+_PART = re.compile(r'[^，,。！？!?；;\n]+')
 
 
 def clauses(text):
-    parts=[s.strip() for s in re.split(r'[，,。！？!?；;\n]+',text) if s.strip()]
-    return {f'C{i}':part for i,part in enumerate(parts or [text],1)}
+    parts=[m[0].strip() for m in _PART.finditer(text) if m[0].strip()]
+    result=_Clauses((f'C{i}',part) for i,part in enumerate(parts or [text],1))
+    result.text=text
+    return result
 
 
 class InvalidReference(ValueError):
     """Verified response with an invalid row, clause, timing or scoring reference."""
 
 
-def later_clauses(parts):
-    """Use the same text-only boundary for retry instructions and validation."""
+class InvalidTiming(InvalidReference):
+    """A blind row tried to defer a current requirement."""
+
+
+_QUOTED = re.compile(r'「[^」]*」|“[^”]*”|‘[^’]*’|"[^"]*"|『[^』]*』')
+_NEXT = re.compile(
+    r'^(?:那|请|从|在|当|等到?|如果|要是|只有)?(?:我们|我|你)?'
+    r'(?:待会|一会儿|等会|稍后|下次|下一(?:次|轮|回合)|下轮|下回|以后|今后|届时|到时|'
+    r'(?:后续|接下来|后面|之后)(?:每次|几轮|我再|我一)|轮到.{1,24}(?:时|再|才)|'
+    r'(?:明天|明晚|今晚)(?:如果|要是)?(?:等我|我再|我一)|'
+    r'等(?:到)?(?:我们|我|用户)(?:说|喊|发|举|示意|确认|通知|回来|提到|给出|再问)|'
+    r'(?:听到|收到)(?:.{0,16}(?:口令|暗号|信号)|(?:我|用户| ).{0,16}(?:再|才|时|后)))')
+_PRESENT = re.compile(
+    r'现在|本轮|此刻|当场|立刻|立即|马上|这次先|这会儿|当前|先(?:别|不要|不用)|'
+    r'^(?:对了|顺便|另外|先帮我|先把|先写|先给我)|'
+    r'(?<![再才])(?:写出来|写成|拟一份|列出来|发给我看看)')
+
+
+def later_clauses(parts,user=None):
+    """Derive the same candidates for first pass, retry, validation and replay."""
+    text=user if user is not None else getattr(parts,'text',None)
+    if text is None:
+        # Without the source punctuation a clause cannot inherit another's cue.
+        text='。'.join(parts.values())
+    masked=_QUOTED.sub(lambda m:' ' * len(m[0]),text)
     future=False
-    for k,phrase in parts.items():
-        if re.search('待会|一会儿|等会|稍后|之后|后面|下次|下一|下轮|明天|明晚|等到|接下来|再玩|以后|后续|到时|轮到|等(?:到)?(?:我|我们|用户)(?:说|喊|发|举|示意|确认|通知|回来|提到|给出)|听到.{1,16}(?:再|才)',phrase):
-            future=True
-        if re.search('现在|本轮|此刻|当场|立刻|马上|这次先',phrase):
+    end=i=0
+    for m in _PART.finditer(text):
+        if not m[0].strip():
+            continue
+        i+=1
+        k=f'C{i}'
+        if parts.get(k)!=m[0].strip():
+            return
+        if re.search(r'[。！？!?；;\n]',text[end:m.start()]):
             future=False
-        if future:
+        end=m.end()
+        phrase=masked[m.start():end].strip()
+        if _PRESENT.search(phrase):
+            future=False
+        elif _NEXT.search(phrase):
+            future=True
+        if future and phrase:
             yield k
 
 
@@ -140,7 +199,7 @@ def targets(view,blind):
                                            for key,value in excluded.items()):
         raise ValueError('背景说明只允许引用没有提取要求的原话段，须写明依据')
     result={}
-    allowed=set(later_clauses(parts))
+    allowed=set(later_clauses(parts,view.get('user')))
     for k,phrase in parts.items():
         if not isinstance(req[k],list):
             raise ValueError('原话要求必须逐条列出')
@@ -151,10 +210,13 @@ def targets(view,blind):
             item=dict(quote=phrase,kind=a['kind'],goal=a['goal'])
             timing=a.get('timing','now')
             if timing not in ('now','later'):
-                raise InvalidReference('要求时点须为 now 或 later')
+                raise InvalidTiming(f'盲审 {k}.{i}「{phrase[:35]}」要求时点须为 now 或 later')
             if timing=='later':
                 if item['kind']!='condition' or k not in allowed:
-                    raise InvalidReference('只有明确的后续适用条件可以后移')
+                    reason=('此项属于本轮结果、操作、限制或顺序' if item['kind']!='condition'
+                            else '这段原话没有明确指向后续轮的触发条件')
+                    raise InvalidTiming(f'盲审 {k}.{i}「{phrase[:35]}」被标为 later。{reason}。'
+                                           '只有明确的后续适用条件可以后移。请按 now 核对本轮要求并保留约定的适用范围。')
                 item['timing']='later'
             result[f'{k}.{i}']=item
     if not result:
@@ -166,7 +228,7 @@ BLIND_RETRY = (' requirements 必须覆盖本行 clauses 的全部编号。仅�
                '本轮要做的事、当前的限制及现在要交付的内容都用 now。保留原话中的要求，不得为通过校验删减。')
 
 def blind_retry(rows):
-    allowed={r['ref']:list(later_clauses(r['clauses'])) for r in rows}
+    allowed={r['ref']:list(later_clauses(r['clauses'],r.get('user'))) for r in rows}
     return (BLIND_RETRY+' 对话轮次与叙事分段要分清。仅作为场景安排的约定须说明具体适用时机，不能让本轮提前执行。'
             '按 ref 列出的时点候选只表示允许标 later 的段号，仍需根据原话判断，空数组则不要标 later。'
             +json.dumps(allowed,ensure_ascii=False,separators=(',',':')))
@@ -194,7 +256,9 @@ def validate(row,answer):
         refs=v.get('checks')
         if (not isinstance(refs,list) or not all(isinstance(r,str) and r in names for r in refs)
                 or len(set(refs))!=len(refs) or (not refs and v['status']=='covered')):
-            raise InvalidReference(k+' 未绑定有效的'+('后轮' if wanted[k].get('timing')=='later' else '本轮')+'判据')
+            when='后轮' if wanted[k].get('timing')=='later' else '本轮'
+            raise InvalidReference(f'开卷 {k}「{wanted[k]["quote"][:35]}」未绑定有效的{when}判据。'
+                                   '须引用对应时点的真实判据，缺少证据时标明缺口。')
     prior={i['id'] for i in row.get('risks',[])
            if i.get('key')==row.get('key') and i.get('code')=='SEM-01'}
     for issue in answer['issues']:
@@ -267,11 +331,52 @@ def tool_action(goal,controls):
     return False
 
 
+def _motion_gaps(k,view,draft):
+    """Only reject unconditional control of an earlier action without a state source."""
+    contract=draft['contract']
+    prior=contract.get('prior_motion_turn')
+    policy=draft['controls'].get('tool_policy',{})
+    if not prior or policy.get('mode')!='required':
+        return
+    user=view['user']
+    if prior!=len(view.get('history',[])) and not re.search('上轮|上一轮|刚才|之前|先前|没.{1,3}完',user):
+        return
+    env=draft.get('environment',{})
+    initial=env.get('initial_state')
+    facts=json.dumps([view.get('facts'),initial,env.get('environment')],ensure_ascii=False)
+    facts=re.sub(r'(?:无|没有|缺少|未签发|未提供)(?:任何|可用的?)?(?:有效断点|活动计划|控制入口)|断点(?:已)?(?:失效|过期|无效)', '', facts)
+    for call in policy.get('calls',[]):
+        name=call.get('name')
+        if name in _MOTION_START:
+            return  # The event may refer to this turn's own plan.
+        if name not in _MOTION_CONTROL or call.get('optional') or call.get('condition'):
+            continue
+        if name=='stop_robot_motion':
+            execution=contract.get('deployment',{}).get(name,{}).get('execution','')
+            if ((isinstance(initial,dict) and initial.get('active_plan'))
+                    or re.search('正在|仍在|还在|执行中|活动计划|控制入口',facts)
+                    or re.search('正在|仍在|还在|执行中',user)
+                    or re.search('独立控制|控制入口|无条件停止',execution)):
+                continue
+            need='当前仍活动的计划'
+        else:
+            value=call.get('arguments',{}).get('checkpoint_id')
+            if isinstance(value,dict) and '$tool_state' in value:
+                continue
+            if re.search('有效断点|断点.{0,5}(?:有效|已签发)|签发.{0,6}断点',facts) or (
+                    isinstance(value,str) and value and value in facts+user):
+                continue
+            need='原计划签发的有效断点'
+        yield finding(k,'ACTION-03','tool_policy',f'仅凭第{prior}轮的动作请求就要求调用 {name}，缺少{need}的依据。',
+                      user,'核实实际控制前提，状态不明时允许澄清或不执行，不能编造断点。','defect')
+
+
 def gaps(k,view,blind,review,draft):
     """Derive findings independently of whether B also emitted an issue."""
     wanted=targets(view,blind)
     controls=draft['controls']
     if draft['contract'].get('matched'):
+        yield from _motion_gaps(k,view,draft)
         for call in controls.get('tool_policy',{}).get('calls',[]):
             if call.get('name')!='resume_robot_motion':
                 continue

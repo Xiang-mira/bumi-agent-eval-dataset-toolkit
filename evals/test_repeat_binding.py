@@ -27,6 +27,7 @@ class RepeatBindingTests(unittest.TestCase):
         provider = SameText()
         provider.crash = 'review'
         native = Native(provider.author, provider.reviewer)
+        native.reply_trials = False  # Legacy, fixed-call transport fixture.
         with (tempfile.TemporaryDirectory() as tmp, patch.object(native, 'call', provider.call),
               patch.dict(os.environ, BUMI_WORKERS='3', BUMI_REVIEW_WORKERS='3')):
             store = Store(tmp, 'offline')

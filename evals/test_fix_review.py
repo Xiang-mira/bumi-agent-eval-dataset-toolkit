@@ -74,7 +74,7 @@ class ReviewIntegrity(unittest.TestCase):
         self.assertEqual(state['status'],'waiting')
         self.assertIn(('OBS-01','missing'),[(q['code'],q['category']) for q in state['issues']])
         m=measures(self.doc,insights(self.doc,[]),state['review'])
-        self.assertIn('3/4',m['原子考点有可观察依据'])
+        self.assertIn('5/6',m['原子考点有可观察依据'])
         self.assertEqual(m['缺少设计材料的考点'],1)
 
     def test_tool_action_has_its_own_evidence(self):
@@ -122,8 +122,11 @@ class ReviewIntegrity(unittest.TestCase):
         self.assertEqual(done['status'],'passed')
         content=download(self.store,done['id'],done['version'],'work',None)[1]
         with ZipFile(BytesIO(content)) as archive:
-            audit=json.loads(archive.read('交付/04_质量报告/问题修订记录.json'))
-            entry=audit['review'][KEY]
+            from delivery_bundle import published_reviews
+            html=archive.read('质检摘要.html').decode()
+            self.assertIn(KEY,html)
+            self.assertIn('补充材料',html)
+            entry=published_reviews(done)[KEY]
             summary=entry['decision_summary']
             self.assertEqual(summary['scope'],KEY)
             self.assertEqual(summary['issues'],[state['issues'][0]['id']])

@@ -34,6 +34,7 @@ class ParallelTests(unittest.TestCase):
     def test_resume_preserves_receipts_order_and_worker_count(self):
         fake=ParallelFixture()
         native=Native(fake.author,fake.reviewer)
+        native.reply_trials = False  # Legacy, fixed-call transport fixture.
         with patch.object(native,'call',fake.call),patch.dict(os.environ,BUMI_AUTHOR_WORKERS='3'):
             k=job(self.st,'test',native,mode='create',turns=4,limit=1,request='提醒管理',purpose='development')['id']
             with self.assertRaisesRegex(Unavailable,'模拟并发'):

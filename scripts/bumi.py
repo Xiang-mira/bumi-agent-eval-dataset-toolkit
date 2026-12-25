@@ -365,7 +365,7 @@ def run(args):
             report()
             unchanged()
             folder = release(doc, out, args.repo, unchanged, source_rows=rows, tool_contract=custom)
-            print('已通过离线核验，正式文件位于', folder)
+            print('已通过离线核验，仅将此目录中的 JSON 各导入一次', folder/'platform')
         else:
             report()
     except Exception as exc:

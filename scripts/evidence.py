@@ -116,6 +116,7 @@ def blind_components(doc, visible=None, *, skip=()):
                           tools={name:spec for name,spec in tools.items()
                                  if name!='web_search' or c.get('allow_web_search') is True},
                           timezone=tz, memory_enabled=cfg.get('memory') is True)
+                item['later_candidates']=list(qa_contract.later_clauses(item['clauses'],item['user']))
                 if key not in skip:
                     block.append((key,item))
                 prior.append(t['text'])
@@ -202,10 +203,11 @@ def later_checks(case, n, *, limit=7200):
 def bundles(doc,custom=None):
     """Open-book evidence index. Source IDs and semantics only appear after sealing."""
     result={}
-    from completion_contract import effective
+    from completion_contract import dialogue_case, effective
     legacy=historical_intents(doc)
-    goals={c['sample_id']:effective(c,doc['batch']) for c in doc['cases']}
-    outlines={c['sample_id']:case_outline(c,doc['batch']) for c in doc['cases']}
+    cases={c['sample_id']:dialogue_case(c,doc['batch']) for c in doc['cases']}
+    goals={k:effective(c,doc['batch']) for k,c in cases.items()}
+    outlines={k:case_outline(c,doc['batch']) for k,c in cases.items()}
     for c,n,t in iter_turns(doc):
         key=f"{c['sample_id']}/T{n:02}"
         calls=t.get('tool_policy',{}).get('calls',[])
@@ -225,6 +227,8 @@ def bundles(doc,custom=None):
                         chain='本轮完整调用轨迹应为空，轨迹缺失不能证明零调用'
                 elif dim=='context_memory':
                     chain=t.get('sources',[])
+                elif dim=='reply' and doc['batch'].get('reply_scope')=='dialogue':
+                    chain='同会话用户原话和本轮最终回复'
                 refs[f'{dim}.{j}']=dict(positive=q['yes'],negative=q['no'],
                     evidence=chain or ('用户原话及可见事实' if not calls else '需核实取证依据'))
         cfg=doc.get('batch',{})
@@ -241,6 +245,9 @@ def bundles(doc,custom=None):
                          completion_review=c.get('completion_review'),checks=refs,completion=c.get('completion',{}),effective_completion=goals[c['sample_id']],
                          later_checks=later_checks(c,n),
                          tools=[dict(index=i,name=call['name']) for i,call in enumerate(calls)])
+        if cfg.get('reply_scope')=='dialogue':
+            projected = cases[c['sample_id']]['turns'][n-1]
+            result[key]['completion_evidence'] = projected.get('branches',[])[len(t.get('branches',[])):]
         if key in legacy:
             result[key]['legacy_intent']=legacy[key]
     return result

@@ -162,6 +162,7 @@ def verify(receipt, request, model):
 
 
 class Native:
+    reply_trials = True
     def __init__(self, author, reviewer, timeout=360):
         guard_models(author, reviewer)
         if not 1<=timeout<=1800:

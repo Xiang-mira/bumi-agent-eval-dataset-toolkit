@@ -120,6 +120,8 @@ def verify_results(store, s, *, initial=False):
     A single mixed request may cover multiple groups with identical local IDs.
     A batch-wide set of outputs cannot detect swapped conclusions.
     """
+    from reply_trials import evaluate
+    evaluate(s, store)
     proofs = s.get('qa_proofs') or {}
     keys = set(flatten(s['doc']))
     scope = _scope(s)

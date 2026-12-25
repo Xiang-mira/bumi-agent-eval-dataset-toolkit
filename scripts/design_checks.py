@@ -1,6 +1,7 @@
 """Cross-check the contract against the task. Text clues require review, not automatic rejection."""
 import re
 from collections import defaultdict
+from decimal import Decimal
 
 from dataset_io import clean, point
 from reminder_guards import requires_unique, audit_unique
@@ -57,8 +58,15 @@ def _number(value):
     return digits.index(value)
 
 
-_DELAY_PREFIX = re.compile(r'(?:改到|改成|改为|推迟|延后|定在|设为|设在|再过|推后|调整为)(?:从现在起|从现在开始|从此刻起|再过)?')
-_DURATION = re.compile(r'(?:(' + NUMBER + r')(个?半小时|个?小时半?|刻钟|分钟|秒钟?)|(半个?小时|半分钟))')
+# Keep the automatic repair grammar narrow. Additional phrasings and decimal
+# durations below are for checking only, never permission to rewrite a draft.
+_DELAY_VERB = r'改到|改成|改为|推迟|延后|定在|设为|设在|再过|推后|调整为'
+_DELAY_ORIGIN = r'(?:从现在起|从现在开始|从此刻起|再过)?'
+_DELAY_PREFIX = re.compile(r'(?:' + _DELAY_VERB + r')' + _DELAY_ORIGIN)
+_CHECK_PREFIX = re.compile(r'(?:' + _DELAY_VERB + r'|调到|调成|调为|调整到|设置为|设置在|往后延)' + _DELAY_ORIGIN)
+_DURATION_UNITS = r'(个?半小时|个?小时半?|刻钟|分钟|秒钟?)|(半个?小时|半分钟)'
+_DURATION = re.compile(r'(?:(' + NUMBER + ')' + _DURATION_UNITS + ')')
+_CHECK_DURATION = re.compile(r'(?:(\d{1,6}\.\d{1,6}|' + NUMBER + ')' + _DURATION_UNITS + ')')
 _JOIN = re.compile(r'零|又|再加|加上?|外加|和')
 _SCALE = {'小时':3600, '分钟':60, '秒':1, '秒钟':1, '刻钟':900}
 
@@ -67,24 +75,30 @@ def _parse_delays(text):
     """Return None on a leftover time component. Never validate against a partial sum."""
     text = re.sub(r'\s+', '', text)
     values = set()
-    for prefix in _DELAY_PREFIX.finditer(text):
+    for prefix in _CHECK_PREFIX.finditer(text):
         pos = prefix.end()
         seconds, previous = 0, None
         while True:
-            token = _DURATION.match(text, pos)
+            token = _CHECK_DURATION.match(text, pos)
             if previous and not token:
                 join = _JOIN.match(text, pos)
                 if join:
-                    token = _DURATION.match(text, join.end())
+                    token = _CHECK_DURATION.match(text, join.end())
             if not token:
                 break
             unit = token[2] or token[3]
             scale = _SCALE[unit.replace('个','').replace('半','')]
             if previous and scale >= previous:
                 return None
-            seconds += (_number(token[1]) if token[1] else 0) * scale + (scale // 2 if '半' in unit else 0)
+            if token[1] and '.' in token[1]:
+                part = Decimal(token[1]) * scale
+                if '半' in unit or part != int(part):
+                    return None
+                seconds += int(part)
+            else:
+                seconds += (_number(token[1]) if token[1] else 0) * scale + (scale // 2 if '半' in unit else 0)
             pos, previous = token.end(), scale
-        tail = re.split(r'[后，。；！？,.!?;]', text[pos:], maxsplit=1)[0]
+        tail = re.split(r'[后，。；！？,!?;]|\.(?!\d)', text[pos:], maxsplit=1)[0]
         if previous:
             if (_JOIN.match(tail) or re.match(r'多|左右|半|几|约|' + NUMBER, tail)
                     or re.search(r'小时|分钟|刻钟|秒', tail)):
@@ -374,6 +388,10 @@ def turn_checks(case, t, n, row, calls, slots, err):
     _criterion_checks(t, warn)
     from criterion_review import inspect
     inspect(t, calls, warn)
+    from reply_design import signals
+    prior = [old['text'] for old in case['turns'][:n-1]]
+    for index, code, reason, fix, level in signals(text, t['points'].get('reply',[]), prior):
+        warn(code, f'回复第{index}项{reason}', f'points.reply.{index}', fix, level)
     _value_checks(t, calls, row, n, warn)
     _reminder_rules(t, calls, slots, required, text, warn)
     _check_groups(t, calls, warn)

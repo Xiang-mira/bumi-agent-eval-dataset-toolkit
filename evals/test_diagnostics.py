@@ -165,7 +165,7 @@ class Diagnostics(unittest.TestCase):
         self.assertNotIn('DIFF-04', {x['code'] for x in inspect(None, rows)})
         r[7] = '1. 回复质量｜① 说明结果。\n2. 工具调用｜① 正常路径 3 次，若已确认取消则零次调用。'
         r[8] = '1. 回复质量｜① 漏报结果。\n2. 工具调用｜① 未取消却拒绝办理。'
-        self.assertEqual([x['code'] for x in inspect(None, rows)], ['SCOPE-01'])
+        self.assertEqual([x['code'] for x in inspect(None, rows)], ['POINT-24','SCOPE-01'])
 
     def test_unrelated_tool_only_mentioned_as_prohibition(self):
         self.dev[0]['points']['tools'][0][0] = '查询当前音量，禁止调用 adjust_volume。'

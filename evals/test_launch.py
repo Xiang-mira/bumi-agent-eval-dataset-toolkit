@@ -309,6 +309,7 @@ def call(self,role,prompt,data):
     fake.author,fake.reviewer = self.author,self.reviewer
     return fake.call(role,prompt,data)
 Native.call = call
+Native.reply_trials = False  # Minimal transport for the process-lifecycle test.
 if sys.argv[1:]==['_serve']:
     runpy.run_path(str(root/'scripts/launch.py'), run_name='__main__')
 else:

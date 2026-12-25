@@ -191,8 +191,11 @@ def main(args):
         assert inspect('S.ready'), inspect('S.report.issues')
         package = download('download:formal')
         with zipfile.ZipFile(package) as z:
-            assert len(json.loads(z.read('platform/agent-001.json'))['cases']) == 6
+            assert z.namelist()==['agent-001.json']
+            assert len(json.loads(z.read('agent-001.json'))['cases']) == 6
         upload(package)
+        assert inspect('S.kind') == 'platform' and not inspect('S.canEdit')
+        upload(working)
         assert not inspect('S.mismatch') and not inspect('S.ready')
         print('OK: review dependencies, reload, preflight, whole-batch export, import')
         d = example(False)

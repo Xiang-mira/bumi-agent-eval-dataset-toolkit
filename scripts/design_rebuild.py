@@ -8,6 +8,7 @@ import evidence
 import lessons
 import review_reuse
 import qa_contract as qa
+from claim_compare import comparison_text
 from review_state import blockers, digest, flatten, reason_valid
 
 AUTHOR = """你是建集角色 A。仅当原考点说明 claim 与用户委托、题面和证据冲突，且其余材料一致时，
@@ -54,15 +55,16 @@ def _replacement(s, key, plan):
     before = plan['completion']
     # Never convert units, round a result or replace a threshold, duration or quantity of steps.
     unit = r'(千瓦时|瓦时|度电|元|千米|米|千克|克|毫升|升|件|本|个)'
-    pattern = r'(?<![\d.负－+\-两一二三四五六七八九十百千万点])(' + NUMBER + r'(?:\.\d+)?)\s*' + unit
+    pattern = r'(?<![\d.．负－−＋+\-两一二三四五六七八九十百千万点])(' + NUMBER + r'(?:\.\d+)?)\s*' + unit
+    qualifier = re.compile(r'(?:[负－−＋+\-±≠≤≥≈~～/]|[<>＜＞][=＝]?|\d[,，.．:：])\s*$')
     tokens = list(re.finditer(pattern,before))
     if len(tokens)!=1 or re.search('至少|至多|超过|不足|低于|高于|不满|不少|不得|如果|仅当|上限|下限|约|阈值|每',before):
         return
     token=tokens[0]
-    if not re.search('合计|共计|总计|总量|总价|结果|总共|答案|应付|应摊|总数|总额',before[:token.start()]):
+    if qualifier.search(before[:token.start()]) or not re.search('合计|共计|总计|总量|总价|结果|总共|答案|应付|应摊|总数|总额',before[:token.start()]):
         return
     def numbers(text):
-        return {m[1] for m in re.finditer(pattern,text) if m[2]==token[2]}
+        return {m[1] for m in re.finditer(pattern,text) if m[2]==token[2] and not qualifier.search(text[:m.start()])}
     values = [numbers(x) for x in (results[0],t['reply'],point['yes'])]
     if len(values[0])!=1 or not values[0]==values[1]==values[2] or not values[0]<=numbers(blind['expect']):
         return
@@ -200,7 +202,7 @@ def _proposal(engine, s, event, row):
     if (not isinstance(answer, dict) or set(answer) != {'key', 'ref', 'stamp', field}
             or any(answer[k] != data[k] for k in ('key', 'ref', 'stamp'))
             or not reason_valid(answer[field]) or len(answer[field].strip()) < 6
-            or re.sub(r'\W', '', answer[field]) == re.sub(r'\W', '', event['before'])
+            or comparison_text(answer[field]) == comparison_text(event['before'])
             or field=='completion' and answer[field].strip()!=_replacement(s,key,s['plans'][key])):
         return None
     return answer[field].strip()

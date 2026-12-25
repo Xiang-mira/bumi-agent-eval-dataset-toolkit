@@ -27,8 +27,8 @@ def queried_only(source):
         task=src['task'],difficulty='低',text='只查一下去西门取件的提醒有几条，不要修改任何提醒。',
         reply='去西门取件的提醒有两条。',
         points=dict(
-            reply=[dict(yes='按完整查询回执说明匹配总数，未查全或失败时说明无法确认。',
-                        no='虚构数量、未查全时断言总数或把失败当零条。',evidence=[fact])],
+            reply=[dict(yes='报出去西门取件的提醒总数。',
+                        no='只说有提醒却未报总数。',evidence=[fact])],
             tools=[['用 get_reminders 查询提醒，不发起修改。','未查询就编造结果，或擅自修改提醒。']]),
         tool_policy=dict(mode='required',calls=[src['tool_policy']['calls'][0]]),
         evidence='只用当轮查询回执核实匹配数量。示例为两条。',

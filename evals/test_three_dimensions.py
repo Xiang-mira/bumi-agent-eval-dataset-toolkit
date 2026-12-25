@@ -189,14 +189,14 @@ class ThreeDimensions(unittest.TestCase):
             save(stage/'draft.json',doc)
             write_report(stage,rows,[],doc)
             delivery_bundle.companion(stage,doc,[],[])
-            root=stage/'交付'
-            meta=read_json(root/'05_配套底稿/speaker_map.json')
+            root=stage
+            meta=read_json(root/'准备材料/说话人映射.json')
             self.assertTrue(meta['requires_identity_binding'])
             self.assertEqual(meta['actors'],['A','B'])
             self.assertEqual(meta['turns']['Session-001/T01']['speaker'],'B')
-            self.assertFalse(list(root.glob('02_*')))
-            self.assertEqual(read_json(root/'03_预置记忆/memory_preload.json'),{'memory_preload':doc['memory_preload']})
-            self.assertIn('未做平台离线预检',(root/'04_质量报告/题库质检报告.html').read_text('utf8'))
+            self.assertFalse((root/'platform').exists())
+            self.assertEqual(read_json(root/'准备材料/memory_preload.json'),{'memory_preload':doc['memory_preload']})
+            self.assertIn('未做平台离线预检',(root/'质检摘要.html').read_text('utf8'))
 
     @unittest.skipUnless(os.getenv('BUMI_PLATFORM_REPO'),'需要固定版平台')
     def test_verified_companion_and_file_hashes(self):
@@ -209,15 +209,15 @@ class ThreeDimensions(unittest.TestCase):
             save(stage/'draft.json',doc)
             write_report(stage,rows,[],doc)
             out=export_platform.release(doc,stage,Path(os.environ['BUMI_PLATFORM_REPO']))
-            root=out/'交付'
-            package=read_json(root/'02_平台导入数据集.json')
+            root=out
+            package=read_json(root/'platform/agent-001.json')
             self.assertEqual(len(package['cases']),2)
             for item in package['cases']:
                 for t in item['turns']:
                     self.assertNotIn('speaker',t)
                     self.assertNotIn('intent',[p['dimension'] for p in t['checks']])
-            manifest=read_json(root/'05_配套底稿/manifest.json')
+            manifest=read_json(root/'manifest.json')
             self.assertEqual({p:sha(root/p) for p in manifest['files']},manifest['files'])
-            (root/'05_配套底稿/speaker_map.json').write_text('{}')
+            (root/'准备材料/说话人映射.json').write_text('{}')
             with self.assertRaisesRegex(ValueError,'内容发生变化'):
                 export_platform._check_delivery(doc,out,read_json(out/'manifest.json'))

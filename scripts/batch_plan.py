@@ -26,7 +26,7 @@ _LITERAL = re.compile(
     r'(?s:```.*?(?:```|$)|~~~.*?(?:~~~|$)|`[^`]*`)|'
     r'''"(?:[^"\\]|\\.)*"|(?<![A-Za-z0-9])'(?:[^'\\]|\\.)*'|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』''')
 _BARE = re.compile(r'[A-Za-z0-9_+./:@-]+')
-_SHARED_FIELDS = ('identity','profile','timezone','memory','initial_state','date','environment',
+_SHARED_FIELDS = ('reply_scope','identity','profile','timezone','memory','initial_state','date','environment',
                   'tools','schema','revision','coverage_targets')
 ROOT_FIELDS = ('short_term_window','memory_preload','history_isolation_plan','speaker_c_reason','preload_confirmation')
 

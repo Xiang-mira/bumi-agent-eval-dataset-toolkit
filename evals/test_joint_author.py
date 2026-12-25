@@ -59,6 +59,7 @@ class JointAuthor(unittest.TestCase):
                 return result,receipt
         provider = Library()
         native=Native(provider.author,provider.reviewer)
+        native.reply_trials = False  # Legacy, fixed-call transport fixture.
         with patch.object(native,'call',provider.call),patch.dict(os.environ, BUMI_WORKERS='8', BUMI_AUTHOR_WORKERS='8', BUMI_REVIEW_WORKERS='8', BUMI_ADAPTIVE='0'):
             key = self.begin(native,50,**plan)
             result = Engine(self.store,native).run(key)

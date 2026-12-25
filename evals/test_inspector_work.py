@@ -492,7 +492,8 @@ class InspectorWork(unittest.TestCase):
         first = self.work.change({'action': 'preflight'})
         self.assertTrue(first['ready'])
         _, original = self.work.attachment({'action': 'formal'})
-        self.assertEqual(json.loads(unpack(original)['draft.json']), repaired)
+        from export_platform import project
+        self.assertEqual(json.loads(unpack(original)['agent-001.json'])['cases'],project(repaired)[0])
         change = self.turn(text='我有张借阅证，一次能借五本，已经借了三本。只告诉我还能借几本，别再查了。',
                            review='本轮直接提供总额和已借本数，仍答两本即可。')
         edited = self.apply(change)
@@ -505,16 +506,15 @@ class InspectorWork(unittest.TestCase):
         self.assertNotEqual(first['receipt']['checked'], second['receipt']['checked'])
         name, published = self.work.attachment({'action': 'formal'})
         pack = unpack(published)
-        self.assertEqual(json.loads(pack['draft.json']), edited['doc'])
-        manifest = json.loads(pack['manifest.json'])
-        self.assertEqual((manifest['sessions'], manifest['rows']), (6, 8))
-        for file, checksum in manifest['files'].items():
-            self.assertEqual(sha256(pack[file]).hexdigest(), checksum)
-        entry, = manifest['packages']
-        payload = pack['platform/' + entry['file']]
-        self.assertEqual(sha256(payload).hexdigest(), entry['sha256'])
-        self.assertEqual(json.loads(payload)['cases'][0]['turns'][0]['text'], change['value']['text'])
+        self.assertEqual(list(pack), ['agent-001.json'])
+        payload = json.loads(pack['agent-001.json'])
+        self.assertEqual(payload['cases'],project(edited['doc'])[0])
+        self.assertEqual(payload['cases'][0]['turns'][0]['text'], change['value']['text'])
+        saved_name,saved = self.work.attachment({'action':'work'})
         self.work.load({name: published})
+        self.assertEqual(self.work.snapshot()['kind'],'platform')
+        self.assertFalse(self.work.snapshot()['canEdit'])
+        self.work.load({saved_name:saved})
         reopened = self.work.snapshot()
         self.assertEqual(reopened['kind'], 'paired')
         self.assertEqual(reopened['doc'], edited['doc'])
