@@ -25,7 +25,7 @@ python -B -X utf8 scripts/bumi.py sample assets/example.json --turns 2 --out ../
 python -B -X utf8 scripts/bumi.py export ../example-build/dataset.xlsx --spec ../example-build/draft.json --repo ../Bumi-Eval-Platform --out ../offline-export
 ~~~
 
-新稿使用 `v3` 和固定版本 `a6f88c3a97bd37e05466fe44b43f81656790d949`。核对前端导入、后端归一化和 v7 二元配置。`51139b7` 作为历史版本保留，需要匹配的源码副本。接受可验证的干净检出或与固定摘要相符的源码归档。动态枚举等需另传 `--tool-contract`。每个导入文件最多 2,000 个完整会话，按平台体积限制分包，先回读对账再发布。
+新稿使用 `v3` 和固定版本 `9925d1a3ef020dc2ff59d23ad10a3e97024c119a`。核对前端导入、后端归一化和 v7 二元配置。`a6f88c3` 和 `51139b7` 作为历史版本保留，需要匹配的源码副本。接受可验证的干净检出或与固定摘要相符的源码归档。动态枚举等需另传 `--tool-contract`。每个导入文件最多 2,000 个完整会话，按平台体积限制分包，先回读对账再发布。
 
 **正式导出的检查范围**
 

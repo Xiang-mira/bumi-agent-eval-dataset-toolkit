@@ -166,7 +166,11 @@ def _fields(turn, errors):
         if codes & {'DONE-01','DONE-02'}:
             shared.append('completion_review')
         return [], shared
-    if codes <= {'GROUP-01','GROUP-02','GROUP-03','GROUP-04','GROUP-05',
+    if codes <= {'POINT-11','POINT-14','POINT-16','POINT-29','SCORE-02','SCORE-03'}:
+        return ['points','special_rules'], ['completion'] if 'POINT-29' in codes else []
+    if codes == {'TOOL-28'}:
+        return ['tool_policy','points','normal','difficulty','basis'], []
+    if codes <= {'GROUP-01','GROUP-02','GROUP-03','GROUP-04','GROUP-05','GROUP-06',
                  'TOOL-11','TOOL-14','TOOL-17','TOOL-18','TOOL-19'}:
         return ['tool_score_groups'], []
     case = ['completion','completion_review'] if any(re.search(r'END-|DONE-|完成条件',e) for e in errors) else []

@@ -24,7 +24,8 @@ import native_transport
 import performance
 from fast_checks import check_plan, profile_job
 from dataset_io import read_json, save
-from inspector import REPO, Server
+from inspector import Server
+from verify_export import configured_repo, platform_repo
 from native_session import Native, Unavailable, catalog_page
 from qa_contract import profile
 from quality_store import Store, project_root
@@ -131,7 +132,8 @@ def configure(args):
         raise ValueError('--repo 应指向本机评测平台 Git 副本。只需工作稿时可省略。')
     settings = dict(format=FORMAT, root=str(args.root.expanduser().resolve()),
                     project=args.project.strip(), author=args.author, reviewer=args.reviewer,
-                    repo=str((args.repo or REPO).expanduser().resolve()), timeout=args.timeout,
+                    repo=str(platform_repo(args.repo).resolve()), timeout=args.timeout,
+                    repo_explicit=bool(args.repo or os.environ.get('BUMI_PLATFORM_REPO')),
                     tool_contract=str(args.tool_contract.resolve()) if args.tool_contract else None)
     write_json(target, settings)
     return dict(config=str(target), **settings)
@@ -253,7 +255,7 @@ def serve(cfg, key, port, ready, *, view=False):
     store = (ViewStore if view else Store)(cfg['root'], cfg['project'])
     marker = service_file(store, key, view=view)
     with store.executing(service_lock(key,view)):
-        with Server(port, Path(cfg['repo']), store, native=not view, view_only=view) as host:
+        with Server(port, configured_repo(cfg), store, native=not view, view_only=view) as host:
             host.default_job = key
             host.auto_run = not view
             host.native_timeout = cfg['timeout']

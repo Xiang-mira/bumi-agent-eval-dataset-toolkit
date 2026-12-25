@@ -18,16 +18,19 @@ import sys
 import tarfile
 import tempfile
 
-REVISION = "a6f88c3a97bd37e05466fe44b43f81656790d949"
+REVISION = "9925d1a3ef020dc2ff59d23ad10a3e97024c119a"
+PREVIOUS = "a6f88c3a97bd37e05466fe44b43f81656790d949"
 LEGACY = "51139b762f7cd19f1b44718f0231adee39690bcb"
 # Each fingerprint covers every imported source, the corresponding UI entry
 # points and every top-level local-service Python file in the pinned commit.
 # Fingerprints are release constants, never supplied by a dataset or checkout.
 PINS = {
-    REVISION: (273, "8487b35c816bca7056fc7e56a5079f444000076049fdc4c4fddaf94019f3e917"),
+    REVISION: (276, "ba40cbfeb78b879079e5aa76a103efd84f93d37106f147b200c5bba57f038872"),
+    PREVIOUS: (273, "8487b35c816bca7056fc7e56a5079f444000076049fdc4c4fddaf94019f3e917"),
     LEGACY: (224, "48cbe1560e4d96da37b3ad25310020a477c4e99ca14c6ef955ba144d12b36a0b"),
 }
 BINARY = "config/agent-judge-binary.json"
+BINARY_REVISIONS = (REVISION, PREVIOUS)
 VERSIONS = {"bumi-agent-dataset-v3": "bumi-agent-judge-v7",
             "bumi-agent-dataset-v2": "bumi-agent-judge-v6"}
 MAX_BYTES = 8 * 1024 * 1024
@@ -35,6 +38,27 @@ NODE_RUNNER = Path(__file__).resolve().with_name("frontend_check.mjs")
 SOURCES = ("package.json", "src/datasetImport.js", "src/agentDatasetContract.js",
            "src/agentDatasetV2.js", "src/agentDatasetV3.js", "src/AgentBatchTaskFields.jsx",
            "src/platformApi.js", "local-service")
+
+
+def platform_repo(repo=None, revision=REVISION):
+    """Route implicit cache locations by batch. Never replace a pinned override."""
+    override = repo or os.environ.get('BUMI_PLATFORM_REPO')
+    if override:
+        return Path(override).expanduser()
+    selected = next((v for v in PINS if revision in (v, v[:7])), None)
+    if selected is None:
+        raise ValueError('当前平台版本不在离线校验支持范围内。')
+    return Path.home() / '.codex' / ('bumi-platform-' + selected[:7])
+
+
+def configured_repo(settings):
+    """Old setup files stored the resolved default even without --repo."""
+    path = Path(settings['repo']).expanduser()
+    if 'repo_explicit' in settings:
+        return path if settings['repo_explicit'] else None
+    if path.parent == Path.home() / '.codex' and path.name in {'bumi-platform-' + v[:7] for v in PINS}:
+        return None
+    return path
 
 
 def _run(cmd, data=b""):
@@ -85,9 +109,9 @@ def _snapshot(repo, revision, directory):
     """Pin the byte set before loading any JS or Python, including extracted archives."""
     selected = next((rev for rev in PINS if revision in (rev, rev[:7])), None)
     if selected is None:
-        raise ValueError(f"此适配器只核验过 {REVISION} 和 {LEGACY}，目标修订需先确认并回归")
+        raise ValueError(f"此适配器只核验过 {REVISION}、{PREVIOUS} 和 {LEGACY}，目标修订需先确认并回归")
     root = Path(repo).resolve()
-    sources = SOURCES[:-1] + ((BINARY,) if selected == REVISION else ())
+    sources = SOURCES[:-1] + ((BINARY,) if selected in BINARY_REVISIONS else ())
     files = dict(_committed_sources(root, selected, sources) if (root / ".git").exists()
                  else _archive_sources(root, sources))
     digest = hashlib.sha256()
@@ -265,7 +289,7 @@ def _verify(path, repo, revision, profile_id):
     with tempfile.TemporaryDirectory(prefix="bumi-verify-") as temp:
         selected = _snapshot(repo, revision, Path(temp))
         scoring = {}
-        if selected == REVISION and data["schemaVersion"] == "bumi-agent-dataset-v3":
+        if selected in BINARY_REVISIONS and data["schemaVersion"] == "bumi-agent-dataset-v3":
             rubric = json.loads((Path(temp) / BINARY).read_text(encoding="utf-8"))
             if rubric.get("pointScoring") != "binary" or rubric.get("version") != VERSIONS[data["schemaVersion"]]:
                 raise ValueError("平台原子考点评分契约不符")

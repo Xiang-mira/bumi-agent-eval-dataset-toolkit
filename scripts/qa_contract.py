@@ -2,8 +2,7 @@
 import json
 import tool_contracts
 import re
-from dataset_io import REVISIONS
-from dataset_io import REV, TOOLS
+from dataset_io import REVISIONS, REV, TOOLS, binary_revision
 from review_state import digest, reason_valid
 
 TASK = (' 分别从原话独立核对任务目标、操作对象、执行条件、授权边界、交付要求和上下文依赖。'
@@ -90,7 +89,7 @@ def contract(batch,case,t,custom=None):
     content=json.dumps(t,ensure_ascii=False)
     relevant=sorted(name for name in TOOLS if name in content)
     rules={n:FACTS[n] for n in relevant} if matched else {}
-    if matched and revision_matches(revision,REV):
+    if matched and binary_revision(revision):
         # agent_hybrid_tools.effective_rule and agent_tool_groups.group_findings
         # delegate empty argument objects to *same-turn, same-tool* semantics.
         semantic={x['tool'] for x in t.get('tool_semantics',[]) if isinstance(x,dict) and isinstance(x.get('tool'),str)}

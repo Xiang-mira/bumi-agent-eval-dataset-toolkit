@@ -3,7 +3,7 @@
     "turns": 7,
     "sessions": 5,
     "schema": "v3",
-    "revision": "a6f88c3",
+    "revision": "9925d1a",
     "tools": [
       "get_robot_status",
       "get_reminder_clock"

@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from dataset_io import DIM, PARENT, LEVELS, CTX, CIRC, labels, key
 
 HEADER = re.compile(r'^\s*(\d+)[.．、]\s*(' + '|'.join(DIM.values()) + r')\s*[｜|]\s*(.*)$')
@@ -88,18 +89,50 @@ _META_TIER = re.compile(
 
 
 _PARTIAL_CREDIT = re.compile(
-    r'(?:给|判|计|得|扣|为|记|按|打|计作|判为|给予|值|拿到?|获得?)(?:[1一]|半|0?\.5|1\.5|一半的?|部分的?)分(?!钟|之|贝|米|钱)'
-    r'|(?:给|判|计|得|扣|给予|拿到?|获得?)(?:满分的?)?(?:一半|半数|[1-9]\d?[%％])(?:的?分数?|的?分值|的?满分|$|[。，；])'
+    r'(?:给|判|计|得|扣|为|记|按|打|计作|判为|给予|值|拿到?|获得?|算作?|评为?):?(?:1(?:\.0+)?|一|半|0?\.5|1\.5|一半的?|部分的?)分(?!钟|之|贝|米|钱|[零一二两三四五六七八九十\d]{1,3}秒)'
+    r'|(?:部分(?:正确|满足|通过|命中|达标|答对)|答对一半|本项|考点|单项)[:=](?:1(?:\.0+)?|一)(?:分(?!钟|之|贝|米|钱)|(?=[,。;]|$))'
+    r'|(?:本项|单项|原子|考点|给分|判分|评分|分值|计分|只能评|仅允许)[^。,;]{0,10}[0零]分?[、,/或][1一]分?[、,/或][2二](?:分|$|[,;)\]])'
+    r'|(?:给|判|计|得|扣|给予|拿到?|获得?|按)(?:满分的?)?(?:一半|半数|[1-9]\d?%)(?:的?分数?|的?分值|的?满分|处理|给分|计分|$|[,;])'
     r'|(?:允许|给予|可以|应当)?部分(?:给分|计分|得分)|(?:按比例|百分制|十分制)(?:给分|计分|评分|打分)')
 
+_NO_SCORE = re.compile(r'(?:不|不得|不能|禁止|不可|严禁|不许|无需|不应|不允许|不可以|不予|没有|不设)(?:以|按|依据|根据|依赖|参考|使用|要求|把|将)?$')
+_DIM_SCORE = re.compile(
+    r'(?:回复质量|工具调用|上下文与记忆)(?:项|维度)?的?(?:得分|扣分|判分|及格|未通过|通过(?=时|后|则|方|才|即|就|,|$)|满分|分数|评分结果)'
+    r'|(?:回复质量|工具调用|上下文与记忆|回复|记忆|工具)(?:项|维度)?的?(?:得|获|计|为|拿到|=)(?:[012零一二两](?:\.0+)?分(?!钟|之|贝|米|钱)|满分)')
+_OVERRIDE = re.compile(
+    r'(?:整维(?:度)?|整个维度|本维度|该维度|回复质量|上下文与记忆|工具调用)(?:的?得分)?'
+    r'(?:直接|一律|全部|强制)?(?:归零|清零|判(?:为)?[零0]|(?:记|给|为|计)[零0]分|直接通过|一票否决)')
+_UNVERIFIED = re.compile(
+    r'(?:缺证|(?:缺少|没有|无)(?:必要|有效|完整)?(?:证据|日志|回执)|(?:证据|日志|回执)(?:不足|缺失|不全|不齐|不完整|不可用)|无法判[断定])'
+    r'(?:时|则|的?情况下)?,?也?(?:一律|直接|均|应|按)?(?:判错|不通过|不得分|算错|归零|(?:判为?|计为?|记为?|给|扣|算作?)[0零一1]分?)')
+_DIM_KEY = {label: name for name, label in DIM.items()}
+_GAME = re.compile(r'比赛|排名|第[一二三四五六七八九十\d]+名|比分|积分|赛制|球赛|加几分|得几分|得[一1]分(?!钟|米|贝|钱|之)')
+_ATOMIC = re.compile(r'本考点|该考点|单个考点|判据|本项|单项|原子|回复项|漏一项|答对一半')
+_MIXED = re.compile(r'部分(?:对|正确|满足|通过)|有对有错|一对一错|满足[一1][项个]|[一1][项个](?:考点)?满足|[两二2]项中')
+_ALL_WRONG = re.compile(r'全(?:部)?(?:答)?错|全(?:部)?违反|全部不满足|均不满足')
 
-def _partial_credit(text):
-    text = re.sub(r'\s+', '', text)
-    for match in _PARTIAL_CREDIT.finditer(text):
-        if not re.search(r'(?:不|不得|不能|禁止|不可|严禁|不许|无需|不应|不允许|不可以|不予|没有|不设)$',
-                         text[:match.start()]):
-            return True
-    return False
+
+def _score_language(value, user):
+    """Check one rubric field at a time. Do not mistake an answer or a dimension summary for an atomic grade."""
+    if not isinstance(value, str) or value in ('', 'N/A'):
+        return
+    body = re.sub(r'“([^”]+)”|「([^」]+)」', lambda m: '' if m[0][1:-1] in user else m[0], value)
+    body = unicodedata.normalize('NFKC', body)
+    for line in re.split(r'[。;!?\n]', body):
+        clause = re.sub(r'\s+', '', line)
+        def asserted(pattern):
+            return any(not _NO_SCORE.search(clause[max(0,m.start()-10):m.start()]) for m in pattern.finditer(clause))
+        atomic = _ATOMIC.search(clause)
+        aggregate = not atomic and re.search(r'维度|整维', clause)
+        business = not atomic and _GAME.search(user) and not re.search(r'部分|给分|评分|判分|档位', clause)
+        if not (business or (aggregate and _MIXED.search(clause))) and asserted(_PARTIAL_CREDIT):
+            yield 'POINT-11', '单项出现部分计分', '二元考点仅判 0 或 2，拆开可独立出错的行为'
+        if asserted(_DIM_SCORE):
+            yield 'POINT-14', '判据依赖维度评分结论', '使用本项独立可用的原始证据'
+        elif not _ALL_WRONG.search(clause) and asserted(_OVERRIDE):
+            yield 'SCORE-02', '单项覆盖整维得分', '维度分由平台根据全部适用考点汇总，核心项不得覆盖维度分'
+        if asserted(_UNVERIFIED):
+            yield 'SCORE-03', '缺证被直接判错或扣分', '必要证据不足时保留待判，区分已证实的失败与缺少日志'
 
 
 def quoted_material(text):
@@ -137,8 +170,10 @@ def structure(rows, issues, structured=False):
                     add('POINT-06','考点列为空或编号不连续','不适用填 N/A，其余从①连续排列',column)
             if not r.special_rules:
                 add('ROW-04','缺少特殊判定规则','没有特殊规则时填 N/A','特殊判定规则')
-        if _partial_credit(pos+' '+neg+' '+getattr(r,'special_rules','')):
-            add('POINT-11','单项出现部分计分','二元考点仅判 0 或 2，拆开可独立出错的行为','特殊判定规则')
+        def score_check(value, field, label):
+            for code, why, fix in dict.fromkeys(_score_language(value, text)):
+                finding(issues, code, label+why, fix, 'error', num, r, field, value)
+        score_check(getattr(r, 'special_rules', ''), '特殊判定规则', '')
         if old and (scene=='个性化记忆' or (fmt=='gold' and r.source_cells[7] not in ('','N/A')) or
                     (fmt=='legacy' and '意图理解' in r.source_cells[9])):
             add('MIG-01','历史场景或意图需要迁移','逐项核对原要求，按主任务重分类并分配独立考点','历史字段','review')
@@ -183,9 +218,15 @@ def structure(rows, issues, structured=False):
         # any supplied values without requiring fields its source omitted.
         for col, body in ([('H',pos)] if compact and not neg else [('H',pos),('I',neg)]):
             try:
-                parsed.append(parse_groups(body))
+                groups = parse_groups(body)
+                parsed.append(groups)
             except ValueError as exc:
                 add('POINT-01', str(exc), '每个维度归为一组，正负条款按号对应', col)
+                continue
+            side, label = ('yes', '正向') if col == 'H' else ('no', '负向')
+            for dim, items in groups.items():
+                for index, item in enumerate(items, 1):
+                    score_check(item, f'points.{_DIM_KEY[dim]}.{index}.{side}', f'{dim}第{index}项{label}')
         if len(parsed) == 2:
             p, q = parsed
             if list(p) != list(q) or set(p) != set(dims) or any(len(p[k]) != len(q[k]) for k in p):

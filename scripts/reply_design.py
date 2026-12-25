@@ -7,7 +7,8 @@ from dataset_io import clean, point
 
 GUIDE = """回复质量按金集写。yes 直接进入主表，一项只写一句可单独判定的短句，写清对象、预期和必要限制，如“报出北京时间的时、分。”；no 只写同一项的错法。能分别答错就拆开，同一遗漏只算一次。不要为凑字数丢掉限定、引文、单位或对象。
 只给同会话用户前文、本轮原话、当前考点和最终回复，仍须可判。事实准确性写出可核对的真值；任务满足度核对用户要的结果，实时查询只写报什么，不写后台真值；表达适配度写明语境和可观察要求，体谅具体处境，不匹配情绪关键词。默认接受等义表达和不同正确解法，明确要求照念才引用原文逐字核对。不得强加建议、过程、来源或固定句式。仅对话可见条件能限定本项适用范围；上游出错不豁免漏答。查询依据和实际成败留在结构化证据、分支及完成条件，禁止混进 yes/no 或用缺日志判答错。"""
-REVIEW = """ 复核回复质量时逐项遮住参考答案、回执、出处、其他考点和设计说明，仅凭同会话用户原话及这一项判断最终文字能否独立验收。分别试答正确、漏答或错答、等义或条件边界。独立检查实时真值的取证路径、工具许可和完成条件。不能用口头确认证明执行，不能用后台异常豁免未交付。冗长本身只是编辑建议，混入后台依赖、无依据加码、漏考或重复扣分须指出具体反例。"""
+GUIDE += """ 答案内容与用户另行指定的表达限制分项核对。例如数量是否正确和是否只报结果可以分别答错。拆项时同步更新反向判据和完成条件。"""
+REVIEW = """ 复核回复质量时逐项遮住参考答案、回执、出处、其他考点和设计说明，仅凭同会话用户原话及这一项判断最终文字能否独立验收。分别试答正确、漏答或错答、等义或条件边界。在同一适用条件下，试着只改一项事实或表达，若同一条款中两个要求可以各自单独违反，给出反例并要求拆分。不要拆分同一事实的等义表达、必要单位或互斥分支。独立检查实时真值的取证路径、工具许可和完成条件。不能用口头确认证明执行，不能用后台异常豁免未交付。冗长本身只是编辑建议，混入后台依赖、无依据加码、漏考或重复扣分须指出具体反例。"""
 
 # Do not interpret a quoted term the user wants explained as an instruction.
 QUOTE = re.compile(r'[“「‘"]([^”」’"]+)[”」’"]')
@@ -37,6 +38,24 @@ EXTRA = (
     (r'(?:标明|给出|列出|引用)(?:资料|信息)?(?:来源|出处)',r'来源|出处|引用|哪[里儿]看到'),
 )
 
+# A correct answer with extra working and an incorrect bare answer fail different requirements.
+ANSWER = re.compile(
+    r'^(?:必须|应当|应|需|须)?(?:正确|准确|明确)?(?:答出|回答|报出|给出|指出|说出|写出|明确)'
+    r'(?!(?:仅|只|计算过程|解释|步骤)|(?:结果|答案|数字)$).+')
+FORMAT = re.compile(
+    r'(?:(?:不得|不能|不许|禁止|不要|不)(?:再|额外)?(?:附加|附带|附上|补充|给出|列出|展示|解释|说明|写出|提供|加上|附)?'
+    r'(?:任何|额外|无关|多余)?(?:计算过程|计算步骤|推导过程|算式|步骤|解释|说明|过程)'
+    r'|(?:只|仅)(?:报|给|写|说|答)(?:出)?(?:结果|答案|数字)'
+    r'|(?:必须|需要|需|须)?(?:给出|列出|展示|解释|说明|写出|提供)(?:计算过程|计算步骤|推导过程|算式))'
+    r'(?:$|或)')
+
+
+def _compound_answer(yes):
+    # Only adjacent, independently recognizable demands. Leave branch logic to semantic review.
+    clauses = [s.strip() for s in re.split(r'[，,。；;]|同时|并且|并|且|还要', QUOTE.sub('…', yes)) if s.strip()]
+    return any((ANSWER.match(a) and FORMAT.match(b)) or (FORMAT.match(a) and ANSWER.match(b))
+               for a,b in zip(clauses,clauses[1:]))
+
 
 def signals(user, items, prior=()):
     """Yield (index, code, issue, fix, severity). A style hint never truncates a point."""
@@ -56,6 +75,9 @@ def signals(user, items, prior=()):
         if norm in seen:
             yield i,'POINT-21','重复检查同一项回复','保留一项并核对完成条件引用','error'
         seen.add(norm)
+        if _compound_answer(yes):
+            yield (i,'POINT-29','合并了答案内容和独立的表达要求',
+                   '分开核对答案和用户要求的表达方式，分别补齐反向判据并同步完成条件','error')
         hidden = next((label for label,x in (('正项',body),('负项',negative)) if HIDDEN.search(x)),None)
         if hidden:
             yield i,'POINT-22',hidden+'依赖后台或其他考点','只写对话中可核对的交付，另存取证及失败分支','review'

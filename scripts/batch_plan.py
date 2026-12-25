@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import coverage_plan
 
-from dataset_io import make_grid, point, CTX, DIM, LEVELS, PARENT, REV, LEGACY_REV, REVISIONS, SCENES, TOOLS
+from dataset_io import make_grid, point, CTX, DIM, LEVELS, PARENT, REV, REVISIONS, SCENES, TOOLS
 from review_state import digest, flatten
 from sample_cases import mapped_case, remap_batch, _REF
 
@@ -36,8 +36,8 @@ def blind_context(doc):
     cfg = doc['batch']
     fields = {k:cfg[k] for k in _SHARED_FIELDS if k in cfg}
     fields.update({k:doc[k] for k in ROOT_FIELDS if k in doc})
-    for version in (REV,LEGACY_REV):
-        if fields.get('revision') == version[:7]:
+    for version in REVISIONS:
+        if len(version) == 40 and fields.get('revision') == version[:7]:
             fields['revision'] = version
     return digest(fields)
 

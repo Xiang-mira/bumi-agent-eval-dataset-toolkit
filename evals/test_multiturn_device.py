@@ -3,13 +3,14 @@ from copy import deepcopy
 import unittest
 
 from test_device_contract import check
+from dataset_io import REV
 from fast_checks import canonical_draft
 import author_payload
 
 
 def conversation(*, three_calls=False):
     raw = author_payload._status_examples(True)
-    raw['batch'].update(schema='v3', revision='a6f88c3')
+    raw['batch'].update(schema='v3', revision=REV[:7])
     case, change = raw['cases']
     first, second = case['turns'][0], change['turns'][0]
     case.update(task_goal='查询音量，按后续授权调节并核实结果。', completion=change['completion'],

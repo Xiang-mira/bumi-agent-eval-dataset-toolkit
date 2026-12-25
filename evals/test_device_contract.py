@@ -4,7 +4,7 @@ import unittest
 
 from test_dual import ROOT, read_json
 from fast_checks import canonical_draft
-from dataset_io import iter_turns
+from dataset_io import REV, iter_turns
 import author_payload
 import author_retry
 import evidence
@@ -14,7 +14,7 @@ import qa_contract
 
 def compact():
     raw = author_payload._status_examples(False)
-    raw['batch'].update(schema='v3', revision='a6f88c3')
+    raw['batch'].update(schema='v3', revision=REV[:7])
     case = raw['cases'][0]
     t = case['turns'][0]
     t['review'] = '允许口语百分数，不得编造实时状态。'
@@ -179,7 +179,7 @@ class ResultAssembly(unittest.TestCase):
             example,=author_payload.compact_examples(inp['examples'])
             self.assertEqual(example['cases'][0]['completion'],'standard')
             self.assertEqual(len(example['cases']),1+paired)
-            example['batch'].update(schema='v3',revision='a6f88c3')
+            example['batch'].update(schema='v3',revision=REV[:7])
             doc,stats=canonical_draft(example)
             self.assertEqual(stats['device_results'],1)
             if paired:

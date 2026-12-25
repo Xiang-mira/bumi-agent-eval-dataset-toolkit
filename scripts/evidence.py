@@ -203,21 +203,22 @@ def later_checks(case, n, *, limit=7200):
 def bundles(doc,custom=None):
     """Open-book evidence index. Source IDs and semantics only appear after sealing."""
     result={}
-    from completion_contract import dialogue_case, effective
+    from completion_contract import scoring_cases, effective
     legacy=historical_intents(doc)
-    cases={c['sample_id']:dialogue_case(c,doc['batch']) for c in doc['cases']}
+    cases={c['sample_id']:c for c in scoring_cases(doc)}
     goals={k:effective(c,doc['batch']) for k,c in cases.items()}
     outlines={k:case_outline(c,doc['batch']) for k,c in cases.items()}
     for c,n,t in iter_turns(doc):
         key=f"{c['sample_id']}/T{n:02}"
         calls=t.get('tool_policy',{}).get('calls',[])
+        projected = cases[c['sample_id']]['turns'][n-1]
         refs={}
         for dim,ps in t['points'].items():
             for j,p in enumerate(ps,1):
                 q=point(p)
                 chain=q.get('evidence') or []
                 if dim=='tools':
-                    groups=t.get('tool_score_groups',[])
+                    groups=projected.get('tool_score_groups',[])
                     linked=[g for g in groups if g.get('source',{}).get('number')==j and not g.get('reference_only')]
                     slots=(range(len(calls)) if not groups and len(ps)==1
                            else (i for g in linked for i in g.get('calls',[])))
@@ -245,8 +246,9 @@ def bundles(doc,custom=None):
                          completion_review=c.get('completion_review'),checks=refs,completion=c.get('completion',{}),effective_completion=goals[c['sample_id']],
                          later_checks=later_checks(c,n),
                          tools=[dict(index=i,name=call['name']) for i,call in enumerate(calls)])
+        if projected.get('tool_score_groups') != t.get('tool_score_groups'):
+            result[key]['turn'] = dict(t, tool_score_groups=projected['tool_score_groups'])
         if cfg.get('reply_scope')=='dialogue':
-            projected = cases[c['sample_id']]['turns'][n-1]
             result[key]['completion_evidence'] = projected.get('branches',[])[len(t.get('branches',[])):]
         if key in legacy:
             result[key]['legacy_intent']=legacy[key]

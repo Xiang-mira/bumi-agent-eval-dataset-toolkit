@@ -7,7 +7,7 @@ import sys
 
 from test_dual import ROOT,Fixture
 from dual import Store,job,Engine,Unavailable,adjudicate,deliver,flatten,read_json
-from dataset_io import save,read_grid,make_grid,public_row
+from dataset_io import REV,save,read_grid,make_grid,public_row
 from review_state import digest
 from lessons import diagnose
 
@@ -96,6 +96,6 @@ if __name__=='__main__':
     p=argparse.ArgumentParser()
     p.add_argument('--out',type=Path,required=True)
     p.add_argument('--count',type=int,default=1000)
-    p.add_argument('--repo',type=Path,default=Path.home()/'.codex/bumi-platform-a6f88c3')
+    p.add_argument('--repo',type=Path,default=Path.home()/'.codex'/('bumi-platform-'+REV[:7]))
     opts=p.parse_args()
     execute(opts.out,opts.count,opts.repo)

@@ -15,7 +15,7 @@ from time import monotonic
 
 from dataset_io import pairs
 from inspector_work import META, ROOT, REPO, Work, unpack
-from verify_export import BINARY, NODE_RUNNER, PINS, REVISION, SOURCES
+from verify_export import BINARY, BINARY_REVISIONS, NODE_RUNNER, PINS, REVISION, SOURCES, platform_repo
 
 PUBLIC = ROOT / 'inspector'
 ASSETS = {'/quality.js': ('quality.js','text/javascript'),'/': ('index.html', 'text/html'), '/styles.css': ('styles.css', 'text/css'),
@@ -29,9 +29,10 @@ def platform_requirement(repo, revision):
     selected = next((rev for rev in PINS if revision in (rev, rev[:7])), None)
     if not selected:
         return '当前平台版本不在离线校验支持范围内。'
+    repo = platform_repo(repo, selected)
     if not repo.is_dir():
         return '请配置匹配版本的平台副本。'
-    sources = SOURCES[:-1] + ((BINARY,) if selected == REVISION else ())
+    sources = SOURCES[:-1] + ((BINARY,) if selected in BINARY_REVISIONS else ())
     for name in sources:
         if not (repo / name).is_file():
             return f'平台副本缺少 {name}，请补齐后刷新。'
@@ -61,7 +62,7 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
 
-    def __init__(self, port, repo=REPO, quality=None, native=False, *, view_only=False):
+    def __init__(self, port, repo=None, quality=None, native=False, *, view_only=False):
         self.quality=quality
         self.view_only=view_only
         self.native=native and not view_only
@@ -69,7 +70,7 @@ class Server(ThreadingHTTPServer):
         self.auto_run=False
         self.default_job=None
         self.native_timeout=300
-        self.repo = Path(repo)
+        self.repo = Path(repo) if repo else None
         self.guard = threading.Lock()
         self.sessions = {}
         self.token = secrets.token_urlsafe(28)
@@ -224,7 +225,11 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError('任务已更新，请刷新后重新下载')
                     raw=initial_report.download(store,state)
                     return f"bumi-initial-v{state['initial_report']['version']}.zip",raw
-                return review_queue.download(store,k,data['revision'],data['kind'],self.server.repo)
+                repo = self.server.repo
+                if data['kind'] == 'formal':
+                    revision = (store.get(k).get('doc') or {}).get('batch', {}).get('revision', REVISION)
+                    repo = platform_repo(repo, revision)
+                return review_queue.download(store,k,data['revision'],data['kind'],repo)
             if op=='revise':
                 from dual import request_revision
                 if not isinstance(data.get('keys'),list) or not data['keys']:
@@ -335,7 +340,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     p = argparse.ArgumentParser(description='布米 Agent 数据集检测器')
     p.add_argument('--port', type=int, default=8765)
-    p.add_argument('--repo', type=Path, default=REPO)
+    p.add_argument('--repo', type=Path)
     p.add_argument('--no-browser', action='store_true')
     p.add_argument('--quality-root',type=Path)
     p.add_argument('--project')

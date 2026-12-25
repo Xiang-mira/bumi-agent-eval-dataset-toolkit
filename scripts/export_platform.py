@@ -12,7 +12,7 @@ from check_dependencies import policy
 from review_report import coverage
 from review_state import blockers
 from verify_export import verify_file
-from completion_contract import effective, dialogue_case
+from completion_contract import effective, scoring_cases
 
 
 def _canonical(obj):
@@ -66,15 +66,15 @@ def _project_turn(t, n, row):
     return x, links
 
 
-def project(doc):
+def project(doc, *, historical=False):
     if any(t.get('memory') for _,_,t in iter_turns(doc)):
         from identity_memory import memory_report
         for issue in memory_report(doc)['issues']:
             if issue['code'] in ('MEM-03','MEM-19','MEM-49'):
                 raise ValueError(issue['code']+' '+issue['reason'])
     cases, mapping = [], []
-    for i, original in enumerate(doc['cases'], 1):
-        c = dialogue_case(original, doc['batch'])
+    sources = scoring_cases(doc, historical=historical)
+    for i, (original, c) in enumerate(zip(doc['cases'], sources, strict=True), 1):
         case = {k: deepcopy(v) for k, v in c.items() if k not in ('turns', 'completion_review')}
         if 'completion' in c:
             case['completion'] = effective(c, doc['batch'])
@@ -100,8 +100,7 @@ def _check_projection(doc, cases, mapping):
         raise ValueError('会话数和建集稿不一致')
     seen = set()
     cursor = 0
-    for raw, case in zip(doc['cases'], cases):
-        source = dialogue_case(raw,doc['batch'])
+    for raw, source, case in zip(doc['cases'], scoring_cases(doc), cases, strict=True):
         sid = source['sample_id']
         if sid in seen:
             raise ValueError(f'{sid} 用例编号重复')
@@ -142,7 +141,8 @@ def _check_projection(doc, cases, mapping):
                         ids = [g['id'] for g in x.get('tool_score_groups', [])
                                if g['source'] == {'row': m['row'], 'number': j}]
                         if (ids != link['groups'] or link['policy'] != f'auto_tools_{n}'
-                                or link['mode'] != x['tool_policy']['mode']):
+                                or link['mode'] != x['tool_policy']['mode']
+                                or link['scope'] != ('tool_score_groups' if ids else 'turn_policy')):
                             raise ValueError(error+' 工具组或策略关联错误')
                         continue
                     pid = p.get('id', f't{n}_{d}_{j}')
@@ -276,7 +276,25 @@ def emit(doc, to, repo, verifier=verify_file):
 
 def _verify_parameters(doc,tool_contract,*,publishing=False):
     from production import extra_checks
+    from check_dependencies import tool_group_checks
+    from check_structure import structure
     problems=[]
+    # A paired sheet, the inspector and CLI can enter preflight independently.
+    # Validate rubric text before projection loses special rules and tool negatives.
+    structure(make_grid(doc), problems)
+    for issue in problems:
+        if issue['level'] == 'error' and issue['code'] in {
+                'POINT-11', 'POINT-14', 'POINT-29', 'SCORE-02', 'SCORE-03'}:
+            raise ValueError(f"{issue['session']}/{issue['turn']} {issue['code']} {issue['field']} {issue['reason']}")
+    problems.clear()
+    for row,(case,n,turn) in enumerate(iter_turns(doc), 2):
+        def reject(code, reason, fix, field, level='error', actual=''):
+            if level in ('error','pending'):
+                raise ValueError(f"{case['sample_id']}/T{n:02} {code} {field} {reason}。{fix}")
+        tool_group_checks(turn, row, reject, schema=doc['batch'].get('schema','v3'))
+        for item in turn['points'].get('reply', []):
+            if type(point(item).get('critical', False)) is not bool:
+                raise ValueError(f"{case['sample_id']}/T{n:02} POINT-16 critical 仅支持 true 或 false")
     extra_checks(doc,tool_contract,problems,publishing=publishing)
     if problems:
         raise ValueError(problems[0]['reason'])

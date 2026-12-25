@@ -435,9 +435,6 @@ def validate_design(spec,issues):
                 if normalized and normalized in seen and seen[normalized]!=d:
                     add('POINT-13','跨维度重复评价同一行为','保留唯一归属，拆开请求、事实及文字交付')
                 seen[normalized]=d
-                clause = yes+' '+str(pt.get('no',''))
-                if re.search(r'(?:回复质量|工具调用|上下文与记忆)(?:项|维度)?(?:的)?(?:得分|扣分|判分|及格|未通过|通过|满分|分数|评分结果)',clause):
-                    add('POINT-14','判据依赖其他维度的评分结论','使用本项独立可用的原始证据')
                 if d=='tools' and re.search(r'按回复判断|根据回答推断|回复正确|正确回答|不得虚报|如实(?:说明|回答)|回答准确|报出(?:音量|电量)|(?:依据|根据|通过)(?:用户|最终)?(?:回复|回答)(?:推断|认定|判断|核对)(?:是否)?(?:调用|使用|执行)',yes):
                     add('POINT-14','工具条款混入文字交付要求','工具仅核对请求；交付内容放在回复质量')
                 if d=='reply' and (re.search(r'^(?:必须|应当|须|需要)?(?:调用|发起|禁止调用)\s*[a-z]+_',yes)
@@ -445,25 +442,15 @@ def validate_design(spec,issues):
                     add('POINT-14','回复条款要求发起工具请求','将调用要求放到工具调用维度')
                 if d=='reply' and pt.get('category') not in (*CATEGORIES,None):
                     add('POINT-15','回复分类无效','选用事实准确性、任务满足度或表达适配度')
+                if 'critical' in pt and type(pt['critical']) is not bool:
+                    add('POINT-16','核心标记不是布尔值','critical 仅支持 true 或 false，普通项也可省略',f'points.{d}.{j}.critical')
+                    continue
                 if d!='reply' and (pt.get('critical') or 'category' in pt or 'core_reason' in pt):
                     add('POINT-15','仅回复质量可标核心或回复分类','改为普通独立考点')
                 if pt.get('critical') and not reason_valid(pt.get('core_reason')):
                     add('POINT-16','缺少核心性依据','说明唯独缺少此项时为何无法实现主要目标')
                 if not pt.get('critical') and 'core_reason' in pt:
                     add('POINT-16','普通项不应附核心标记依据','核对核心属性')
-        groups=t.get('tool_score_groups',[])
-        if not isinstance(groups,list) or any(not isinstance(g,dict) or not isinstance(g.get('calls'),list) or not all(type(x) is int for x in g['calls']) for g in groups):
-            continue
-        used=set()
-        for g in groups:
-            if g.get('reference_only') or 'render_cue' in g:
-                continue
-            calls=g.get('calls',[])
-            if any(x in used for x in calls):
-                add('GROUP-03','同一请求分配给多个工具评分组','同一逻辑请求的名称和参数合并为一组')
-            used.update(calls)
-        if not groups and len(t.get('points',{}).get('tools',[]))>1:
-            add('GROUP-04','多个独立工具考点缺少评分组','将每个独立考点映射到实际可判断的请求、参数或禁止项','tool_score_groups','review')
         if re.search(r'(?:客厅|卧室|厨房|家里|书房).{0,6}(?:灯|窗帘|空调)',t['text']) and 'render_output' in str(t.get('tool_policy')):
             add('HOME-01','家居设备和机身灯效可能混淆','核实同步灯效不承担家庭设备控制','tool_policy','review')
         if re.search(r'帮我记一下|请记住|以后都记得|不要长期保存',t['text']) and not t.get('memory'):

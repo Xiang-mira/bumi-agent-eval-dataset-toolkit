@@ -8,9 +8,15 @@ from openpyxl.styles import Font, Alignment, PatternFill, Side, Border
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.utils import get_column_letter
 
-REV = 'a6f88c3a97bd37e05466fe44b43f81656790d949'
-LEGACY_REV = '51139b762f7cd19f1b44718f0231adee39690bcb'
-REVISIONS=(REV,REV[:7],LEGACY_REV,LEGACY_REV[:7])
+from verify_export import BINARY_REVISIONS, PINS, REVISION as REV, LEGACY as LEGACY_REV
+
+REVISIONS = tuple(name for version in PINS for name in (version, version[:7]))
+
+
+def binary_revision(revision):
+    return any(revision in (v, v[:7]) for v in BINARY_REVISIONS)
+
+
 def revision_matches(batch, declared):
     """Compare only supported canonical revisions and their published short forms."""
     return batch in REVISIONS and declared in REVISIONS and batch[:7] == declared[:7]

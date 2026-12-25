@@ -7,7 +7,6 @@ from functools import lru_cache
 import base64
 import json
 import re
-import os
 import tempfile
 import threading
 import secrets
@@ -21,7 +20,7 @@ from review_state import (reason_valid, digest, signature, location, blockers, m
                           annotate, flatten, expire_reviews, FIELDS, category, MODULES)
 from review_report import write_report
 from inspector_io import _json, load_inputs, reconcile_grid
-from verify_export import verify_file
+from verify_export import PREVIOUS, platform_repo, verify_file
 from export_platform import preflight, release, project
 import bumi
 import lessons
@@ -31,7 +30,7 @@ META = {'scenes': SCENES, 'tools': TOOLS, 'dims': DIM, 'headers': HEAD, 'publicH
         'revision': REV, 'modules': MODULES}
 IDENTITY_FIELDS = ('speaker_c_reason', 'short_term_window', 'history_isolation_plan',
                    'memory_preload', 'preload_confirmation')
-REPO = Path(os.environ.get('BUMI_PLATFORM_REPO', Path.home() / '.codex' / ('bumi-platform-'+REV[:7])))
+REPO = platform_repo()
 
 
 def package_integrity(data, captured):
@@ -69,11 +68,17 @@ def package_integrity(data, captured):
                 problems.append('原交付包缺少文件或内容校验值改变，' + file)
     if captured.get('platforms'):
         try:
-            cases, _ = project(data['doc'])
             version = 'bumi-agent-dataset-' + data['doc']['batch']['schema']
             actual = [c for _, obj, _ in captured['platforms'] for c in obj['cases']]
-            if (any(obj['schemaVersion'] != version for _, obj, _ in captured['platforms']) or
-                    len(actual) != len(cases) or digest({c['sample_id']: c for c in actual}) != digest({c['sample_id']: c for c in cases})):
+            def matches(historical):
+                cases, _ = project(data['doc'], historical=historical)
+                return (len(actual) == len(cases) and
+                        digest({c['sample_id']: c for c in actual}) == digest({c['sample_id']: c for c in cases}))
+            # Only the previous binary release shipped before automatic ownership.
+            # A missing group in a current package is a change to the rubric.
+            previous = data['doc']['batch'].get('revision') in (PREVIOUS, PREVIOUS[:7])
+            if (any(obj['schemaVersion'] != version for _, obj, _ in captured['platforms'])
+                    or not (matches(False) or (previous and matches(True)))):
                 problems.append('原平台文件与建集稿中的题目或评分规则不一致')
         except (KeyError, TypeError, ValueError):
             problems.append('原文件缺少可供比对的完整规则')
@@ -333,8 +338,8 @@ def _demo_order(capture):
 
 
 class Work:
-    def __init__(self, repo=REPO):
-        self.repo = Path(repo)
+    def __init__(self, repo=None):
+        self.repo = Path(repo) if repo else None
         self.lock = threading.RLock()
         self.imported = None
         self.version = 0
@@ -671,7 +676,7 @@ class Work:
             self.receipt = None
             try:
                 if self.doc:
-                    self.receipt = preflight(self.doc, self.repo)
+                    self.receipt = preflight(self.doc, platform_repo(self.repo, self.doc['batch']['revision']))
                     self.receipt['checked'] = signature(self.doc)
                 else:
                     with tempfile.TemporaryDirectory() as td:
@@ -679,7 +684,7 @@ class Work:
                         for n,(name,raw) in enumerate(self.imported['native'],1):
                             path = Path(td) / f'input-{n}.json'
                             path.write_bytes(raw)
-                            receipts.append(dict(verify_file(path,self.repo,REV),file=name))
+                            receipts.append(dict(verify_file(path,platform_repo(self.repo),REV),file=name))
                         self.receipt = {'packages':receipts,'cases':sum(r['cases'] for r in receipts),
                                         'turns':sum(r['turns'] for r in receipts)}
             except Exception as exc:
@@ -766,7 +771,7 @@ class Work:
                               ('ROW', 'SCN', 'LANG', 'ID', 'DIM', 'SCORE', 'POINT') else
                               'export_platform.py' if code.startswith(('PLATFORM', 'SYNC', 'EXPORT')) else
                               'review_state.py' if code.startswith('LINK') else 'check_dependencies.py')
-                    if code=='SRC-05' or code.startswith(('ARG-', 'GROUP-', 'EVID-', 'PATH-', 'TIME-', 'END-', 'VIS-')):
+                    if code in ('SRC-05', 'GROUP-05') or code.startswith(('ARG-', 'EVID-', 'PATH-', 'TIME-', 'END-', 'VIS-')):
                         script='tool_contracts.py' if code=='ARG-01' else 'production.py'
                     if code in {'DONE-05', 'DONE-06', 'DONE-07', 'DIFF-05', 'DIFF-06',
                                 'MEM-11', 'MEM-12', 'MEM-13', 'MEM-14', 'BR-08', 'BR-09', 'REUSE-04',
@@ -775,11 +780,11 @@ class Work:
                         script = 'design_checks.py'
                     if code.startswith(('AUTH-','ID-1','MEM-2','MEM-3','MEM-4')):
                         script = 'identity_memory.py'
-                    if code.startswith(('COVER-','HOME-')) or code in ('GROUP-03','GROUP-04','MEM-60','SCN-04','DIFF-08','DIFF-09') or re.fullmatch(r'POINT-1[2-6]',code):
+                    if code.startswith(('COVER-','HOME-')) or code in ('MEM-60','SCN-04','DIFF-08','DIFF-09') or re.fullmatch(r'POINT-1[2-6]',code):
                         script = 'dataset_insights.py'
                     if code in ('SCN-05','POINT-18','POINT-19','POINT-20'):
                         script='criterion_review.py'
-                    if code in {f'POINT-{i}' for i in range(21,28)}:
+                    if code == 'POINT-29' or code in {f'POINT-{i}' for i in range(21,28)}:
                         script='reply_design.py'
                     if code=='LANG-05':
                         script='language_checks.py'
@@ -817,7 +822,8 @@ class Work:
             save(folder / 'history.json', self.history)
             if mode == 'work':
                 return 'bumi-working-copy.zip', as_zip(folder)
-            published = release(self.doc, folder, self.repo, source_rows=self.imported['rows'])
+            published = release(self.doc, folder, platform_repo(self.repo, self.doc['batch']['revision']),
+                                source_rows=self.imported['rows'])
             from delivery_bundle import platform_archive
             return 'bumi-platform.zip', platform_archive(published)
 

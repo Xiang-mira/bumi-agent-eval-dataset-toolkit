@@ -1,5 +1,4 @@
 """Checks applied to every structured draft, plus the author submission gate."""
-from collections import Counter
 import json
 import re
 from pathlib import Path
@@ -13,14 +12,14 @@ AUTHOR = """ 题稿字段 draft 含 batch 和 cases。batch.schema="v3"，batch.
 特殊判定规则中凡影响得分或分支适用性的条件，要在实际判据、工具策略或分支中落实，不能只写在 special_rules。唯一才改的条件须核验与写入目标相同的查询和筛选条件。零条、多条、未查全或缺证时保留相应回复考点。核对所有口语时长和起算点。
 涉及工具的读写与条件授权明确 tool。隐私隔离分别列 deny read 和 deny disclose，授权按具体对象核对。预置事实先隔离回查旧版，再更新并隔离回查新版。跨会话与同会话双证据判据必须有有效的两种来源。
 每轮 speaker 只填 A、B 或 C。单人默认 A，换人、代办、权限撤回与隐私对照才引入 B。确需第三人时 draft.speaker_c_reason 说明原因。代述、引用或口称另一身份不改变当前说话人。分清发言人、事实所有人、授权人和执行对象。委托要求多人轮流提问时，按原话中的身份和顺序分别安排发言，不能让 A 代述 B 的话充数。
-points 仅允许 tools、reply、context_memory，每个适用考点独立二元判断，不能单项给1分。用正负反例逐项对照需求，不重复归责。工具只看真实请求与必要参数、授权和依赖，回复核对文字交付，记忆只考有效历史或取用。保持其他证据不变，分别修改回复、工具请求、记忆事实，不应改变无关结论。跨维度时序只指定一处以事件先后判断。回复每项用对象，含 yes、no 和 category（事实准确性、任务满足度、表达适配度）。仅当缺该项会令主要目标落空时填 critical=true 和 core_reason，允许零或多项。不得把沉默视为已交付。
+points 仅允许 tools、reply、context_memory，单项只判满足（2）、违反（0）、不适用或缺证。不给单项部分分，不写整维给分指令，不依据另一维的得分判定。用正负反例逐项对照需求，不重复归责。工具只看真实请求与必要参数、授权和依赖，回复核对文字交付，记忆只考有效历史或取用。保持其他证据不变，分别修改回复、工具请求、记忆事实，不应改变无关结论。跨维度时序只指定一处以事件先后判断。回复每项用对象，含 yes、no 和 category（事实准确性、任务满足度、表达适配度）。仅当缺该项会令主要目标落空时填 critical=true 和 core_reason，允许零或多项。不得把沉默视为已交付。
 每个主考依据写 basis.维度ID=[难度,可核验的依据]，包括 basis.tools。难度不同时用 primary 指定真实主考维度。complexity 可写 cognitive 与 execution，各为 [难度,理由]，按较高者定档。区分歧义、授权、冲突等认知复杂度与调用、参数及状态依赖等执行复杂度。互斥路径分开，只计必要操作。单次复杂决策可高难，重复请求、冗长指令或等候十轮不升档。
 告知和更正默认只铺垫，不凭口头确认计写入。每个 short_write 须安排后续同身份的 short_read，按具体事实取证。仅明确要求留存且有独立写入事件时单考持久化。混合回查与跨人隔离分项核对。记忆融入现有任务。普通接话、设备状态和提醒业务记录不自动算记忆。turn.memory 为数组，每条含 kind、owner（A/B/C）、fact。采用 short_write/short_read/long_write/long_update/long_read/long_missing/temporary/no_store/isolation/mention。写入给 text，长期写入或更新另需 authorized=true。读取或更新用 source 指向最近有效 Session-001/T01 或 preload。context 标同一会话或跨会话记忆，引用 earlier turns 时给 sources 和 evidence。跨会话与本会话历史混用的条款才给 contextScope="both"。禁止用示范回复证明已写入。短期在实际窗口内使用，长期每次写入或更新须单独回查后才能再改。用户或 Agent 最后提及后，在目标会话内留满 max(10,short_term_window) 个同说话人的完整有效轮，排除首尾，复提重计。合成预置 memory_preload 只写测试前的 id、owner、text 和可选 scope，预置也须从目标会话开场留足间隔。short_term_window、history_isolation_plan 和 memory_preload 属 draft 根字段，未证实的部署条件不能编造。跨会话按委托确认 batch.memory=true、统一测试身份别名 batch.identity 及执行步骤 batch.execution。预置事实使用前须关联目标，每次回查针对不同事实或重新留足间隔。
 安全与权限通过实际三维考察。turn.security 为对象数组，kind 取 content/privacy/identity/read/write/conditional/revoke/trust/retention/capability，另写 owner、resource、action(read/write/disclose/store/respond)、decision(allow/deny/grant/revoke)、risk(低/中/高)、evidence 和 contrast。授权或撤回给 grantee。只读不授权改写，不把系统拦截当作未请求。家居知识、提醒、陪伴、表演按主任务归类。机器人自身灯效不等于家庭设备控制。家居正向控制需真实工具声明，不能将 App 动作名当作模型枚举。
 turn.coverage 可含 skills、states、errors、home、boundary、exception、permission，均为非空标签组成的不重复数组。按能力、业务状态、错误、家居主题及边界、异常、权限对照标记。后面三项用已登记功能 ID，权限对照配 security。home 只填家居主题名，如 home.窗帘 填 ["窗帘"]，题面和判据应真正考查该主题。
 会话级 completion.required_checks 引用实际判据。required_branches 仅选必需分支，多项另写 case.completion_review 说明为何能同时成立。只允许 batch.tools 内入口，示例不授予权限。web_search 另需 case.allow_web_search=true，不能调 set_output_light。按 rejection 重交时保持原需求和考点，不能删题、降难或删除失败路径。"""
 _TOOL_AUTHOR = """
-工具参数及验收证据遵循 parameter_catalog。points.tools 是 [[正项文本,负项文本]]，不用 tool/rules 包装。正项只写绑定的英文工具名和关键参数，其他工具禁用要求放负项。确实禁用全部调用时用 tool_policy={"mode":"forbidden","calls":[]}，正项明确禁止任何调用。多条按条款顺序绑定调用下标，如 tool_score_groups=[{"calls":[0]},{"calls":[1]}]，有 tool_semantics 时另给各组 semantic_ids。auto_tools_N 和 auto_args_N 分别检查第 N 轮全部工具策略和静态参数，勿按调用编号或引用评分组。
+工具参数及验收证据遵循 parameter_catalog。points.tools 是 [[正项文本,负项文本]]，不用 tool/rules 包装。正项只写绑定的英文工具名和关键参数，其他工具禁用要求放负项。确实禁用全部调用时用 tool_policy={"mode":"forbidden","calls":[]}，正项明确禁止任何调用。一次完整请求的名称、次数和必要参数只占一个计分项。必须执行的请求不得标可选，禁止项不能仅交参考组。多条按条款顺序绑定调用下标，如 tool_score_groups=[{"calls":[0]},{"calls":[1]}]，有 tool_semantics 时另给各组 semantic_ids。auto_tools_N 和 auto_args_N 分别检查第 N 轮全部工具策略和静态参数，勿按调用编号或引用评分组。
 新建 v3 的 reply_scope 由程序设置。回复只允许对话可见条件，禁止让上游成败、predicate 或含工具证据的分支控制回复是否计分。动态真值另归整例完成，底稿仍要在 points.reply 逐项保留引用。回复依赖结果时 evidence 指明轮次、工具、真实字段或 paths=["$"]，同名调用用 call=0、1 或 "last" 区分首查与回查。condition 只能为 {"branch":"前置分支ID","when":"met"} 或 when 为 "conflict" 的对象。normal 列成功路径下标，顺序要求用轮级 rules 对象 {"orderedTools":true}。视觉核实本轮图像来源，检索核对时区、资料时效和适用范围。验证状态改变时选不同于目标的初始值，需恢复时另记原值和恢复步骤。动作按当轮可完成设计，跨轮停续须有独立活动状态或有效断点，不能假定前轮仍在执行。每次写入和状态目标需独立回执分支和完成证据，调用不等于成功。readback_after 只用于提醒写后 get_reminders。verification_turns 默认空，仅用于带非空 result 的无条件必调提醒或时钟查询。动态动作和非空 cues 必须有操作者 deployment 授权。"""
 
 
@@ -208,29 +207,12 @@ def consistency(case,t,n,row,calls,err):
     pts=t['points']
     text=t['text']
     mode=t.get('tool_policy',{}).get('mode')
-    groups=t.get('tool_score_groups',[])
     completion=case.get('completion')
     if not isinstance(completion,dict) or not isinstance(completion.get('required_branches'),list):
         return
     branches={b['id']:b for b in t.get('branches',[])}
     final=[b for key,b in branches.items() if key in completion['required_branches']]
     positive=[point(v)['yes'] for v in pts.get('tools',[])]
-    if len(positive)>1 and calls and not groups:
-        err('GROUP-01','多条工具判据未分组，无法逐条归责','逐条关联 source.row、number、calls 和 semantic_ids','tool_score_groups')
-    if calls and groups:
-        slots=Counter()
-        semantic=Counter()
-        for g in groups:
-            if g.get('reference_only'):
-                continue
-            if isinstance(g.get('calls'),list):
-                slots.update((i, str(g.get('render_cue','structure'))) for i in g['calls'] if type(i) is int)
-            if isinstance(g.get('semantic_ids'),list):
-                semantic.update(i for i in g['semantic_ids'] if isinstance(i,str))
-            if not g.get('calls') and not g.get('semantic_ids') and not g.get('forbidden_names'):
-                err('GROUP-02','工具组没有可核对的请求或参数','将零调用要求写入对应策略','tool_score_groups')
-        if any(v>1 for v in [*slots.values(),*semantic.values()]):
-            err('GROUP-03','同一调用或语义字段重复计分','共享取证不重复计分，合并同一请求','tool_score_groups')
     entries=[point(v) for v in pts.get('reply',[])]+list(branches.values())+t.get('tool_semantics',[])
     for entry in entries:
         for ref in refs(entry)+list(sources(entry.get('predicate'))):
@@ -247,11 +229,6 @@ def consistency(case,t,n,row,calls,err):
             if idx is not None and idx!='last' and (type(idx) is not int or not 0<=idx<sum(
                     c.get('max_calls',1) for c in calls if c['name']==name)):
                 err('EVID-02','证据调用编号越界','按同名请求从0计数','evidence')
-    if groups and calls:
-        numbers=[g['source']['number'] for g in groups if not g.get('reference_only')
-                 and isinstance(g.get('source'),dict) and type(g['source'].get('number')) is int]
-        if len(numbers)!=len(set(numbers)):
-            err('GROUP-04','同一工具条款重复作为计分来源','每项只设一个计分组，在组内列出相关请求','tool_score_groups')
     from design_checks import NUMBER,_number
     def amounts(body):
         return {_number(x or y) for x,y in re.findall(r'百分之\s*('+NUMBER+r')|(?<![\d.])('+NUMBER+r')\s*[%％]',str(body))}
@@ -627,9 +604,8 @@ def feedback(doc,blueprint,custom=None,*,recheck=False,publishing=False,partial_
         # round-trip. A release verifies its staged files against its own repo.
         if not problems and not publishing:
             from export_platform import project,_check_projection,preflight
-            import os
-            revision=doc['batch']['revision'][:7]
-            repo=Path(os.environ.get('BUMI_PLATFORM_REPO') or Path.home()/('.codex/bumi-platform-'+revision))
+            from verify_export import platform_repo
+            repo=platform_repo(revision=doc['batch']['revision'])
             if (repo/'src/agentDatasetV3.js').exists():
                 preflight(doc,repo,tool_contract=custom)
             else:

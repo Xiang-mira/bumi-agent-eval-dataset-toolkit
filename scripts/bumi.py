@@ -1,6 +1,6 @@
 """本地建集、审校、抽测和正式导出命令。所有输出都写入新的目录。"""
 import argparse
-import os
+from verify_export import platform_repo
 from collections import Counter
 from pathlib import Path
 import sys
@@ -256,7 +256,7 @@ def parser():
         if action == 'sample':
             p.add_argument('--turns', required=True, type=int)
         if action == 'export':
-            p.add_argument('--repo', type=Path, default=Path(os.environ.get('BUMI_PLATFORM_REPO') or Path.home() / '.codex' / 'bumi-platform-a6f88c3'))
+            p.add_argument('--repo', type=Path)
     return app
 
 
@@ -364,7 +364,8 @@ def run(args):
             main_table(out,make_grid(doc))
             report()
             unchanged()
-            folder = release(doc, out, args.repo, unchanged, source_rows=rows, tool_contract=custom)
+            repo = platform_repo(args.repo, doc['batch']['revision'])
+            folder = release(doc, out, repo, unchanged, source_rows=rows, tool_contract=custom)
             print('已通过离线核验，仅将此目录中的 JSON 各导入一次', folder/'platform')
         else:
             report()

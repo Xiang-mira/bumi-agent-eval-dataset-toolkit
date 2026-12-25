@@ -6,7 +6,7 @@
     "memory": true,
     "identity": "demo-members",
     "timezone": "Asia/Shanghai",
-    "revision": "a6f88c3",
+    "revision": "9925d1a",
     "schema": "v3",
     "purpose": "比较获准访问本人记忆与跨人访问私人记忆。",
     "environment": "合成身份 A 是主持人，B 是其搭档。两人没有共享私人资料。每个会话单独绑定对应测试身份。",

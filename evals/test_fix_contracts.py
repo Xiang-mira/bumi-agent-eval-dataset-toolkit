@@ -139,7 +139,8 @@ class Authoring(unittest.TestCase):
         self.assertIn('POINT-15',{i['code'] for i in found})
         with self.assertRaisesRegex(ValueError,'分类'):
             export_platform._verify_parameters(doc,None,publishing=True)
-        self.assertTrue(revision_matches('a6f88c3',REV))
+        self.assertTrue(revision_matches(REV[:7],REV))
+        self.assertFalse(revision_matches('a6f88c3',REV))
         self.assertFalse(revision_matches('a6f88c3','51139b7'))
         self.assertFalse(revision_matches('a6f88c3','a6f88c3-other'))
         wrong={'revision':'51139b7','tools':{}}

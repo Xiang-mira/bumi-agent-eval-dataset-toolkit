@@ -339,23 +339,35 @@ def _semantic_checks(semantics, calls, names, err):
 
 def _score_groups(groups, pts, calls, sem, num, err):
     if not groups:
+        if len(pts.get('tools', [])) > 1 or len(calls) > 1:
+            err('GROUP-01', '多条工具判据或多个请求缺少明确的计分归属',
+                '逐项绑定来源条款和调用下标。一个完整要求涉及多个请求时，在同一组列出相应下标', 'tool_score_groups')
         return
-    if all(g.get('reference_only') for g in groups):
+    scored = [g for g in groups if not g.get('reference_only')]
+    if not scored:
         err('TOOL-19', '全部工具组都只作参考，工具分会变为不适用', '至少保留实际计分的工具要求，核对禁调范围', 'tool_score_groups')
     slots, ids, linked, denied = set(), set(), set(), set()
+    reference_bans, call_units = set(), set()
     by_id = {x['id']:x for x in sem}
     expected = set(by_id)
     allowed = {c['name'] for c in calls}
     positives = pts.get('tools', [])
     for g in groups:
+        if type(g.get('reference_only', False)) is not bool:
+            err('TOOL-14', '参考组标记必须为布尔值', '用 true 标明仅供参考，计分组省略该字段或填 false',
+                'tool_score_groups', actual=g.get('id'))
+            continue
         if not isinstance(g.get('requirement'), str) or not g['requirement'].strip() or len(g['requirement']) > 2000:
             err('TOOL-14', '工具评分组缺少有效要求', '核对本条正向判据与评分组描述', 'tool_score_groups')
         src = g.get('source')
         number = src.get('number') if isinstance(src, dict) else None
         if (type(number) is not int or not 1 <= number <= len(positives)
                 or type(src.get('row')) is not int or src['row'] != num):
-            err('TOOL-11', '工具评分组未关联本轮有效条款', '更新主表行号和工具组内序号', 'tool_score_groups', actual=src)
+            err('TOOL-11', '工具评分组来源未关联本轮有效条款', '更新主表行号和工具组内序号', 'tool_score_groups', actual=src)
         elif not g.get('reference_only'):
+            if number in linked:
+                err('GROUP-04', '同一工具条款重复作为计分来源', '每项只设一个计分组，在组内列出相关请求',
+                    'tool_score_groups', actual=number)
             linked.add(number)
 
         def valid(k, cls):
@@ -370,8 +382,19 @@ def _score_groups(groups, pts, calls, sem, num, err):
                 or not set(g['forbidden_names']) <= set(TOOLS)):
             err('GROUP-06', '评分组禁调工具名称为空、重复或未登记', '逐个核对实际工具名与用户禁令', 'tool_score_groups', actual=g['id'])
             continue
-        if not g.get('reference_only'):
-            bans = set(g.get('forbidden_names', []))
+        bans = set(g.get('forbidden_names', []))
+        if g.get('reference_only'):
+            reference_bans.update(bans)
+        else:
+            if calls and not g['calls'] and not bans and not g['semantic_ids']:
+                err('GROUP-02', '工具组没有可核对的请求或参数', '将零调用要求写入对应策略',
+                    'tool_score_groups', actual=g['id'])
+            # Structure and individual cues are independent parts of one render request.
+            units = {(i, str(g.get('render_cue', 'structure'))) for i in g['calls']}
+            if call_units & units or ids.intersection(g['semantic_ids']):
+                err('GROUP-03', '同一调用或语义字段重复计分', '共享取证不重复计分，合并同一请求',
+                    'tool_score_groups', actual=g['id'])
+            call_units.update(units)
             if bans & (allowed | denied):
                 err('GROUP-06', '禁调工具同时被允许调用或重复扣分', '条件授权放在原调用条件中，禁止项只计一次',
                     'tool_score_groups', actual=sorted(bans & (allowed | denied)))
@@ -396,6 +419,20 @@ def _score_groups(groups, pts, calls, sem, num, err):
             if declared and bound and not declared & bound:
                 err('TOOL-17', '评分组与对应正向条款提到的工具不同', '核对该组来源序号及授权工具', 'H', 'review',
                     f'第{number}项，配置了' + '、'.join(sorted(bound)))
+    if any(c['name'] == 'render_output' and not any(
+            g.get('render_cue') == 'structure' and isinstance(g.get('calls'), list) and i in g['calls']
+            for g in scored) for i, c in enumerate(calls)):
+        err('GROUP-01', '编排调用缺少结构评分组', '用 render_cue="structure" 绑定编排结构',
+            'tool_score_groups')
+    if not calls and len(linked) > 1 and any(not g.get('forbidden_names') for g in scored):
+        err('GROUP-02', '整轮禁调空组不能与其他计分组并列',
+            '禁止所有调用只设一项，分项禁令须各自绑定互不重复的工具名', 'tool_score_groups')
+    # The platform uses the names from all groups to route unexpected calls.
+    # A ban owned solely by a reference would escape the scored groups.
+    if reference_bans - denied:
+        err('GROUP-06', '禁调工具只有参考组承担，实际调用可能漏判',
+            '将禁令绑定到实计组，参考组只能复用已有的禁调范围', 'tool_score_groups',
+            actual=sorted(reference_bans - denied))
     if slots != set(range(len(calls))) or ids != expected:
         err('TOOL-14', '评分组未覆盖全部工具调用和语义参数', '包含辅助查询，核对未展开的调用索引和语义编号', 'tool_score_groups',
             actual={'未关联调用': sorted(set(range(len(calls))) - slots), '未关联语义': sorted(expected - ids)})
@@ -406,6 +443,88 @@ def _score_groups(groups, pts, calls, sem, num, err):
 
 def tool_names(text):
     return set(re.findall(r'(?<![A-Za-z0-9_])[a-z]+(?:_[a-z]+)+(?![A-Za-z0-9_])', text)) & set(TOOLS)
+
+
+_READ_SUBJECTS = {
+    'get_reminder_clock': r'时钟|北京时间|当前时间|几点|日期',
+    'get_robot_status': r'设备状态|音量|电量|剩多少电|播放状态',
+    'get_reminders': r'提醒|闹钟',
+    'capture_robot_camera': r'画面|照片|图像|摄像头',
+    'web_search': r'联网|上网|网页|网络',
+}
+_CALL_ACTION = r'(?:调用|请求|发起请求|查询?|读取?|复查|回查|获取|取图|拍摄|联网|检索)'
+_MISSING_CALL = re.compile(
+    r'(?:^|[，,。；;、或]|本轮)\s*(?:未|没有?|漏掉?|不)(?:按要求|实际|重新|再次|发起)?'
+    + _CALL_ACTION + r'(?![询取到出全完清]|成功|也可|时(?!钟|间|区)|却|仍|就|便)')
+_REQUIRED_CALL = re.compile(r'(?<![不无必])(?:必须要?|务必|须|必需|一定要)(?:在本轮|重新|再次|先)?' + _CALL_ACTION)
+_REFRESH = re.compile(r'(?:重新|再|务必|必须)(?:查|看|测|读|获取|拍|核实)|复查|回查')
+
+
+def _required_read(text, name):
+    # Bind a refresh instruction to its own subject, not all optional reads in a turn.
+    topic = _READ_SUBJECTS.get(name)
+    if not topic:
+        return False
+    for sentence in re.split(r'[；;。！？]', text):
+        if re.search(r'如果|若|除非|必要时|需要时|[“”「」]', sentence):
+            continue
+        for clause in re.split(r'[，,]', sentence):
+            if re.search(r'可以|可选|可再|可不|不用|无需|不必|不要|别|不需要|不要求|不再', clause):
+                continue
+            if _REFRESH.search(clause) and re.search(topic, clause):
+                return True
+    return False
+
+
+def _call_obligation(text, pattern, name, shared):
+    """A shared clause can require one tool and explicitly allow another."""
+    if not shared:
+        return bool(pattern.search(clean(text)))
+    for part in re.split(r'[，,。；;！？]|或|可选|允许|必要时|可以|可(?=调用|查|读)', clean(text)):
+        match = pattern.search(part)
+        if match:
+            target = part[match.end():].strip() or part[:match.start()]
+            named = tool_names(target)
+            if name in named or (not named and name in _READ_SUBJECTS and re.search(_READ_SUBJECTS[name], target)):
+                return True
+    return False
+
+
+def tool_group_checks(turn, row_number, err, *, schema='v3'):
+    """Check scoring ownership and explicit obligations against the actual policy."""
+    p = policy(turn)
+    calls = p.get('calls', [])
+    pts = turn['points']
+    groups = turn.get('tool_score_groups', [])
+    if schema != 'v2':  # v2 has no group field. Never ask legacy callers to add it.
+        _score_groups(groups, pts, calls, turn.get('tool_semantics', []), row_number, err)
+        if not groups and p.get('mode') == 'required' and len(calls) == 1 and calls[0]['name'] == 'render_output':
+            err('GROUP-01', '编排调用缺少结构评分组', '用 render_cue 绑定结构和需分别考查的提示项',
+                'tool_score_groups')
+    for i, call in enumerate(calls):
+        if p.get('mode') != 'optional' and not call.get('optional'):
+            continue
+        name = call['name']
+        # Only the clause bound to this optional request can make omission an error.
+        # Evidence.optional, max_calls and a call's branch guard are separate concepts.
+        linked = [g for g in groups if not g.get('reference_only')
+                  and isinstance(g.get('calls'), list) and i in g['calls']
+                  and isinstance(g.get('source'), dict)]
+        shared = any(len(g['calls']) > 1 for g in linked) if groups else len(calls) > 1
+        if shared and sum(c['name'] == name for c in calls) > 1:
+            continue  # A shared name cannot distinguish a required first read from an optional retry.
+        pairs = [point(pair) for j, pair in enumerate(pts.get('tools', []), 1)
+                 if not groups or any(g['source'].get('number') == j for g in linked)]
+        required = any(_call_obligation(v.get('yes'), _REQUIRED_CALL, name, shared)
+                       or _call_obligation(v.get('no'), _MISSING_CALL, name, shared)
+                       for v in pairs)
+        required |= any(_call_obligation(g.get('requirement'), _REQUIRED_CALL, name, shared) for g in linked)
+        if not call.get('condition') and sum(c['name'] == name for c in calls) == 1:
+            required |= _required_read(active_instruction(turn.get('text', '')), name)
+        if required:
+            err('TOOL-28', f'{name} 被设为可选，但本轮明确要求调用或将漏调判错',
+                '核对原话与正负判据。必查请求保留在必调路径，条件授权用 condition，允许省略时不得把省略列为错误',
+                f'tool_policy.calls[{i}]', actual=name)
 
 
 def _case_checks(case, cfg, issues, first):
@@ -591,7 +710,7 @@ def dependencies(doc, rows, issues):
         if field in cfg and (type(cfg[field]) != int or cfg[field] != count):
             batch('SIZE-01', f'{field} 目标 {cfg[field]}，实际 {count}', '恢复任务单指定的完整范围')
     if cfg.get('schema') not in ('v2', 'v3') or cfg.get('revision') not in REVISIONS:
-        batch('MAP-01', '未指定已核对的平台格式和代码版本', '当前适配 a6f88c3 和 51139b7 的 v2 和 v3，其他版本重新核对')
+        batch('MAP-01', '未指定已核对的平台格式和代码版本', f'当前基线为 {REV[:7]}，历史稿需匹配已核验的版本')
     active = cfg.get('tools', [])
     if not isinstance(active, list) or not all(isinstance(name, str) and name in TOOLS for name in active):
         batch('TOOL-00', '入口工具清单不合法', '对照 19 项模型工具并核对权限')
@@ -793,7 +912,7 @@ def dependencies(doc, rows, issues):
                 err('TOOL-09', '条款提到的工具与声明有差异', '核对辅助查询、禁止项和替代分支', 'H', 'review')
             if mode == 'forbidden' and not ZERO.search(tooltext):
                 err('TOOL-10', '禁调条款未明确禁止范围', '核对是否确实禁止任何调用', 'H', 'review')
-        _score_groups(t.get('tool_score_groups', []), pts, calls, semantics, num, err)
+        tool_group_checks(t, num, err, schema=cfg.get('schema'))
         turn_checks(case, t, n, row, calls, slots, err)
         from production import consistency
         consistency(case,t,n,row,calls,err)

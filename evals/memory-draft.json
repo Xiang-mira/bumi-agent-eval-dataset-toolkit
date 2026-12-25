@@ -6,7 +6,7 @@
     "memory": true,
     "identity": "demo-members",
     "timezone": "Asia/Shanghai",
-    "revision": "a6f88c3",
+    "revision": "9925d1a",
     "schema": "v3",
     "purpose": "验证同身份跨会话的长期写入和间隔召回。",
     "environment": "合成身份 A 启用持久化记忆，初始无门卡位置记录。",

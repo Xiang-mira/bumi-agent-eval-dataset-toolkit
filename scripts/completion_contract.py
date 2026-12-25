@@ -1,7 +1,7 @@
 """Compile the same minimum tool obligations for open review and v3 projection."""
 from copy import deepcopy
 
-from dataset_io import clean, point
+from dataset_io import binary_revision, clean, point
 from check_dependencies import automatic_checks, policy
 
 
@@ -23,6 +23,47 @@ def effective(case, batch):
             if identity not in required:
                 required.append(identity)
     return result
+
+
+def scoring_cases(doc, *, historical=False):
+    """Use the same v3 scoring units in open review, export and readback.
+
+    The platform otherwise grades auto_tools and auto_args separately. A single
+    required request has only one possible owner. Leave optional-only policies
+    alone so an unused tool stays N/A. Historical is for package comparison only.
+    """
+    batch = doc['batch']
+    bind = (not historical and batch.get('schema') == 'v3'
+            and binary_revision(batch.get('revision')))
+    first = 2
+    for original in doc['cases']:
+        case = dialogue_case(original, batch)
+        if bind:
+            occupied = {g.get('id') for t in case['turns']
+                        for field in ('tool_score_groups', 'tool_semantics', 'branches')
+                        for g in t.get(field, [])}
+            occupied.update(point(p).get('id') for t in case['turns']
+                            for items in t['points'].values() for p in items)
+            for n, turn in enumerate(case['turns'], 1):
+                calls = policy(turn).get('calls', [])
+                points = turn['points'].get('tools', [])
+                if (turn.get('tool_score_groups') or policy(turn).get('mode') != 'required'
+                        or len(calls) != 1 or calls[0].get('optional') or len(points) != 1):
+                    continue
+                if calls[0]['name'] == 'render_output':
+                    continue  # Render structure and cues require explicit bindings.
+                gid = f'score_{n}_1'
+                while gid in occupied:
+                    gid += '_'
+                occupied.add(gid)
+                group = dict(id=gid, source=dict(row=first+n-1, number=1), calls=[0],
+                             semantic_ids=[s['id'] for s in turn.get('tool_semantics', [])],
+                             requirement=point(points[0])['yes'])
+                if case is original:
+                    case = dict(case, turns=list(case['turns']))
+                case['turns'][n-1] = dict(turn, tool_score_groups=[group])
+        yield case
+        first += len(original['turns'])
 
 
 def dialogue_case(original, batch):
